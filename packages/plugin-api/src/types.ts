@@ -6,6 +6,11 @@ import {
   IssueProviderPluginDefinition,
   PluginHttpOptions,
 } from './issue-provider-types';
+import type {
+  JournalExecutorApiV1,
+  JournalMessageHandlerV1,
+  JournalViewApiV1,
+} from './journal-profile';
 
 export interface PluginMenuEntryCfg {
   pluginId: string;
@@ -631,7 +636,8 @@ export interface SaveState {
   >;
 }
 
-export interface PluginAPI {
+export interface PluginAPI
+  extends Partial<JournalExecutorApiV1>, Partial<JournalViewApiV1> {
   cfg: PluginBaseCfg;
   readonly Hooks: typeof PluginHooks;
 
@@ -741,7 +747,7 @@ export interface PluginAPI {
   onUnload?(fn: () => void | Promise<void>): void;
 
   // cross-process communication
-  onMessage?(handler: (message: unknown) => Promise<unknown> | unknown): void;
+  onMessage?(handler: JournalMessageHandlerV1): void;
 
   // ui bridge
   showSnack(snackCfg: SnackCfg): void;
