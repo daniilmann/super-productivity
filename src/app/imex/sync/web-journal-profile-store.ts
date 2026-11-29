@@ -26,6 +26,7 @@ export interface JournalArea {
   subject: number | null;
   phase: 'paused' | 'active';
   backup?: JournalSettingsBackup;
+  installing?: true;
 }
 
 interface JournalProfileDb extends DBSchema {
@@ -73,7 +74,11 @@ export const readJournalArea = async (
         area.subject <= 0 ||
         !area.endpoint)) ||
     (area.phase !== 'paused' && area.phase !== 'active') ||
-    (area.phase === 'active' && (area.subject === null || area.backup))
+    (area.phase === 'active' &&
+      !area.installing &&
+      (area.subject === null || area.backup)) ||
+    (area.installing !== undefined &&
+      (area.installing !== true || area.phase !== 'active' || !area.backup))
   ) {
     throw new Error('Invalid journal profile state');
   }

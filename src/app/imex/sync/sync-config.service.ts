@@ -15,6 +15,7 @@ import { clearSessionKeyCache } from '@sp/sync-core';
 import { SyncWrapperService } from './sync-wrapper.service';
 import { HAS_OFFICIAL_ONEDRIVE_CLIENT_ID } from './onedrive-auth-mode.const';
 import { WebJournalSettingsService } from './web-journal-settings.service';
+import type { PersistJournalSettings } from './web-journal-settings.service';
 
 // Optional free-text fields where '' is a deliberate "cleared, use the
 // default" value. Every other field treats '' as "untouched" (see
@@ -332,19 +333,13 @@ export class SyncConfigService {
     if (isEqual && !isForce) {
       return;
     }
-    if (this._webJournalSettings) {
-      return this._webJournalSettings.save(newSettings, (settings, writePrivate) =>
-        this._persistSettings(settings, writePrivate),
-      );
-    }
+    if (this._webJournalSettings)
+      return this._webJournalSettings.save(newSettings, this._persistSettings);
     this._lastSettings = newSettings;
-    await this._persistSettings(newSettings, true);
+    await this._persistSettings(newSettings);
   }
 
-  private async _persistSettings(
-    newSettings: SyncConfig,
-    writePrivate: boolean,
-  ): Promise<Partial<SyncConfig>> {
+  private _persistSettings: PersistJournalSettings = async (newSettings, writer) => {
     const providerId = newSettings.syncProvider as SyncProviderId | null;
     type SyncPublicConfig = Omit<
       SyncConfig,
@@ -374,8 +369,8 @@ export class SyncConfigService {
         : {}),
     };
     // Provider-specific settings (URLs, credentials) must be stored securely
-    if (providerId && writePrivate) {
-      await this._updatePrivateConfig(providerId, newSettings);
+    if (providerId) {
+      await this._updatePrivateConfig(providerId, newSettings, writer?.privateConfig);
     }
 
     // For SuperSync, propagate provider-specific encryption setting to global config
@@ -397,13 +392,14 @@ export class SyncConfigService {
       };
     }
 
-    this._globalConfigService.updateSection('sync', globalConfig as SyncConfig);
-    return globalConfig;
-  }
+    if (writer?.publicConfig) writer.publicConfig(globalConfig);
+    else this._globalConfigService.updateSection('sync', globalConfig as SyncConfig);
+  };
 
   private async _updatePrivateConfig(
     providerId: SyncProviderId,
     settings: SyncConfig,
+    writePrivate?: (config: PrivateCfgByProviderId<SyncProviderId>) => Promise<void>,
   ): Promise<void> {
     const prop = PROP_MAP_TO_FORM[providerId];
 
@@ -499,6 +495,8 @@ export class SyncConfigService {
     const newEncryptKey = configWithDefaults.encryptKey as string;
     const isEncryptionChanged = oldEncryptKey !== newEncryptKey;
 
+    if (writePrivate)
+      return writePrivate(configWithDefaults as PrivateCfgByProviderId<SyncProviderId>);
     await this._providerManager.setProviderConfig(
       providerId,
       configWithDefaults as PrivateCfgByProviderId<SyncProviderId>,

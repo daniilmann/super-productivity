@@ -1,5 +1,5 @@
 import { InjectionToken } from '@angular/core';
-import { BehaviorSubject, distinctUntilChanged, map } from 'rxjs';
+import { BehaviorSubject, combineLatest, distinctUntilChanged, map } from 'rxjs';
 import {
   admitJournalProfile,
   AdmissionRequest,
@@ -22,12 +22,20 @@ export interface JournalCredential {
   bearerToken: string;
 }
 
+interface StagedJournalSettings {
+  install(): Promise<void>;
+  publish(): void;
+}
+
 interface SaveAttempt {
-  credential: () => Promise<JournalCredential | null>;
-  disable: boolean;
+  credential?: () => Promise<JournalCredential | null>;
   drain: () => Promise<boolean>;
   prepare: () => Promise<JournalSettingsBackup>;
-  persist: (credential: JournalCredential | null) => Promise<void>;
+  stage: (
+    credential: JournalCredential,
+    assertCurrent: () => void,
+  ) => Promise<StagedJournalSettings>;
+  savePublicAndOrdinary: (assertCurrent: () => void) => Promise<void>;
   restore: (backup: JournalSettingsBackup) => Promise<void>;
 }
 
@@ -35,8 +43,14 @@ export class WebJournalProfile {
   private readonly _owner = new BehaviorSubject(false);
   readonly ownership$ = this._owner.pipe(distinctUntilChanged());
   private readonly _admission = new BehaviorSubject<AdmissionResult>(CLOSED);
-  readonly exchangeAllowed$ = this._admission.pipe(
-    map((admission) => admission.status === 'ready'),
+  private readonly _transitioning = new BehaviorSubject(false);
+  readonly exchangePolicyChanges$ = combineLatest([
+    this._owner,
+    this._admission,
+    this._transitioning,
+  ]);
+  readonly exchangeAllowed$ = this.exchangePolicyChanges$.pipe(
+    map(() => this.canExchange),
     distinctUntilChanged(),
   );
 
@@ -46,11 +60,30 @@ export class WebJournalProfile {
   private _writes = Promise.resolve();
 
   get canExchange(): boolean {
-    return this._owner.value && this._admission.value.status === 'ready';
+    return (
+      this._owner.value &&
+      !this._transitioning.value &&
+      this._admission.value.status === 'ready'
+    );
   }
 
   get hasBoundSubject(): boolean {
     return this._area?.subject != null;
+  }
+
+  canExchangeWith(isSuperSync: boolean): boolean {
+    return isSuperSync
+      ? this.canExchange
+      : this._owner.value &&
+          !this.hasBoundSubject &&
+          !this._transitioning.value &&
+          !this._area?.backup;
+  }
+
+  assertConfigProjected(): void {
+    if (!this._owner.value || this._transitioning.value || this._area?.backup) {
+      throw new Error('Sync settings transition is not settled');
+    }
   }
 
   /** Resolves after the first ownership decision, before Angular starts. */
@@ -111,12 +144,16 @@ export class WebJournalProfile {
   ): Promise<void> {
     if (!this._owner.value) return;
     const id = ++this._attempt;
+    this._transitioning.next(true);
+    this._admission.next(CLOSED);
     try {
       const area = await this._serialize(async () => {
         const saved = this._area;
         if (!saved || !this._isCurrent(id)) return undefined;
         await this._recover(saved, restore);
-        if (saved.phase !== 'active') return undefined;
+        if (saved.phase !== 'active' || saved.backup || !this._isCurrent(id)) {
+          return undefined;
+        }
         await this._record({ ...saved, phase: 'paused' });
         return saved;
       });
@@ -127,67 +164,98 @@ export class WebJournalProfile {
         isCurrent: (attempt) => this._isCurrent(attempt),
         commitBinding: () =>
           this._serialize(async () => {
-            if (!this._isCurrent(id))
-              throw new Error('Journal profile attempt was replaced');
+            this._assertCurrent(id);
             await this._record(area);
+            this._assertCurrent(id);
           }),
       });
       if (this._isCurrent(id)) this._admission.next(result);
     } catch {
       if (this._isCurrent(id)) this._admission.next(CLOSED);
+    } finally {
+      if (this._isCurrent(id)) this._transitioning.next(false);
     }
   }
 
   async save(attempt: SaveAttempt): Promise<boolean> {
+    if (!this._owner.value) return false;
     const id = ++this._attempt;
+    const assertCurrent = (): void => {
+      this._assertCurrent(id);
+    };
+    this._transitioning.next(true);
     this._admission.next(CLOSED);
     try {
       const area = await this._serialize(async () => {
         const current = this._area;
         if (!current || !this._isCurrent(id)) return undefined;
-        await this._recover(current, attempt.restore);
-        const paused = { ...current, backup: undefined, phase: 'paused' } as const;
+        const recovered = await this._recover(current, attempt.restore);
+        assertCurrent();
+        const paused = { ...recovered, phase: 'paused' } as const;
         await this._record(paused);
         return paused;
       });
       if (!area || !this._isCurrent(id) || !(await attempt.drain())) return false;
-      if (attempt.disable) {
-        return await this._serialize(async () => {
-          if (!this._isCurrent(id)) return false;
-          await this._persist(area, area, attempt, id, null);
-          return this._isCurrent(id);
+      assertCurrent();
+
+      const saveOrdinary = (): Promise<void> =>
+        this._serialize(async () => {
+          assertCurrent();
+          await attempt.savePublicAndOrdinary(assertCurrent);
         });
+      if (!attempt.credential) {
+        await saveOrdinary();
+        return this._isCurrent(id);
       }
 
       const credential = await attempt.credential();
-      if (!credential || !this._isCurrent(id)) return false;
-      const pinned = await this._serialize(async () => {
-        if (!this._isCurrent(id)) return undefined;
-        if (area.endpoint || !area.clean) return area;
-        const next = { ...area, endpoint: credential.endpoint };
-        await this._record(next);
-        return next;
-      });
-      if (!pinned?.endpoint) return false;
-      const result = await admitJournalProfile(this._request(id, pinned, credential), {
-        isCurrent: (candidateId) => this._isCurrent(candidateId),
-        commitBinding: (binding) =>
-          this._serialize(() =>
-            this._persist(
-              pinned,
-              { ...pinned, clean: false, subject: binding.userId, phase: 'active' },
-              attempt,
-              binding.attemptId,
-              credential,
-            ),
-          ),
-      });
-      if (!this._isCurrent(id)) return false;
+      assertCurrent();
+      const transition = { started: false };
+      const pinned = credential && (await this._pinEndpoint(area, credential, id));
+      const result = pinned
+        ? await admitJournalProfile(this._request(id, pinned, credential), {
+            isCurrent: (candidateId) => this._isCurrent(candidateId),
+            commitBinding: (binding) =>
+              this._serialize(async () => {
+                assertCurrent();
+                transition.started = true;
+                await this._persist(
+                  pinned,
+                  { ...pinned, clean: false, subject: binding.userId, phase: 'active' },
+                  attempt,
+                  credential,
+                  assertCurrent,
+                );
+              }),
+          })
+        : CLOSED;
+      assertCurrent();
+      if (result.status !== 'ready' && !transition.started) {
+        await saveOrdinary();
+        return false;
+      }
       this._admission.next(result);
       return result.status === 'ready';
     } catch {
       return false;
+    } finally {
+      if (this._isCurrent(id)) this._transitioning.next(false);
     }
+  }
+
+  private _pinEndpoint(
+    area: JournalArea,
+    credential: JournalCredential,
+    id: number,
+  ): Promise<JournalArea | undefined> {
+    return this._serialize(async () => {
+      this._assertCurrent(id);
+      if (area.endpoint) return area;
+      if (!area.clean) return undefined;
+      const pinned = { ...area, endpoint: credential.endpoint };
+      await this._record(pinned);
+      return pinned;
+    });
   }
 
   private _request(
@@ -213,24 +281,38 @@ export class WebJournalProfile {
     return this._owner.value && id === this._attempt;
   }
 
+  private _assertCurrent(id: number): void {
+    if (!this._isCurrent(id)) throw new Error('Journal profile attempt was replaced');
+  }
+
   private async _persist(
     paused: JournalArea,
     committed: JournalArea,
     attempt: SaveAttempt,
-    id: number,
-    credential: JournalCredential | null,
+    credential: JournalCredential,
+    assertCurrent: () => void,
   ): Promise<void> {
-    if (!this._isCurrent(id)) throw new Error('Journal profile attempt was replaced');
     const backup = await attempt.prepare();
-    if (!this._isCurrent(id)) throw new Error('Journal profile attempt was replaced');
+    assertCurrent();
     const pending = { ...paused, backup };
     await this._record(pending);
     try {
-      if (!this._isCurrent(id)) throw new Error('Journal profile attempt was replaced');
-      await attempt.persist(credential);
-      if (!this._isCurrent(id)) throw new Error('Journal profile attempt was replaced');
+      assertCurrent();
+      const staged = await attempt.stage(credential, assertCurrent);
+      assertCurrent();
+      // Both stores are staged. Keep rollback live through the strict install
+      // so a restart can recover the previous configuration at either barrier.
+      await this._record({ ...pending, phase: 'active', installing: true });
+      assertCurrent();
+      await staged.install();
+      assertCurrent();
       await this._record(committed);
+      assertCurrent();
+      staged.publish();
     } catch (error) {
+      // If the last write committed but its acknowledgement lost the attempt,
+      // re-arm recovery before restoring either store.
+      this._area = pending;
       await this._recover(pending, attempt.restore);
       throw error;
     }
@@ -239,11 +321,15 @@ export class WebJournalProfile {
   private async _recover(
     area: JournalArea,
     restore: (backup: JournalSettingsBackup) => Promise<void>,
-  ): Promise<void> {
-    if (area.backup) {
-      await restore(area.backup);
-      await this._record({ ...area, backup: undefined });
-    }
+  ): Promise<JournalArea> {
+    const { backup } = area;
+    if (!backup) return area;
+    const pending = { ...area, installing: undefined, phase: 'paused' } as const;
+    await this._record(pending);
+    await restore(backup);
+    const recovered = { ...pending, backup: undefined };
+    await this._record(recovered);
+    return recovered;
   }
 
   private async _record(area: JournalArea): Promise<void> {

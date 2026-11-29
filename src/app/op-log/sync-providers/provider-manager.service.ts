@@ -141,12 +141,9 @@ export class SyncProviderManager {
    */
   public readonly isProviderReady$: Observable<boolean> = combineLatest([
     this._isProviderReady$,
-    this._webJournalProfile?.exchangeAllowed$ ?? of(true),
+    this._webJournalProfile?.exchangePolicyChanges$ ?? of(true),
   ]).pipe(
-    map(
-      ([ready, allowed]) =>
-        ready && allowed && (!this._webJournalProfile || !!this.getActiveProvider()),
-    ),
+    map(([ready]) => ready && (!this._webJournalProfile || !!this.getActiveProvider())),
     distinctUntilChanged(),
     shareReplay(1),
   );
@@ -271,8 +268,10 @@ export class SyncProviderManager {
   getActiveProvider(): SyncProviderBase<SyncProviderId> | null {
     if (
       this._webJournalProfile &&
-      (!this._webJournalProfile.canExchange ||
-        this._activeProvider?.id !== SyncProviderId.SuperSync)
+      (this._activeProvider?.id !== this._activeProviderId$.value ||
+        !this._webJournalProfile.canExchangeWith(
+          this._activeProvider?.id === SyncProviderId.SuperSync,
+        ))
     )
       return null;
     return this._activeProvider;

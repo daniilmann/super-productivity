@@ -239,6 +239,7 @@ export class SuperSyncProvider
    */
   invalidateCredentialCache(): void {
     this._cachedServerSeqKey = null;
+    this._causalRepairSnapshotsSupported = false;
     this.privateCfg.invalidateInMemoryCache?.();
   }
 
