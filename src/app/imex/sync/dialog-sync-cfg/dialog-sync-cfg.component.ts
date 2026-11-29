@@ -1,3 +1,4 @@
+import { WEB_JOURNAL_PROFILE } from '../web-journal-profile';
 import {
   AfterViewInit,
   ChangeDetectionStrategy,
@@ -90,6 +91,7 @@ export class DialogSyncCfgComponent implements AfterViewInit {
   private _providerManager = inject(SyncProviderManager);
   private _globalConfigService = inject(GlobalConfigService);
   private _matDialog = inject(MatDialog);
+  private _webJournalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private _snackService = inject(SnackService);
   private _syncLocalStateService = inject(SyncLocalStateService);
 
@@ -687,7 +689,7 @@ export class DialogSyncCfgComponent implements AfterViewInit {
       (providerId !== this._initialProviderId && !this._selectedProviderWasConfigured);
     let selectedProvider: Awaited<ReturnType<SyncProviderManager['getProviderById']>> =
       undefined;
-    if (providerId && this._tmpUpdatedCfg.isEnabled) {
+    if (providerId && this._tmpUpdatedCfg.isEnabled && !this._webJournalProfile) {
       if (providerId === SyncProviderId.OneDrive) {
         await this._persistOneDriveFormCfgBeforeAuth(providerId);
       }
@@ -735,6 +737,7 @@ export class DialogSyncCfgComponent implements AfterViewInit {
     // snapshot-overwrite, no plaintext-upload window. Skipping keeps today's
     // unencrypted behavior. No network needed, so this also covers offline setup.
     if (
+      !this._webJournalProfile &&
       isProviderSetup &&
       providerId &&
       isFileBasedProviderId(providerId) &&
@@ -762,8 +765,12 @@ export class DialogSyncCfgComponent implements AfterViewInit {
       }
     }
 
-    await this.syncConfigService.updateSettingsFromForm(configToSave as SyncConfig, true);
+    const result = await this.syncConfigService.updateSettingsFromForm(
+      configToSave as SyncConfig,
+      true,
+    );
     this._matDialogRef.close();
+    if (result === false) return;
 
     // Enabling SuperSync from a previously-disabled state: arm the one-time setup
     // encryption modal for the setup sync. Done OUTSIDE the isOnline() guard because

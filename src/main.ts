@@ -1,5 +1,6 @@
 import {
   APP_INITIALIZER,
+  ApplicationConfig,
   provideAppInitializer,
   enableProdMode,
   EnvironmentInjector,
@@ -112,6 +113,7 @@ import { routeCapacitorAppUrl } from './app/core/app-url-open-router';
 import { AppUriQuickActionsService } from './app/core-ui/app-uri-actions/app-uri-quick-actions.service';
 import { markBoot, reportBootTimingsOnFirstRender } from './app/core/startup/boot-timing';
 import { IdlePreloadingStrategy } from './app/core/startup/idle-preloading-strategy';
+import { webJournalSettingsProviders } from './app/imex/sync/web-journal-settings.service';
 
 markBoot('main-start');
 
@@ -147,7 +149,7 @@ setLegacyKdfWarningHandler(() => {
 // render, which is too late).
 registerDefaultLocale();
 
-bootstrapApplication(AppComponent, {
+const appConfig: ApplicationConfig = {
   providers: [
     // Await the browser's own regional locale (en-AU, en-CA, … — navigator-only
     // variants backing "System default") before first render, for the same
@@ -431,7 +433,14 @@ bootstrapApplication(AppComponent, {
     // after DataInitStateService.isAllDataLoadedInitially$ fires to avoid
     // race condition where upload attempts happen before sync config is loaded
   ],
-}).then((appRef) => {
+};
+const app = webJournalSettingsProviders(!IS_ELECTRON && !IS_NATIVE_PLATFORM).then(
+  (providers) =>
+    bootstrapApplication(AppComponent, {
+      providers: [...appConfig.providers, ...providers],
+    }),
+);
+app.then((appRef) => {
   markBoot('bootstrapped');
   appInjector = appRef.injector;
 

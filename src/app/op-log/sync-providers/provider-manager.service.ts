@@ -1,5 +1,5 @@
 import { inject, Injectable } from '@angular/core';
-import { BehaviorSubject, Observable, Subject } from 'rxjs';
+import { BehaviorSubject, combineLatest, Observable, of, Subject } from 'rxjs';
 import {
   concatMap,
   distinctUntilChanged,
@@ -24,6 +24,7 @@ import {
 import { loadSyncProviders } from './sync-providers.factory';
 import { isSyncTargetChanged } from './sync-target-identity.util';
 import { SyncEpochChangedError } from '../core/errors/sync-errors';
+import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
 
 /**
  * Sync status change payload type
@@ -49,6 +50,7 @@ export interface ProviderConfigChange {
   providedIn: 'root',
 })
 export class SyncProviderManager {
+  private _webJournalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private _dataInitStateService = inject(DataInitStateService);
   private _store = inject(Store);
   private _snackService = inject(SnackService);
@@ -137,7 +139,14 @@ export class SyncProviderManager {
   /**
    * Observable for whether the sync provider is enabled and ready
    */
-  public readonly isProviderReady$: Observable<boolean> = this._isProviderReady$.pipe(
+  public readonly isProviderReady$: Observable<boolean> = combineLatest([
+    this._isProviderReady$,
+    this._webJournalProfile?.exchangeAllowed$ ?? of(true),
+  ]).pipe(
+    map(
+      ([ready, allowed]) =>
+        ready && allowed && (!this._webJournalProfile || !!this.getActiveProvider()),
+    ),
     distinctUntilChanged(),
     shareReplay(1),
   );
@@ -260,6 +269,12 @@ export class SyncProviderManager {
    * Callers should gate on `isProviderReady$` before using the returned provider.
    */
   getActiveProvider(): SyncProviderBase<SyncProviderId> | null {
+    if (
+      this._webJournalProfile &&
+      (!this._webJournalProfile.canExchange ||
+        this._activeProvider?.id !== SyncProviderId.SuperSync)
+    )
+      return null;
     return this._activeProvider;
   }
 

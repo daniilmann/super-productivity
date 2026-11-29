@@ -14,6 +14,7 @@ import { SyncLog } from '../../core/log';
 import { clearSessionKeyCache } from '@sp/sync-core';
 import { SyncWrapperService } from './sync-wrapper.service';
 import { HAS_OFFICIAL_ONEDRIVE_CLIENT_ID } from './onedrive-auth-mode.const';
+import { WebJournalSettingsService } from './web-journal-settings.service';
 
 // Optional free-text fields where '' is a deliberate "cleared, use the
 // default" value. Every other field treats '' as "untouched" (see
@@ -133,6 +134,8 @@ export class SyncConfigService {
   private _providerManager = inject(SyncProviderManager);
   private _globalConfigService = inject(GlobalConfigService);
   private _syncWrapper = inject(SyncWrapperService);
+
+  private _webJournalSettings = inject(WebJournalSettingsService, { optional: true });
 
   private _lastSettings: SyncConfig | null = null;
 
@@ -319,15 +322,29 @@ export class SyncConfigService {
     this._syncWrapper.clearEncryptionDialogSuppression();
   }
 
-  async updateSettingsFromForm(newSettings: SyncConfig, isForce = false): Promise<void> {
+  async updateSettingsFromForm(
+    newSettings: SyncConfig,
+    isForce = false,
+  ): Promise<boolean | void> {
     // Formly can trigger multiple updates for a single user action, causing sync conflicts
     // and unnecessary API calls. This check prevents duplicate saves.
     const isEqual = JSON.stringify(this._lastSettings) === JSON.stringify(newSettings);
     if (isEqual && !isForce) {
       return;
     }
+    if (this._webJournalSettings) {
+      return this._webJournalSettings.save(newSettings, (settings, writePrivate) =>
+        this._persistSettings(settings, writePrivate),
+      );
+    }
     this._lastSettings = newSettings;
+    await this._persistSettings(newSettings, true);
+  }
 
+  private async _persistSettings(
+    newSettings: SyncConfig,
+    writePrivate: boolean,
+  ): Promise<Partial<SyncConfig>> {
     const providerId = newSettings.syncProvider as SyncProviderId | null;
     type SyncPublicConfig = Omit<
       SyncConfig,
@@ -357,7 +374,7 @@ export class SyncConfigService {
         : {}),
     };
     // Provider-specific settings (URLs, credentials) must be stored securely
-    if (providerId) {
+    if (providerId && writePrivate) {
       await this._updatePrivateConfig(providerId, newSettings);
     }
 
@@ -381,6 +398,7 @@ export class SyncConfigService {
     }
 
     this._globalConfigService.updateSection('sync', globalConfig as SyncConfig);
+    return globalConfig;
   }
 
   private async _updatePrivateConfig(
