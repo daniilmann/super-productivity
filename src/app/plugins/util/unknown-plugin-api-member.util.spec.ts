@@ -82,6 +82,8 @@ describe('withUnknownMemberWarning', () => {
   it('does not warn when feature-detecting an API member the host omits', () => {
     expect(api['executeNodeScript']).toBeUndefined();
     expect(api['onWindowFocusChange']).toBeUndefined();
+    expect(api['getJournalProfileCapability']).toBeUndefined();
+    expect(api['captureJournalWrite']).toBeUndefined();
     expect(warn).not.toHaveBeenCalled();
   });
 
