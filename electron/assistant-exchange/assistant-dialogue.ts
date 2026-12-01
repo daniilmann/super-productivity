@@ -8,85 +8,38 @@ import {
   readAssistantCredential,
   type PendingPreview,
 } from './assistant-binding';
-import type {
-  AssistantAvailability,
-  AssistantExchangePorts,
-  AssistantPreview,
-  AssistantRecipient,
-  AssistantSendResult,
-  AssistantSurface,
-} from './consent-broker';
+import type { AssistantSurface } from './consent-broker';
 import {
   matchesDialogueSources,
   readDialogueSources,
   readDraftInput,
   type AssistantDraftInput,
   type AssistantSource,
-  type ReadAssistantSource,
 } from './dialogue-provenance';
+import { readDialogueReply, type AssistantDialogueResponse } from './dialogue-response';
+
 import {
-  readDialogueReply,
-  type DialogueResponseFailure,
-  type AssistantDialogueResponse,
-  type AssistantQuoteRef,
-} from './dialogue-response';
+  createMeasurementPackage,
+  measurementScope,
+  registerMeasurementOffer,
+  type AssistantVerifiedMeasurement,
+} from './measurement-package';
 
-export type AssistantDialogueStatus = AssistantSendResult | DialogueResponseFailure;
-
-export interface AssistantDialogueTurn {
-  turnId: string;
-  input: string;
-  response?: AssistantDialogueResponse;
-}
-
-export interface AssistantDialogueView {
-  draft: string;
-  turns: AssistantDialogueTurn[];
-}
-
-export interface AssistantOfferedMeasurement {
-  turnId: string;
-  krRef: string;
-  quoteRef: AssistantQuoteRef;
-  value: number;
-  agent: Pick<AssistantRecipient, 'providerId' | 'model'>;
-  offeredAtUtc: string;
-}
-
-interface AssistantRawReply {
-  status: number;
-  body: Uint8Array;
-}
-
-export interface AssistantDialogueRuntime extends Pick<
-  AssistantExchangePorts,
-  'getRecipient' | 'readCredential'
-> {
-  readSource: ReadAssistantSource;
-  post: (
-    request: { recipient: Readonly<AssistantRecipient>; body: Uint8Array },
-    credential: string,
-  ) => Promise<AssistantRawReply>;
-  registerOffered: (offer: AssistantOfferedMeasurement) => Promise<void>;
-  turnTimeoutMs?: number;
-}
-
-export interface AssistantDialoguePorts extends AssistantDialogueRuntime {
-  getLiveSurface: () => AssistantSurface | undefined;
-}
-
-export interface AssistantDialogue {
-  updateDraft: (
-    senderFrame: object,
-    draft: AssistantDraftInput,
-  ) => Promise<AssistantPreview | undefined>;
-  getDialogue: (senderFrame: object) => AssistantDialogueView | undefined;
-  getAvailability: () => Promise<AssistantAvailability>;
-  getStatus: (senderFrame: object, bindingId: string) => AssistantDialogueStatus;
-  send: (senderFrame: object, bindingId: string) => Promise<AssistantDialogueStatus>;
-  cancel: (senderFrame: object, bindingId?: string) => void;
-  revoke: () => void;
-}
+import type {
+  AssistantDialogue,
+  AssistantDialoguePorts,
+  AssistantDialogueStatus,
+  AssistantDialogueTurn,
+} from './dialogue-api';
+export type {
+  AssistantDialogue,
+  AssistantDialoguePorts,
+  AssistantDialogueRuntime,
+  AssistantDialogueStatus,
+  AssistantDialogueTurn,
+  AssistantDialogueView,
+  AssistantOfferedMeasurement,
+} from './dialogue-api';
 
 interface PreparedTurn {
   draft: AssistantDraftInput;
@@ -108,6 +61,8 @@ interface DialogueSession {
   current?: PreparedTurn;
   turns: Map<string, SentTurn>;
   outcomes: Map<string, AssistantDialogueStatus>;
+  offered: Map<string, AssistantVerifiedMeasurement>;
+  measurements?: ReturnType<typeof createMeasurementPackage>;
 }
 
 const DEFAULT_TURN_TIMEOUT_MS = 120_000;
@@ -149,6 +104,7 @@ export const createAssistantDialogue = (
   const revoke = (): void => {
     if (session) {
       revokeCurrent(session);
+      session.measurements?.invalidate();
       session = undefined;
     }
   };
@@ -161,13 +117,24 @@ export const createAssistantDialogue = (
     }
     if (!session || !isSameAssistantSurface(session.surface, liveSurface)) {
       revoke();
-      session = {
+      const active: DialogueSession = {
         surface: { ...liveSurface },
         draft: '',
         revision: 0,
         turns: new Map(),
         outcomes: new Map(),
+        offered: new Map(),
       };
+      session = active;
+      const scope = measurementScope(liveSurface);
+      if (scope) {
+        active.measurements = createMeasurementPackage(
+          scope,
+          ports,
+          active.offered,
+          () => getSession() === active,
+        );
+      }
     }
     return session;
   };
@@ -279,14 +246,16 @@ export const createAssistantDialogue = (
       if (!isCurrent() || !valid) {
         return { status: 'failed', reason: 'invalid-response' };
       }
-      await ports.registerOffered({
-        turnId: bindingId,
-        krRef: proposal.krRef,
-        quoteRef: { ...proposal.quoteRef },
-        value: proposal.value,
-        agent: { providerId: recipient.providerId, model: recipient.model },
-        offeredAtUtc: new Date().toISOString(),
-      });
+      const offer = await registerMeasurementOffer(
+        ports,
+        active.surface,
+        bindingId,
+        recipient,
+        proposal,
+      );
+      if (offer && isCurrent() && !active.offered.has(offer.proposalId)) {
+        active.offered.set(offer.proposalId, offer);
+      }
     }
     return { status: 'sent' };
   };
@@ -415,8 +384,25 @@ export const createAssistantDialogue = (
       return {
         draft: active.draft,
         turns: Array.from(active.turns.values(), ({ turn }) => structuredClone(turn)),
+        measurements: Array.from(active.offered.values(), (offer) =>
+          structuredClone(offer),
+        ),
+        ...(active.measurements && {
+          measurementState: {
+            available: active.measurements.available,
+            attempts: active.measurements.listAttempts(),
+          },
+        }),
       };
     },
+    previewMeasurements: (senderFrame, choices) =>
+      sessionFor(senderFrame)?.measurements?.preview(choices),
+    applyMeasurements: (senderFrame, preview) =>
+      sessionFor(senderFrame)?.measurements?.apply(preview),
+    measurementStatus: (senderFrame, attemptId) =>
+      sessionFor(senderFrame)?.measurements?.status(attemptId),
+    invalidateMeasurementPreview: (senderFrame) =>
+      sessionFor(senderFrame)?.measurements?.invalidate(),
     cancel: (senderFrame, bindingId) => {
       const active = sessionFor(senderFrame);
       if (

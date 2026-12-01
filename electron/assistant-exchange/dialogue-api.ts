@@ -1,0 +1,99 @@
+import type {
+  AssistantAvailability,
+  AssistantExchangePorts,
+  AssistantPreview,
+  AssistantRecipient,
+  AssistantScope,
+  AssistantSendResult,
+  AssistantSurface,
+} from './consent-broker';
+import type { AssistantDraftInput, ReadAssistantSource } from './dialogue-provenance';
+import type {
+  AssistantDialogueResponse,
+  AssistantQuoteRef,
+  DialogueResponseFailure,
+} from './dialogue-response';
+import type {
+  AssistantMeasurementPorts,
+  AssistantMeasurementPreview,
+  AssistantMeasurementReceipt,
+  AssistantVerifiedMeasurement,
+} from './measurement-package';
+
+export type AssistantDialogueStatus = AssistantSendResult | DialogueResponseFailure;
+
+export interface AssistantDialogueTurn {
+  turnId: string;
+  input: string;
+  response?: AssistantDialogueResponse;
+}
+
+export interface AssistantDialogueView {
+  draft: string;
+  turns: AssistantDialogueTurn[];
+  measurements: AssistantVerifiedMeasurement[];
+  measurementState?: {
+    available: boolean;
+    attempts: AssistantMeasurementReceipt[];
+  };
+}
+
+export interface AssistantOfferedMeasurement {
+  turnId: string;
+  krRef: string;
+  quoteRef: AssistantQuoteRef;
+  value: number;
+  agent: Pick<AssistantRecipient, 'providerId' | 'model'>;
+  offeredAtUtc: string;
+}
+
+interface AssistantRawReply {
+  status: number;
+  body: Uint8Array;
+}
+
+export interface AssistantDialogueRuntime
+  extends
+    Pick<AssistantExchangePorts, 'getRecipient' | 'readCredential'>,
+    AssistantMeasurementPorts {
+  readSource: ReadAssistantSource;
+  post: (
+    request: { recipient: Readonly<AssistantRecipient>; body: Uint8Array },
+    credential: string,
+  ) => Promise<AssistantRawReply>;
+  registerOffered: (
+    offer: AssistantOfferedMeasurement,
+    scope: Readonly<AssistantScope>,
+  ) => Promise<string | undefined> | Promise<void>;
+  turnTimeoutMs?: number;
+}
+
+export interface AssistantDialoguePorts extends AssistantDialogueRuntime {
+  getLiveSurface: () => AssistantSurface | undefined;
+}
+
+export interface AssistantDialogue {
+  updateDraft: (
+    senderFrame: object,
+    draft: AssistantDraftInput,
+  ) => Promise<AssistantPreview | undefined>;
+  getDialogue: (senderFrame: object) => AssistantDialogueView | undefined;
+  getAvailability: () => Promise<AssistantAvailability>;
+  getStatus: (senderFrame: object, bindingId: string) => AssistantDialogueStatus;
+  send: (senderFrame: object, bindingId: string) => Promise<AssistantDialogueStatus>;
+  previewMeasurements: (
+    senderFrame: object,
+    choices: unknown,
+  ) => Promise<AssistantMeasurementPreview | undefined> | undefined;
+  applyMeasurements: (
+    senderFrame: object,
+    preview: unknown,
+  ) => Promise<AssistantMeasurementReceipt[] | undefined> | undefined;
+  measurementStatus: (
+    senderFrame: object,
+    attemptId: string,
+  ) => Promise<AssistantMeasurementReceipt | undefined> | undefined;
+  invalidateMeasurementPreview: (senderFrame: object) => void;
+  cancel: (senderFrame: object, bindingId?: string) => void;
+  revoke: () => void;
+}

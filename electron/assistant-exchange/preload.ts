@@ -42,6 +42,24 @@ const api: AssistantC1Api = {
     ipcRenderer.invoke('assistant-exchange:c1', 'status', id) as ReturnType<
       AssistantC1Api['status']
     >,
+  previewMeasurements: (choices) =>
+    ipcRenderer.invoke(
+      'assistant-exchange:c1',
+      'preview-measurements',
+      choices,
+    ) as ReturnType<AssistantC1Api['previewMeasurements']>,
+  applyMeasurements: (preview) =>
+    ipcRenderer.invoke(
+      'assistant-exchange:c1',
+      'apply-measurements',
+      preview,
+    ) as ReturnType<AssistantC1Api['applyMeasurements']>,
+  measurementStatus: (attemptId) =>
+    ipcRenderer.invoke(
+      'assistant-exchange:c1',
+      'measurement-status',
+      attemptId,
+    ) as ReturnType<AssistantC1Api['measurementStatus']>,
   setCredential: (credential) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',

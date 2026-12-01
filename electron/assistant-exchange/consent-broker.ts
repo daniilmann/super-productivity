@@ -20,6 +20,7 @@ export { createAssistantDialogue } from './assistant-dialogue';
 export interface AssistantScope {
   profileId: string;
   generation: number;
+  lineId?: string;
 }
 
 export interface AssistantSurface extends AssistantScope {

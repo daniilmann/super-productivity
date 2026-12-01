@@ -31,7 +31,7 @@ interface C1DraftPorts {
   isLive: (sender: WebFrameMain) => boolean;
 }
 
-interface C1Drafts {
+export interface C1Drafts {
   initialize: (sender: WebFrameMain) => Promise<AssistantC1InitialDraft | undefined>;
   retryRead: (sender: WebFrameMain) => Promise<AssistantC1Draft>;
   preview: (

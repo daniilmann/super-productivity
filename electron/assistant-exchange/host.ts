@@ -21,9 +21,10 @@ import type {
 } from './consent-broker';
 import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createC1Drafts } from './c1-drafts';
+import { createC1Commands } from './c1-ipc';
 import type { AssistantDraftStore } from './draft-channel';
 import { createMacAssistantRuntime } from './mac-keychain';
-import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
+import type { AssistantC1Availability } from './surface-api';
 
 interface AssistantCredentialSetup {
   confirmPresence: (
@@ -76,6 +77,7 @@ const PAGE_URL = pathToFileURL(PAGE).href;
 const RESOURCE_URLS = new Set([
   PAGE_URL,
   pathToFileURL(join(__dirname, 'renderer.js')).href,
+  pathToFileURL(join(__dirname, 'dialogue-view.js')).href,
   pathToFileURL(join(__dirname, 'surface.css')).href,
 ]);
 
@@ -184,17 +186,19 @@ export const createAssistantExchange = (
 
     const getLiveSurface = (): AssistantSurface | undefined => {
       const currentScope = getVerifiedScope();
+      if (!currentScope || !isSameAssistantScope(scope, currentScope)) {
+        markRevoked();
+      }
       if (
         revoked ||
+        lifetime?.signal.aborted ||
         getIsLocked() ||
         getIsQuiting() ||
         !frame ||
         contents.isDestroyed() ||
         frame.detached ||
         contents.mainFrame !== frame ||
-        frame.url !== PAGE_URL ||
-        !currentScope ||
-        !isSameAssistantScope(scope, currentScope)
+        frame.url !== PAGE_URL
       ) {
         return undefined;
       }
@@ -233,25 +237,6 @@ export const createAssistantExchange = (
           },
       isLive: (sender) => getAvailableSurface()?.senderFrame === sender,
     });
-
-    const draftCommands = new Map<string, (sender: WebFrameMain) => unknown>([
-      ['initialize-draft', drafts.initialize],
-      ['retry-draft-read', drafts.retryRead],
-      ['accept-draft-replacement', drafts.acceptReplacement],
-      ['remove-key-result', drafts.removeKeyResult],
-    ]);
-
-    const preview = async (
-      sender: WebFrameMain,
-      text: string,
-    ): ReturnType<AssistantC1Api['preview']> =>
-      dialogue
-        ? drafts.preview(sender, text)
-        : {
-            preview: drafts.hasKeyResult()
-              ? undefined
-              : broker?.createPreview(sender, text),
-          };
 
     const setCredential = async (credential: string): Promise<boolean> => {
       const setup = runtime?.credentialSetup;
@@ -293,6 +278,13 @@ export const createAssistantExchange = (
         !!runtime?.credentialSetup && !!getPinnedAssistantRecipient(runtime.getRecipient),
     });
 
+    const runCommand = createC1Commands({
+      dialogue,
+      broker,
+      drafts,
+      getAvailability,
+      setCredential,
+    });
     contents.ipc.handle(
       'assistant-exchange:c1',
       (event, command: unknown, value: unknown, ...extra: unknown[]) => {
@@ -305,41 +297,7 @@ export const createAssistantExchange = (
         ) {
           return undefined;
         }
-        const draftCommand = typeof command === 'string' && draftCommands.get(command);
-        if (draftCommand) {
-          return value === undefined && extra.length === 0
-            ? draftCommand(sender)
-            : undefined;
-        }
-        switch (command) {
-          case 'availability':
-            return getAvailability();
-          case 'dialogue':
-            return dialogue?.getDialogue(sender);
-          case 'preview':
-            if (typeof value !== 'string') {
-              return undefined;
-            }
-            return preview(sender, value);
-          case 'cancel':
-            drafts.cancel(sender);
-            broker?.revokeCurrentPreview();
-            return undefined;
-          case 'send':
-            return typeof value === 'string'
-              ? (dialogue ?? broker)?.send(sender, value)
-              : undefined;
-          case 'status':
-            return typeof value === 'string'
-              ? (dialogue ?? broker)?.getStatus(sender, value)
-              : undefined;
-          case 'set-credential':
-            return extra.length === 0 && typeof value === 'string' && value.length <= 4096
-              ? setCredential(value)
-              : false;
-          default:
-            return undefined;
-        }
+        return runCommand(sender, command, value, extra.length === 0);
       },
     );
 

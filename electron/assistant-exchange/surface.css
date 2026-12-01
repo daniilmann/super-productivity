@@ -54,3 +54,11 @@ details {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+#measurement-rows > li {
+  margin-bottom: 1rem;
+}
+
+#measurement-rows details {
+  margin: 0 0 0.4rem;
+}

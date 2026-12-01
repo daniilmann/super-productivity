@@ -13,6 +13,10 @@
     />
     <script
       defer
+      src="./dialogue-view.js"
+    ></script>
+    <script
+      defer
       src="./renderer.js"
     ></script>
   </head>
@@ -99,7 +103,28 @@
       id="dialogue"
       aria-label="Диалог"
       hidden
-    ></section>
+    >
+      <div id="dialogue-turns"></div>
+      <section
+        id="measurements"
+        aria-labelledby="measurements-heading"
+        hidden
+      >
+        <h2 id="measurements-heading">Предложенные измерения</h2>
+        <ol id="measurement-rows"></ol>
+        <p
+          id="measurement-message"
+          role="status"
+        ></p>
+        <button
+          id="apply-measurements"
+          type="button"
+          disabled
+        >
+          Внести выбранные
+        </button>
+      </section>
+    </section>
     <details
       id="setup"
       hidden

@@ -4,6 +4,12 @@ import type {
 } from './assistant-dialogue';
 import type { AssistantAvailability, AssistantPreview } from './consent-broker';
 
+import type {
+  AssistantMeasurementChoice,
+  AssistantMeasurementPreview,
+  AssistantMeasurementReceipt,
+} from './measurement-package';
+
 export type AssistantC1Availability = AssistantAvailability & {
   canSetCredential: boolean;
 };
@@ -40,5 +46,14 @@ export interface AssistantC1Api {
   cancel: () => Promise<void>;
   send: (id: string) => Promise<AssistantDialogueStatus | undefined>;
   status: (id: string) => Promise<AssistantDialogueStatus | undefined>;
+  previewMeasurements: (
+    choices: readonly AssistantMeasurementChoice[],
+  ) => Promise<AssistantMeasurementPreview | undefined>;
+  applyMeasurements: (
+    preview: AssistantMeasurementPreview,
+  ) => Promise<AssistantMeasurementReceipt[] | undefined>;
+  measurementStatus: (
+    attemptId: string,
+  ) => Promise<AssistantMeasurementReceipt | undefined>;
   setCredential: (credential: string) => Promise<boolean | undefined>;
 }

@@ -12,13 +12,13 @@ const c1Api = (
 if (!c1Api) {
   throw new Error('Assistant preload unavailable');
 }
-type C1DialogueView = import('./assistant-dialogue').AssistantDialogueView;
 type C1SendStatus = import('./assistant-dialogue').AssistantDialogueStatus;
 type C1Draft = import('./surface-api').AssistantC1Draft;
 type C1DraftWarning = import('./surface-api').AssistantC1DraftWarning;
 type C1Preview = import('./consent-broker').AssistantPreview;
 
 const c1Dialogue = getC1Element('dialogue', HTMLElement);
+const c1Turns = getC1Element('dialogue-turns', HTMLElement);
 const c1Draft = getC1Element('draft', HTMLTextAreaElement);
 const c1DraftWarning = getC1Element('draft-warning', HTMLElement);
 const c1DraftAction = getC1Element('draft-action', HTMLButtonElement);
@@ -37,6 +37,15 @@ const c1Credential = getC1Element('credential', HTMLInputElement);
 const c1SaveCredential = getC1Element('save-credential', HTMLButtonElement);
 
 const c1Manual = 'Ручная работа доступна в основном окне.';
+const { c1DialogueView } = window as C1DialogueWindow;
+const c1Measurements =
+  c1DialogueView &&
+  new c1DialogueView.MeasurementList(c1Api, c1Manual, {
+    section: getC1Element('measurements', HTMLElement),
+    list: getC1Element('measurement-rows', HTMLOListElement),
+    message: getC1Element('measurement-message', HTMLElement),
+    apply: getC1Element('apply-measurements', HTMLButtonElement),
+  });
 const c1SessionUnavailable = 'Сессия ассистента недоступна.';
 const c1AvailabilityMessages = new Map([
   ['adapter-unavailable', 'Адаптер ассистента пока недоступен.'],
@@ -201,72 +210,12 @@ const showC1SendStatus = (result: C1SendStatus | undefined): void => {
   c1Check.hidden = status !== 'pending' && status !== 'unknown';
 };
 
-const renderC1Text = (tag: 'p' | 'li', text: string): HTMLElement => {
-  const element = document.createElement(tag);
-  element.className = 'dialogue-text';
-  element.textContent = text;
-  return element;
-};
-
-const renderC1Dialogue = ({ turns }: C1DialogueView): void => {
-  const articles = turns.map(({ turnId, input, response }) => {
-    const article = document.createElement('article');
-    article.dataset.testid = 'assistant-dialogue-turn';
-    article.append(renderC1Text('p', input));
-    if (!response) {
-      return article;
-    }
-    const observations = document.createElement('ul');
-    observations.dataset.testid = 'assistant-dialogue-observations';
-    observations.setAttribute('aria-label', 'Наблюдения');
-    for (const [index, { text, sourceRef }] of response.observations.entries()) {
-      const item = renderC1Text('li', text);
-      const citation = document.createElement('span');
-      citation.id = `source-${turnId}-${String(index)}`;
-      citation.hidden = true;
-      citation.textContent = ` ${sourceRef}`;
-      const link = document.createElement('a');
-      link.href = `#${citation.id}`;
-      link.textContent = 'Источник';
-      link.dataset.sourceRef = sourceRef;
-      link.setAttribute('aria-controls', citation.id);
-      link.setAttribute('aria-expanded', 'false');
-      link.addEventListener('click', (event) => {
-        event.preventDefault();
-        citation.hidden = !citation.hidden;
-        link.setAttribute('aria-expanded', String(!citation.hidden));
-      });
-      item.append(' ', link, citation);
-      observations.append(item);
-    }
-    const assumptions = document.createElement('ul');
-    assumptions.dataset.testid = 'assistant-dialogue-assumptions';
-    assumptions.setAttribute('aria-label', 'Предположения');
-    for (const { text } of response.assumptions) {
-      assumptions.append(renderC1Text('li', text));
-    }
-    if (observations.childElementCount) {
-      article.append(observations);
-    }
-    if (assumptions.childElementCount) {
-      article.append(assumptions);
-    }
-    for (const { krRef, value } of response.proposals) {
-      const proposal = renderC1Text('p', `Предложенное измерение · ${String(value)}`);
-      proposal.dataset.testid = 'assistant-dialogue-proposal';
-      proposal.dataset.krRef = krRef;
-      article.append(proposal);
-    }
-    return article;
-  });
-  c1Dialogue.replaceChildren(...articles);
-  c1Dialogue.hidden = articles.length === 0;
-};
-
 const refreshC1Dialogue = async (version: number): Promise<void> => {
   const view = await c1Api.dialogue();
-  if (view && version === c1Version) {
-    renderC1Dialogue(view);
+  if (view && version === c1Version && c1DialogueView) {
+    c1DialogueView.renderTurns(view, c1Turns);
+    c1Measurements?.render(view);
+    c1Dialogue.hidden = view.turns.length === 0 && view.measurements.length === 0;
   }
 };
 
@@ -308,11 +257,13 @@ c1RemoveKeyResult.addEventListener('click', (event) => {
   ++c1InputVersion;
   clearC1Preview();
   c1Selection.hidden = true;
+  c1Measurements?.clearPreview();
   c1Draft.focus();
   void c1Api
     .removeKeyResult()
     .then(() => {
       if (version === c1Version) {
+        c1Measurements?.prepare();
         return prepareC1Preview();
       }
       return undefined;
@@ -367,9 +318,13 @@ const saveC1Credential = async (): Promise<void> => {
   clearC1Preview();
   c1SaveCredential.disabled = true;
   c1Draft.disabled = true;
+  c1Measurements?.clearPreview();
   try {
     const saved = await c1Api.setCredential(credential);
     await refreshC1Availability();
+    if (c1HasDialogue) {
+      await refreshC1Dialogue(c1Version);
+    }
     if (!saved) {
       c1Status.textContent = `Ключ не сохранён. ${c1Manual}`;
     }

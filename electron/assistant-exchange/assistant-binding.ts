@@ -16,7 +16,7 @@ export interface PendingPreview {
 export const MAX_TURN_BYTES = 256 * 1024;
 
 export const isSameAssistantScope = (a: AssistantScope, b: AssistantScope): boolean =>
-  a.profileId === b.profileId && a.generation === b.generation;
+  a.profileId === b.profileId && a.generation === b.generation && a.lineId === b.lineId;
 
 export const isSameAssistantRecipient = (
   a: AssistantRecipient,

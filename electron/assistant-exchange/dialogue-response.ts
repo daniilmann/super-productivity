@@ -122,7 +122,7 @@ const exactMeasurement = (
   const excerpt = input.slice(start, end);
   // A range inside another numeric token cannot establish a separate measurement.
   if (
-    /[\d.eE+-]$/.test(input.slice(0, start)) ||
+    /(?:[\d.eE+-]|\d,)$/.test(input.slice(0, start)) ||
     /^(?:\d|[.,]\d|[eE][+-]?\d)/.test(input.slice(end))
   ) {
     return undefined;
