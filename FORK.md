@@ -120,6 +120,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 
 - `FORK.md`
 - `electron/assistant-exchange/` — isolated consent window, preview and single-send broker.
+- `electron/assistant-exchange/mac-keychain.ts` and
+  `electron/assistant-exchange/native/mac-keychain.mm` — optional macOS main-process
+  Keychain port for the pinned C1 recipient, with system presence for credential setup.
+  `electron/assistant-post-revocation.fork.test.cjs` covers revocation around POST.
 - `electron/assistant-exchange/plugin-archive.ts`, `electron/assistant-exchange/plugin-archive-pin.json`,
   and `electron/assistant-plugin-archive.fork.test.cjs` — verify the complete ZIP against the
   packaged pin and provide the verified byte snapshot to a trusted loader.

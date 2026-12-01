@@ -18,19 +18,24 @@ import type {
   AssistantScope,
   AssistantSurface,
 } from './consent-broker';
+import { createMacAssistantRuntime } from './mac-keychain';
 import type { AssistantC1Availability } from './surface-api';
 
 interface AssistantCredentialSetup {
-  confirmPresence: (scope: Readonly<AssistantScope>) => Promise<boolean>;
-  // The host composition must bind this port to the approved secure store and scope.
+  confirmPresence: (
+    scope: Readonly<AssistantScope>,
+    recipient: Readonly<AssistantRecipient>,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   writeCredential: (
     scope: Readonly<AssistantScope>,
     recipient: Readonly<AssistantRecipient>,
     credential: string,
-  ) => Promise<void>;
+    signal: AbortSignal,
+  ) => void | Promise<void>;
 }
 
-interface AssistantRuntime extends AssistantExchangePorts {
+export interface AssistantRuntime extends AssistantExchangePorts {
   credentialSetup?: AssistantCredentialSetup;
 }
 
@@ -114,11 +119,16 @@ export const createAssistantExchange = (
     let frame: WebFrameMain | undefined;
     let starting = true;
     let revoked = false;
-    let changingCredential = false;
+    let changingCredential: AbortController | undefined;
 
-    const revoke = (): void => {
+    const markRevoked = (): void => {
       revoked = true;
       frame = undefined;
+      changingCredential?.abort();
+    };
+
+    const revoke = (): void => {
+      markRevoked();
       if (!window.isDestroyed()) {
         window.destroy();
       }
@@ -157,26 +167,29 @@ export const createAssistantExchange = (
       if (!setup || !recipient || changingCredential || !credential.trim()) {
         return false;
       }
-      changingCredential = true;
+      const attempt = new AbortController();
+      changingCredential = attempt;
       broker?.revokeCurrentPreview();
       try {
-        if (!(await setup.confirmPresence({ ...scope }))) {
+        if (!(await setup.confirmPresence({ ...scope }, recipient, attempt.signal))) {
           return false;
         }
         const currentRecipient = getPinnedAssistantRecipient(runtime.getRecipient);
         if (
           !getLiveSurface() ||
           !currentRecipient ||
-          !isSameAssistantRecipient(recipient, currentRecipient)
+          !isSameAssistantRecipient(recipient, currentRecipient) ||
+          attempt.signal.aborted
         ) {
           return false;
         }
-        await setup.writeCredential({ ...scope }, recipient, credential);
+        await setup.writeCredential({ ...scope }, recipient, credential, attempt.signal);
         return !!getLiveSurface();
       } catch {
         return false;
       } finally {
-        changingCredential = false;
+        attempt.abort();
+        changingCredential = undefined;
       }
     };
 
@@ -189,7 +202,7 @@ export const createAssistantExchange = (
 
     contents.ipc.handle(
       'assistant-exchange:c1',
-      (event, command: unknown, value: unknown) => {
+      (event, command: unknown, value: unknown, ...extra: unknown[]) => {
         const sender = event.senderFrame;
         if (
           !sender ||
@@ -215,7 +228,7 @@ export const createAssistantExchange = (
               ? broker?.getStatus(sender, value)
               : undefined;
           case 'set-credential':
-            return typeof value === 'string' && value.length <= 4096
+            return extra.length === 0 && typeof value === 'string' && value.length <= 4096
               ? setCredential(value)
               : false;
           default:
@@ -261,13 +274,9 @@ export const createAssistantExchange = (
     parent.once('closed', revoke);
     powerMonitor.on('lock-screen', revoke);
     powerMonitor.on('suspend', revoke);
-    window.once('close', () => {
-      revoked = true;
-      frame = undefined;
-    });
+    window.once('close', markRevoked);
     window.once('closed', () => {
-      revoked = true;
-      frame = undefined;
+      markRevoked();
       if (revokeCurrent === revoke) {
         revokeCurrent = undefined;
       }
@@ -300,5 +309,9 @@ export const createAssistantExchange = (
     },
   };
 };
+
+export const createMacAssistantExchange = (
+  transport: Omit<AssistantExchangePorts, 'readCredential'>,
+): AssistantExchange => createAssistantExchange(createMacAssistantRuntime(transport));
 
 export const assistantExchange = createAssistantExchange();
