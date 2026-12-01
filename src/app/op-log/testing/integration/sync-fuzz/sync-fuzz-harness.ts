@@ -63,6 +63,7 @@ import {
   TASK_FEATURE_NAME,
   taskReducer,
 } from '../../../../features/tasks/store/task.reducer';
+import { WeeklyClock } from '../../../../features/tasks/weekly-planning/weekly-clock';
 import { timeTrackingFeature } from '../../../../features/time-tracking/store/time-tracking.reducer';
 import { WORK_CONTEXT_FEATURE_NAME } from '../../../../features/work-context/store/work-context.selectors';
 import { workContextReducer } from '../../../../features/work-context/store/work-context.reducer';
@@ -246,7 +247,7 @@ const DEVICE_FIELDS: ReadonlyArray<readonly [ProviderToken<object>, readonly str
       ['_hasWarnedVersionBlockThisSession', '_hasWarnedMigrationFailureThisSession'],
     ],
     [ServerMigrationService, ['_validationFailureNotified']],
-    [ServerClock, ['_correction']],
+    [ServerClock, ['_correction', '_weeklyClock']],
   ];
 
 const ROUTED =
@@ -390,6 +391,15 @@ type FieldValues = Map<object, Record<string, unknown>>;
 
 const fieldsOf = (instance: object): Record<string, unknown> =>
   instance as unknown as Record<string, unknown>;
+
+// WeeklyClock contains clock functions and a WeakMap of outstanding measurements.
+const freshDeviceField = (value: unknown): unknown =>
+  value instanceof WeeklyClock
+    ? new WeeklyClock({
+        wallNow: () => Date.now(),
+        monotonicNow: () => performance.now(),
+      })
+    : structuredClone(value);
 
 export interface FuzzDevice {
   readonly name: string;
@@ -745,7 +755,7 @@ export class SyncFuzzHarness {
             `SyncFuzz: ${sourceClassName(instance.constructor.name)}.${name} is gone`,
           );
         }
-        values[name] = structuredClone(fieldsOf(instance)[name]);
+        values[name] = freshDeviceField(fieldsOf(instance)[name]);
       }
       this._pristineFields.set(instance, values);
       this._deviceFieldNames.set(instance, new Set(names));
@@ -949,8 +959,11 @@ export class SyncFuzzHarness {
 
   private _restoreFields(saved?: FieldValues): void {
     for (const [instance, pristine] of this._pristineFields) {
-      const values = saved?.get(instance) ?? structuredClone(pristine);
-      Object.assign(fieldsOf(instance), values);
+      const values = saved?.get(instance);
+      const target = fieldsOf(instance);
+      for (const [name, value] of Object.entries(pristine)) {
+        target[name] = values ? values[name] : freshDeviceField(value);
+      }
     }
   }
 

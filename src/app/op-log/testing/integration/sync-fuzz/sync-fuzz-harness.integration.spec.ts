@@ -115,23 +115,23 @@ describe('SyncFuzzHarness: two devices on one injector', () => {
     expect(harness.events).toEqual([]);
   }, 60_000);
 
-  it('restores each device’s server clock correction', async () => {
+  it('restores each device’s server clock correction and trusted interval', async () => {
     const clock = TestBed.inject(ServerClock);
-    const correctionA = await harness.as(a, async () => {
-      clock.observe(Date.now() + 1200);
-      return clock.correction;
+    const now = Date.now();
+    (Date.now as jasmine.Spy<typeof Date.now>).and.returnValue(now);
+    spyOn(performance, 'now').and.returnValue(0);
+    const read = async (): Promise<unknown> => [clock.correction, clock.nowInterval()];
+    const sampled = [1200, { lowerUtc: now + 1199, upperUtc: now + 1201 }];
+    await harness.as(a, async () => clock.observe(now + 1200, clock.startMeasurement()));
+    expect(await harness.as(a, read)).toEqual(sampled);
+    await harness.as(b, async () => {
+      expect(await read()).toEqual([0, undefined]);
+      clock.observe(now - 800);
     });
-    const correctionB = await harness.as(b, async () => {
-      expect(clock.correction).toBe(0);
-      clock.observe(Date.now() - 800);
-      return clock.correction;
-    });
-    expect(correctionA).toBeGreaterThan(0);
-    expect(correctionB).toBeLessThan(0);
-    await harness.as(a, async () => expect(clock.correction).toBe(correctionA));
-    await harness.as(b, async () => expect(clock.correction).toBe(correctionB));
+    expect(await harness.as(a, read)).toEqual(sampled);
+    expect(await harness.as(b, read)).toEqual([-800, undefined]);
     const c = await harness.addDevice('C');
-    await harness.as(c, async () => expect(clock.correction).toBe(0));
+    expect(await harness.as(c, read)).toEqual([0, undefined]);
   }, 60_000);
 
   it('tells two devices apart when one has not synced', async () => {

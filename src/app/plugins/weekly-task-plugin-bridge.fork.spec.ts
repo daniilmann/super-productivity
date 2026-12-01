@@ -32,6 +32,7 @@ import { TaskSharedActions } from '../root-store/meta/task-shared.actions';
 import { PluginAPI } from './plugin-api';
 import { PluginBridgeService } from './plugin-bridge.service';
 import { PluginI18nService } from './plugin-i18n.service';
+import { ServerClock } from './save-confirmation/server-clock';
 import { createWeeklyTaskPluginTestInjector } from './weekly-task-plugin-test-injector';
 
 const PROJECT_ID = INBOX_PROJECT.id;
@@ -96,6 +97,7 @@ describe('public project batch with durable replay', () => {
   let receiver: FuzzDevice;
   let pluginInjector: EnvironmentInjector | undefined;
   let plugin: PluginAPI;
+  let nowInterval: jasmine.Spy<ServerClock['nowInterval']>;
   let closeDatabases: (() => void) | undefined;
 
   beforeEach(async () => {
@@ -105,6 +107,7 @@ describe('public project batch with durable replay', () => {
     };
     source = await harness.addDevice('Source');
     receiver = await harness.addDevice('Receiver');
+    nowInterval = spyOn(TestBed.inject(ServerClock), 'nowInterval');
     const injector = createWeeklyTaskPluginTestInjector(
       TestBed.inject(EnvironmentInjector),
     );
@@ -173,7 +176,8 @@ describe('public project batch with durable replay', () => {
     replayed: Task;
   }> => {
     await seed(weekly);
-    setTime(acceptedAt);
+    setTime(weekly ? CUTOFF + 60_000 : acceptedAt);
+    nowInterval.and.returnValue({ lowerUtc: acceptedAt, upperUtc: acceptedAt });
     const request = batch();
     const previousLog = await harness.as(source, readLog);
     await harness.as(source, async () => {
@@ -205,16 +209,21 @@ describe('public project batch with durable replay', () => {
     const local = await harness.as(source, readTask);
 
     setTime(CUTOFF + 86_400_000);
+    nowInterval.and.returnValue(undefined);
     const receiverLog = await harness.as(receiver, readLog);
     await harness.as(receiver, async () => {
       const original = await readTask();
       expect(original.isDone).toBeFalse();
       expect(original.title).toBe('Open X');
+      nowInterval.calls.reset();
       const result = await TestBed.inject(OperationApplierService).applyOperations([
         wireOp,
       ]);
       expect(result.appliedOps.map(({ id }) => id)).toEqual([op.id]);
     });
+    expect(nowInterval)
+      .withContext('replay uses the captured outcome')
+      .not.toHaveBeenCalled();
     const replayed = await harness.as(receiver, readTask);
     expect(await harness.as(receiver, readLog)).toEqual(receiverLog);
     expect(harness.events).toEqual([]);
