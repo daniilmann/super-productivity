@@ -1,11 +1,17 @@
-import type { Injector } from '@angular/core';
+import { ElementRef, inject, Injector } from '@angular/core';
+import { PluginLog } from '../../core/log';
 import type { PluginInstance } from '../plugin-api.model';
-import type { PluginService } from '../plugin.service';
+import { PluginBridgeService } from '../plugin-bridge.service';
+import { PluginService } from '../plugin.service';
 import { JOURNAL_PLUGIN_ID } from '../journal-profile-value';
-import { handlePluginMessage, type PluginIframeConfig } from './plugin-iframe.util';
+import {
+  buildPluginIframeHtml,
+  handlePluginMessage,
+  type PluginIframeConfig,
+} from './plugin-iframe.util';
 import { mountJournalIframe } from './journal-iframe-bridge';
 
-export const setupPluginIframe = async (
+const setupPluginIframe = async (
   config: PluginIframeConfig,
   plugin: PluginInstance,
   service: PluginService,
@@ -38,7 +44,11 @@ export const setupPluginIframe = async (
     });
   }
 
-  if (!isMounted()) {
+  if (
+    !isMounted() ||
+    (pluginId === JOURNAL_PLUGIN_ID &&
+      service.pluginStates().get(pluginId)?.instance !== plugin)
+  ) {
     config.journal?.close();
     return undefined;
   }
@@ -69,5 +79,101 @@ export const setupPluginIframe = async (
     closed = true;
     window.removeEventListener('message', listener);
     config.journal?.close();
+  };
+};
+
+const getIndexHtmlWhenLoaded = async (
+  service: PluginService,
+  pluginId: string,
+): Promise<string | null> => {
+  const indexHtml = service.getPluginIndexHtml(pluginId);
+  if (indexHtml || service.pluginStates().get(pluginId)?.status !== 'loading') {
+    return indexHtml;
+  }
+  PluginLog.log(`Plugin ${pluginId} is still loading, waiting before opening index`);
+  await service.activatePlugin(pluginId);
+  return service.getPluginIndexHtml(pluginId);
+};
+
+interface LoadedIframe {
+  html: string;
+  close: () => void;
+}
+
+export const createPluginIframeLoader = (): ((
+  pluginId: string,
+  isActive: () => boolean,
+) => Promise<LoadedIframe | undefined>) => {
+  const service = inject(PluginService);
+  const pluginBridge = inject(PluginBridgeService);
+  const injector = inject(Injector);
+  const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+
+  const load = async (
+    pluginId: string,
+    isActive: () => boolean,
+  ): Promise<LoadedIframe | undefined> => {
+    PluginLog.log(`Loading plugin index for: ${pluginId}`);
+    const indexHtml = await getIndexHtmlWhenLoaded(service, pluginId);
+    if (!isActive()) return;
+    const plugins = await service.getAllPlugins();
+    const plugin = plugins.find((entry) => entry.manifest.id === pluginId);
+    if (!plugin) throw new Error('Plugin not found');
+    if (!indexHtml) {
+      if (!plugin.manifest.iFrame) throw new Error('Plugin does not support iframes');
+      throw new Error(plugin.error || 'Plugin index.html not loaded');
+    }
+
+    const baseCfg = await service.getBaseCfg();
+    if (!isActive()) return;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const config: PluginIframeConfig = {
+      pluginId,
+      manifest: plugin.manifest,
+      indexHtml,
+      baseCfg,
+      pluginBridge,
+      bridgeToken: Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
+        '',
+      ),
+      bridgeGeneration: service.getPluginIframeGeneration(pluginId),
+      boundMethods: pluginBridge.createBoundMethods(pluginId, plugin.manifest),
+    };
+    const close = await setupPluginIframe(
+      config,
+      plugin,
+      service,
+      injector,
+      host,
+      isActive,
+    );
+    if (!close) return;
+    try {
+      return { html: buildPluginIframeHtml(config), close };
+    } catch (error) {
+      close();
+      throw error;
+    }
+  };
+
+  return async (pluginId, isActive) => {
+    if (!service.isInitialized()) {
+      try {
+        await service.initializePlugins();
+      } catch (error) {
+        PluginLog.err('Failed to initialize plugin system:', error);
+        throw new Error('Failed to initialize plugin system');
+      }
+      if (!isActive()) return;
+    }
+
+    const iframe = await load(pluginId, isActive);
+    if (iframe || !isActive() || pluginId !== JOURNAL_PLUGIN_ID) return iframe;
+
+    // Startup can replace the instance while the journal runtime import is pending.
+    // Re-read the current index through the ordinary activation path once.
+    const reopened = await load(pluginId, isActive);
+    if (reopened || !isActive()) return reopened;
+    throw new Error('Plugin index.html not loaded');
   };
 };
