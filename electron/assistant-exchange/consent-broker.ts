@@ -270,7 +270,7 @@ export const createAssistantConsentBroker = (
         status = 'unknown';
       }
       if (getSession() !== session) {
-        return { status: 'denied' };
+        return { status: 'unknown' };
       }
       outcomes.set(bindingId, status);
       return { status };
