@@ -1,9 +1,21 @@
 import { TestBed } from '@angular/core/testing';
+import { ReplaySubject } from 'rxjs';
+import { DataInitStateService } from '../core/data-init/data-init-state.service';
+import { SnackService } from '../core/snack/snack.service';
+import { GlobalConfigService } from '../features/config/global-config.service';
+import { SyncWrapperService } from '../imex/sync/sync-wrapper.service';
+import { WebJournalConfigProjection } from '../imex/sync/web-journal-config-projection';
 import { WEB_JOURNAL_PROFILE, WebJournalProfile } from '../imex/sync/web-journal-profile';
 import {
   openJournalAreaStore,
   writeJournalArea,
 } from '../imex/sync/web-journal-profile-store';
+import { WebJournalSettingsService } from '../imex/sync/web-journal-settings.service';
+import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
+import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
+import { SyncProviderManager } from '../op-log/sync-providers/provider-manager.service';
+import { OperationWriteFlushService } from '../op-log/sync/operation-write-flush.service';
+import { SyncCycleGuardService } from '../op-log/sync/sync-cycle-guard.service';
 import type {
   JournalDraftGrantV1,
   JournalDraftOperationV1,
@@ -62,16 +74,29 @@ interface DraftGrant {
   consume(): IDBTransaction;
 }
 
-const reserveDraft = async (
-  { api }: ReturnType<typeof openEditor>,
-  operation: JournalDraftOperationV1,
-): Promise<DraftGrant> => {
+const getDraftBinding = async ({
+  api,
+}: ReturnType<typeof openEditor>): Promise<JournalProfileBindingV1> => {
   const capability = await api.getJournalProfileCapability();
   if (capability.state !== 'ready') throw new Error('Expected an owned draft area');
   expect(capability.sync).toBe('paused');
-  const { binding } = capability;
+  return capability.binding;
+};
+
+const reserveDraft = async (
+  editor: ReturnType<typeof openEditor>,
+  operation: JournalDraftOperationV1,
+  editorBinding?: JournalProfileBindingV1,
+): Promise<DraftGrant> => {
+  const { api } = editor;
+  const binding = editorBinding ?? (await getDraftBinding(editor));
   const connection = await api.openJournalDraftConnection(binding);
-  if (!connection) throw new Error('Expected a draft connection');
+  if (!connection) {
+    const bindingSource = editorBinding ? 'retained' : 'new';
+    throw new Error(
+      `The ${bindingSource} editor binding did not open a draft connection for ${operation.kind}`,
+    );
+  }
   const grant = await api.reserveJournalDraftGrant(binding, connection, operation);
   if (!grant) throw new Error('Expected a draft grant');
   return {
@@ -99,10 +124,12 @@ const waitForOutcome = (tx: IDBTransaction): Promise<JournalDraftReportV1> =>
   });
 
 describe('journal drafts in a paused local area', () => {
-  const checkDraftAcrossPause = async (outcome: 'complete' | 'abort'): Promise<void> => {
-    const profile = new WebJournalProfile();
-    const db = await openJournalAreaStore();
-    const previous = await db.get('profile', 'area');
+  let profile: WebJournalProfile;
+  let db: Awaited<ReturnType<typeof openJournalAreaStore>>;
+
+  beforeEach(async () => {
+    profile = new WebJournalProfile();
+    db = await openJournalAreaStore();
     spyOn(navigator.locks, 'request').and.callFake(
       <T>(
         name: string,
@@ -114,29 +141,36 @@ describe('journal drafts in a paused local area', () => {
         return Promise.resolve(grant({ name, mode: 'exclusive' }));
       },
     );
+    await writeJournalArea(db, {
+      id: crypto.randomUUID(),
+      clean: true,
+      endpoint: null,
+      subject: null,
+      phase: 'paused',
+    });
+    await profile.start();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: WEB_JOURNAL_PROFILE, useValue: profile },
+        {
+          provide: JournalProfileAdapter,
+          useValue: jasmine.createSpyObj<JournalProfileAdapter>('adapter', [
+            'createCapture',
+          ]),
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    profile['_db']?.close();
+    db.close();
+  });
+
+  const checkDraftAcrossPause = async (outcome: 'complete' | 'abort'): Promise<void> => {
     let original: ReturnType<typeof openEditor> | undefined;
     let reopened: ReturnType<typeof openEditor> | undefined;
     try {
-      await writeJournalArea(db, {
-        id: crypto.randomUUID(),
-        clean: true,
-        endpoint: null,
-        subject: null,
-        phase: 'paused',
-      });
-      await profile.start();
-      TestBed.configureTestingModule({
-        providers: [
-          { provide: WEB_JOURNAL_PROFILE, useValue: profile },
-          {
-            provide: JournalProfileAdapter,
-            useValue: jasmine.createSpyObj<JournalProfileAdapter>('adapter', [
-              'createCapture',
-            ]),
-          },
-        ],
-      });
-
       const key = 'journal-entry:' + uuidv7();
       const draft = {
         fields: { text: 'Local draft' },
@@ -207,10 +241,6 @@ describe('journal drafts in a paused local area', () => {
     } finally {
       original?.close();
       reopened?.close();
-      profile['_db']?.close();
-      if (previous) await writeJournalArea(db, previous);
-      else await db.delete('profile', 'area');
-      db.close();
     }
   };
 
@@ -219,4 +249,98 @@ describe('journal drafts in a paused local area', () => {
 
   it('settles an aborted draft during an ordinary pause without restoring its value', () =>
     checkDraftAcrossPause('abort'));
+
+  it('updates a reopened local draft with the editor binding issued before data loaded', async () => {
+    const dataLoaded = new ReplaySubject<boolean>(1);
+    TestBed.configureTestingModule({
+      providers: [
+        WebJournalSettingsService,
+        {
+          provide: DataInitStateService,
+          useValue: { isAllDataLoadedInitially$: dataLoaded },
+        },
+        {
+          provide: GlobalConfigService,
+          useValue: { sync: () => ({ isEnabled: false, syncProvider: null }) },
+        },
+        {
+          provide: SyncWrapperService,
+          useValue: jasmine.createSpyObj<SyncWrapperService>(['disconnectWebSocket']),
+        },
+        { provide: SyncProviderManager, useValue: {} },
+        { provide: SyncCycleGuardService, useValue: {} },
+        { provide: OperationWriteFlushService, useValue: {} },
+        { provide: OperationCaptureService, useValue: {} },
+        { provide: OperationLogStoreService, useValue: {} },
+        { provide: SnackService, useValue: {} },
+        { provide: WebJournalConfigProjection, useValue: {} },
+      ],
+    });
+    const resume = spyOn(profile, 'resume').and.callThrough();
+    TestBed.inject(WebJournalSettingsService);
+
+    const key = 'journal-entry:' + uuidv7();
+    const draft = {
+      fields: { text: 'Local draft' },
+      baseVer: 'absent',
+      at: 1,
+      intentId: uuidv7(),
+    };
+    const original = openEditor();
+    try {
+      const write = await reserveDraft(original, { kind: 'write', key });
+      const tx = write.consume();
+      tx.objectStore('drafts').put(draft, key);
+      expect(await waitForOutcome(tx)).toBe('complete');
+      expect(
+        await original.api.reportJournalDraftGrant(
+          write.binding,
+          write.grant,
+          'complete',
+        ),
+      ).toBe('settled');
+    } finally {
+      original.close();
+    }
+
+    const reopened = openEditor();
+    try {
+      // The reopened editor keeps its first binding for subsequent edits.
+      const binding = await getDraftBinding(reopened);
+      const readDraft = async (): Promise<unknown> => {
+        const read = await reserveDraft(reopened, { kind: 'read', key }, binding);
+        const tx = read.consume();
+        const value: IDBRequest<unknown> = tx.objectStore('drafts').get(key);
+        expect(await waitForOutcome(tx)).toBe('complete');
+        expect(
+          await reopened.api.reportJournalDraftGrant(binding, read.grant, 'complete'),
+        ).toBe('settled');
+        return value.result;
+      };
+      expect(await readDraft()).toEqual(draft);
+
+      expect(resume).not.toHaveBeenCalled();
+      dataLoaded.next(true);
+      expect(resume).toHaveBeenCalledTimes(1);
+      await resume.calls.mostRecent().returnValue;
+      expect(profile.canExchange).toBeFalse();
+
+      const updated = {
+        ...draft,
+        fields: { text: 'Local draft\ncontinued' },
+        at: 2,
+        intentId: uuidv7(),
+      };
+      const write = await reserveDraft(reopened, { kind: 'write', key }, binding);
+      const tx = write.consume();
+      tx.objectStore('drafts').put(updated, key);
+      expect(await waitForOutcome(tx)).toBe('complete');
+      expect(
+        await reopened.api.reportJournalDraftGrant(binding, write.grant, 'complete'),
+      ).toBe('settled');
+      expect(await readDraft()).toEqual(updated);
+    } finally {
+      reopened.close();
+    }
+  });
 });
