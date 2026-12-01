@@ -1,0 +1,12 @@
+import { defineConfig } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './electron',
+  testMatch: 'assistant-exchange.fork.spec.ts',
+  workers: 1,
+  retries: 0,
+  forbidOnly: true,
+  timeout: 60_000,
+  outputDir: '../.tmp/assistant-exchange/test-results',
+  reporter: 'line',
+});
