@@ -9,7 +9,6 @@ import {
   combineLatest,
   concatMap,
   distinctUntilChanged,
-  EMPTY,
   filter,
   fromEvent,
   map,
@@ -29,7 +28,6 @@ import { OperationCaptureService } from '../../op-log/capture/operation-capture.
 import { StateSnapshotService } from '../../op-log/backup/state-snapshot.service';
 import { SyncCredentialStore } from '../../op-log/sync-providers/credential-store.service';
 import type { StagedJournalCredential } from '../../op-log/sync-providers/journal-credential-transition';
-import type { PrivateCfgByProviderId } from '../../op-log/core/types/sync.types';
 import { ActionType, isMultiEntityPayload } from '../../op-log/core/operation.types';
 import { OperationLogStoreService } from '../../op-log/persistence/operation-log-store.service';
 import { SyncProviderManager } from '../../op-log/sync-providers/provider-manager.service';
@@ -46,13 +44,15 @@ import {
 } from './web-journal-profile';
 import { sameJournalCredential } from './journal-profile-review';
 import {
+  publicSettings,
+  unchangedJournalSaveRetry,
+  type PersistJournalSettings,
+} from './journal-profile-settings';
+import {
   JournalProfileSyncReviewService,
   toJournalCredential,
 } from './journal-profile-sync-review.service';
-import {
-  JournalPublicSettings,
-  JournalSettingsBackup,
-} from './web-journal-profile-store';
+import { JournalSettingsBackup } from './web-journal-profile-store';
 
 import {
   journalConfigProjection,
@@ -62,25 +62,7 @@ import {
 
 const SUPER_SYNC = SyncProviderId.SuperSync;
 
-interface JournalSettingsWriter {
-  privateConfig?: (config: PrivateCfgByProviderId<SyncProviderId>) => Promise<void>;
-  publicConfig?: (config: Partial<SyncConfig>) => void;
-}
-
-export type PersistJournalSettings = (
-  settings: SyncConfig,
-  writer?: JournalSettingsWriter,
-) => Promise<void>;
-
-const publicSettings = (config: SyncConfig): JournalPublicSettings => ({
-  isEnabled: config.isEnabled,
-  syncProvider: config.syncProvider,
-  syncInterval: config.syncInterval,
-  isEncryptionEnabled: config.isEncryptionEnabled,
-  isCompressionEnabled: config.isCompressionEnabled,
-  isManualSyncOnly: config.isManualSyncOnly,
-  isUseSplitSyncFiles: config.isUseSplitSyncFiles,
-});
+export type { PersistJournalSettings } from './journal-profile-settings';
 
 @Injectable()
 export class WebJournalSettingsService {
@@ -95,6 +77,7 @@ export class WebJournalSettingsService {
   private readonly _snack = inject(SnackService);
   private readonly _projection = inject(WebJournalConfigProjection);
   private readonly _review = inject(JournalProfileSyncReviewService);
+  private _saving?: Promise<boolean>;
   readonly review$ = this._review.offers$;
 
   constructor() {
@@ -126,22 +109,23 @@ export class WebJournalSettingsService {
       ),
     )
       .pipe(
-        concatMap((networkReturned) => {
-          if (networkReturned && !this._profile.canResumeAfterNetworkReturn) return EMPTY;
-          return this._profile
-            .resume(
-              async () => {
-                if (!this._isSuperSyncEnabled()) return null;
-                await this._providers.invalidateCredentialCache(SUPER_SYNC);
-                return toJournalCredential(
-                  await this._providers.getProviderConfig(SUPER_SYNC),
-                );
-              },
-              (backup) => this._restore(backup),
-            )
-            .then(() => {
-              if (this._isSuperSyncEnabled() && !this._profile.canExchange) this._warn();
-            });
+        concatMap(async (networkReturned) => {
+          if (networkReturned) {
+            await this._saving;
+            if (!this._profile.canResumeAfterNetworkReturn) return;
+          }
+          await this._profile.resume(
+            async () => {
+              if (!this._isSuperSyncEnabled()) return null;
+              await this._providers.invalidateCredentialCache(SUPER_SYNC);
+              return toJournalCredential(
+                await this._providers.getProviderConfig(SUPER_SYNC),
+              );
+            },
+            (backup) => this._restore(backup),
+            networkReturned,
+          );
+          if (this._isSuperSyncEnabled() && !this._profile.canExchange) this._warn();
         }),
         takeUntilDestroyed(),
       )
@@ -155,22 +139,26 @@ export class WebJournalSettingsService {
   ): Promise<boolean> {
     const settings = structuredClone(form);
     const isSuperSync = settings.syncProvider === SUPER_SYNC;
-    const saved = await this._profile.save({
+    const saving = this._profile.save({
       review,
       credential:
         isSuperSync && settings.isEnabled
           ? () => this._candidateCredential(settings, !!review)
           : undefined,
       drain: () => this._cycle.waitUntilFree(30000),
-      prepare: async () => {
-        const config = this._config.sync();
-        if (!config) throw new Error('Sync configuration is unavailable');
-        return {
-          publicConfig: publicSettings(config),
-          privateConfig: await this._providers.getProviderConfig(SUPER_SYNC),
-          restorePrivateConfig: true,
-        };
-      },
+      prepare: this._readSettings,
+      retryUnchanged: (previous, credential) =>
+        unchangedJournalSaveRetry(
+          settings,
+          persist,
+          previous,
+          credential,
+          async () => {
+            await this._providers.invalidateCredentialCache(SUPER_SYNC);
+            return this._readSettings();
+          },
+          toJournalCredential(previous.privateConfig),
+        ),
       stage: (credential, assertCurrent) =>
         this._stageVerified(
           settings,
@@ -197,6 +185,9 @@ export class WebJournalSettingsService {
       },
       restore: (backup) => this._restore(backup),
     });
+    this._saving = saving;
+    const saved = await saving;
+    if (this._saving === saving) this._saving = undefined;
     if (
       !saved ||
       (this._profile.hasBoundSubject && settings.isEnabled && !this._profile.canExchange)
@@ -205,6 +196,16 @@ export class WebJournalSettingsService {
     }
     return saved;
   }
+
+  private _readSettings = async (): Promise<JournalSettingsBackup> => {
+    const config = this._config.sync();
+    if (!config) throw new Error('Sync configuration is unavailable');
+    return {
+      publicConfig: publicSettings(config),
+      privateConfig: await this._providers.getProviderConfig(SUPER_SYNC),
+      restorePrivateConfig: true,
+    };
+  };
 
   private async _candidateCredential(
     settings: SyncConfig,

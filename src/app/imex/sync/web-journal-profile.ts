@@ -1,10 +1,6 @@
 import { InjectionToken } from '@angular/core';
 import { BehaviorSubject, combineLatest, distinctUntilChanged, map } from 'rxjs';
-import {
-  admitJournalProfile,
-  journalAdmissionRequest,
-  AdmissionResult,
-} from './journal-profile-admission';
+import type { AdmissionResult } from './journal-profile-admission';
 import {
   JournalArea,
   type JournalSettingsBackup,
@@ -18,15 +14,14 @@ import { JournalProfileAppends } from './journal-profile-appends';
 import {
   canReviewJournalArea,
   JournalProfileReviews,
-  sameJournalCredential,
   type JournalProfileReview,
 } from './journal-profile-review';
 import {
-  commitJournalSettings,
   pauseJournalSettings,
-  pinCleanJournalEndpoint,
-  prepareJournalResume,
+  resumeJournalSettings,
+  saveJournalSettings,
   type JournalSettingsAttempt,
+  type LoadJournalCredential,
 } from './journal-profile-settings';
 export type { JournalProfileReview } from './journal-profile-review';
 const CLOSED = { status: 'closed' } as const;
@@ -57,6 +52,7 @@ export class WebJournalProfile {
   private _replacing = false;
   private _pausedGeneration?: string;
   private _settlingDraftGeneration?: string;
+  private _retryUnchangedSave?: LoadJournalCredential;
   private _writes = Promise.resolve();
   private readonly _localAppends = new JournalProfileAppends();
   private readonly _reviews = new JournalProfileReviews();
@@ -75,7 +71,10 @@ export class WebJournalProfile {
   }
 
   get canResumeAfterNetworkReturn(): boolean {
-    return this._area?.resumePending === true && !this.isTransitioning;
+    return (
+      !this.isTransitioning &&
+      (this._area?.resumePending === true || !!this._retryUnchangedSave)
+    );
   }
 
   get canExchange(): boolean {
@@ -189,45 +188,45 @@ export class WebJournalProfile {
   }
 
   async resume(
-    loadCredential: () => Promise<JournalCredential | null>,
+    loadCredential: LoadJournalCredential,
     restore: (backup: JournalSettingsBackup) => Promise<void>,
+    networkReturned = false,
   ): Promise<void> {
+    const saved = this._area;
+    const retrySave = networkReturned ? this._retryUnchangedSave : undefined;
     if (
       !this._owner.value ||
+      !saved ||
       this._replacing ||
-      (this._area?.replacement && !this._area.backup)
+      (saved.replacement && !saved.backup)
+    )
+      return;
+    // Startup can arrive after an editor already acquired a usable local binding.
+    if (
+      saved.phase === 'paused' &&
+      !saved.resumePending &&
+      this.pausedDraftGeneration &&
+      !retrySave
     )
       return;
     const id = ++this._attempt;
     this._beginTransition();
+    this._retryUnchangedSave = retrySave;
     let settled = false;
     try {
       if (this._localAppends.hasPending && !(await this._settleLocalAppends(id))) return;
-      const area = await this._serialize(() => {
-        const saved = this._area;
-        if (!saved || !this._isCurrent(id)) return undefined;
-        return prepareJournalResume(saved, restore, this._record, () =>
-          this._isCurrent(id),
-        );
-      });
-      if (!this._isCurrent(id)) return;
-      settled = true;
-      if (!area) return;
-      const credential = await loadCredential();
-      if (!credential || !this._isCurrent(id)) return;
-      const result = await admitJournalProfile(
-        journalAdmissionRequest(id, area, credential),
-        {
-          isCurrent: (attempt) => this._isCurrent(attempt),
-          commitBinding: () =>
-            this._serialize(async () => {
-              this._assertCurrent(id);
-              await this._record(area);
-              this._assertCurrent(id);
-            }),
+      this._retryUnchangedSave = undefined;
+      const result = await resumeJournalSettings(id, loadCredential, restore, retrySave, {
+        currentArea: () => this._area,
+        isCurrent: (attempt) => this._isCurrent(attempt),
+        onNetworkFailure: () => {
+          this._retryUnchangedSave = retrySave;
         },
-      );
-      if (this._isCurrent(id)) this._admission.next(result);
+        record: this._record,
+        serialize: (write) => this._serialize(write),
+      });
+      settled = this._isCurrent(id);
+      if (settled && result) this._admission.next(result);
     } catch {
       settled = false;
       if (this._isCurrent(id)) this._admission.next(CLOSED);
@@ -249,6 +248,7 @@ export class WebJournalProfile {
     ) {
       return false;
     }
+    const canRetry = this.canExchange && this._area?.phase === 'active' && !review;
     const id = ++this._attempt;
     const assertCurrent = (): void => {
       this._assertCurrent(id);
@@ -266,70 +266,22 @@ export class WebJournalProfile {
       if (!area || !this._isCurrent(id) || !(await attempt.drain())) return false;
       assertCurrent();
 
-      const saveOrdinary = (): Promise<void> =>
-        this._serialize(async () => {
-          assertCurrent();
-          await attempt.savePublicAndOrdinary(assertCurrent);
-        });
-      if (!attempt.credential) {
-        await saveOrdinary();
-        settled = true;
-        return this._isCurrent(id);
-      }
-
-      const credential = await attempt.credential();
+      const result = await saveJournalSettings(id, area, attempt, review, canRetry, {
+        assertCurrent,
+        isCurrent: (candidateId) => this._isCurrent(candidateId),
+        serialize: (write) => this._serialize(write),
+        record: this._record,
+        recover: (pending) => {
+          // Re-arm recovery even if the final write reached storage.
+          this._area = pending;
+          return restoreJournalSettings(pending, attempt.restore, this._record);
+        },
+      });
       assertCurrent();
-      if (review && !sameJournalCredential(review, credential)) return false;
-      const transition = { started: false };
-      const pinned =
-        credential &&
-        (review
-          ? { ...area, endpoint: review.endpoint }
-          : await this._serialize(() => {
-              assertCurrent();
-              return pinCleanJournalEndpoint(area, credential.endpoint, this._record);
-            }));
-      const result = pinned
-        ? await admitJournalProfile(
-            journalAdmissionRequest(id, pinned, credential, !!review),
-            {
-              isCurrent: (candidateId) => this._isCurrent(candidateId),
-              commitBinding: (binding) =>
-                this._serialize(async () => {
-                  assertCurrent();
-                  transition.started = true;
-                  await commitJournalSettings(
-                    review ? area : pinned,
-                    binding,
-                    credential,
-                    attempt,
-                    {
-                      assertCurrent,
-                      record: this._record,
-                      recover: (pending) => {
-                        // Re-arm recovery even if the final write reached storage.
-                        this._area = pending;
-                        return restoreJournalSettings(
-                          pending,
-                          attempt.restore,
-                          this._record,
-                        );
-                      },
-                    },
-                  );
-                }),
-            },
-          )
-        : CLOSED;
-      assertCurrent();
-      if (result.status !== 'ready' && !transition.started) {
-        if (!review) await saveOrdinary();
-        settled = true;
-        return false;
-      }
-      this._admission.next(result);
-      settled = result.status === 'ready';
-      return settled;
+      this._retryUnchangedSave = result.retry;
+      if (result.admission) this._admission.next(result.admission);
+      settled = result.settled;
+      return result.saved;
     } catch {
       return false;
     } finally {
@@ -390,6 +342,7 @@ export class WebJournalProfile {
   }
 
   private _beginTransition(): void {
+    this._retryUnchangedSave = undefined;
     if (!this._transitioning.value) {
       this._settlingDraftGeneration =
         this.captureGeneration ?? this.pausedDraftGeneration;

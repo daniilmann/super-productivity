@@ -166,6 +166,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/imex/sync/journal-profile-appends.ts` and `journal-state-transition.service.ts` — settle profile appends and coordinate replacement with the existing sync guard.
 - `src/app/imex/sync/journal-profile-review.ts`, `journal-profile-settings.ts`, and `journal-profile-sync-review.service.ts` — keep backup review with the current attempt, commit the saved settings, and wait for confirmed sync before journal capture.
 - `src/app/imex/sync/journal-profile-review.fork.spec.ts`
+- `src/app/imex/sync/web-journal-save-retry.fork.spec.ts` — browser retry after a transient failure during an unchanged Save.
 - `src/app/imex/sync/native-journal-profile.setup.ts` — lazy setup of the shared journal settings and profile providers after the packaged Electron renderer confirms ownership.
 - `src/app/imex/sync/web-journal-append-reservations.fork.spec.ts`
 - `src/app/imex/sync/web-journal-config-projection.ts` and `src/app/op-log/sync-providers/journal-credential-transition.ts` — host-only commit and recovery for web sync settings.

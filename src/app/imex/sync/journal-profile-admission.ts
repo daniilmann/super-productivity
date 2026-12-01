@@ -1,4 +1,5 @@
 import { SuperSyncStatusResponseSchema } from '@sp/shared-schema/supersync-http-contract';
+import { isTransientNetworkError } from '@sp/sync-providers/http';
 import { APP_WEB_FETCH } from '../../op-log/sync-providers/platform/app-web-fetch';
 import type { JournalCredential } from './web-journal-profile';
 import type { JournalArea } from './web-journal-profile-store';
@@ -35,6 +36,7 @@ export interface AdmissionHost {
    * transition is durable. Reject stale or partial transitions and keep exchange closed.
    */
   commitBinding(binding: VerifiedBinding): Promise<void>;
+  onNetworkFailure?(): void;
 }
 
 export type AdmissionResult =
@@ -118,8 +120,17 @@ export const admitJournalProfile = async (
       redirect: 'error',
       credentials: 'omit',
       headers,
+    }).catch((error: unknown) => {
+      if (
+        isCurrent(attemptId) &&
+        ((!navigator.onLine && error instanceof TypeError) ||
+          isTransientNetworkError(error))
+      ) {
+        host.onNetworkFailure?.();
+      }
+      return undefined;
     });
-    if (!isCurrent(attemptId) || !response.ok || response.redirected) return CLOSED;
+    if (!isCurrent(attemptId) || !response?.ok || response.redirected) return CLOSED;
 
     const body: unknown = await response.json();
     if (!isCurrent(attemptId) || !SuperSyncStatusResponseSchema.safeParse(body).success) {

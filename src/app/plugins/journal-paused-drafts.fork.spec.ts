@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { ReplaySubject } from 'rxjs';
+import { of, ReplaySubject } from 'rxjs';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
 import { SnackService } from '../core/snack/snack.service';
 import { GlobalConfigService } from '../features/config/global-config.service';
@@ -265,9 +265,15 @@ describe('journal drafts in a paused local area', () => {
         },
         {
           provide: SyncWrapperService,
-          useValue: jasmine.createSpyObj<SyncWrapperService>(['disconnectWebSocket']),
+          useValue: jasmine.createSpyObj<SyncWrapperService>(['disconnectWebSocket'], {
+            superSyncIsConfirmedInSync$: of(false),
+            isSyncInProgress$: of(false),
+          }),
         },
-        { provide: SyncProviderManager, useValue: {} },
+        {
+          provide: SyncProviderManager,
+          useValue: { syncStatus$: of('UNKNOWN') },
+        },
         { provide: SyncCycleGuardService, useValue: {} },
         { provide: OperationWriteFlushService, useValue: {} },
         { provide: OperationCaptureService, useValue: {} },
