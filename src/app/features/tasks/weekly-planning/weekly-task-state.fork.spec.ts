@@ -11,6 +11,7 @@ import {
   getLastReturn,
   getWeeklyState,
   prepareWeeklyTransition,
+  type WeeklyPlanning,
 } from './weekly-task-state';
 
 type Operation = { clientId: string; opId: string };
@@ -18,18 +19,8 @@ type Rank = { m: number; idM: Operation | null; a: number; idA: Operation | null
 type Cutoff = 'before' | 'atOrAfter' | 'none';
 type Revision = { rank: Rank; origin: Operation; acceptedAtUtc: number; cutoff: Cutoff };
 type Assignment = WeekBounds & { assignmentId: string };
-type ReturnFact = Omit<Assignment, 'startUtc'>;
-type Reason = { transitionId: string; reason: string };
-type Planning = {
-  format: 1;
-  revision: Revision;
-  assignment?: Assignment;
-  lastReturn?: ReturnFact;
-  cancellation?: Reason;
-  lastAdjustment?: Reason;
-};
 type WeeklyTask = Task & {
-  weeklyPlanning?: Planning;
+  weeklyPlanning?: WeeklyPlanning;
   weeklyReturnNotes?: Record<string, typeof notes.x>;
 };
 type Intent =
@@ -49,7 +40,10 @@ const value = <T>(result: Result<T>): T => {
   if (!result.ok) throw new Error('Expected an accepted result');
   return result.value;
 };
-const rejected = (error: string): Result<never> => ({ ok: false, error });
+const rejected = <E extends string>(error: E): { ok: false; error: E } => ({
+  ok: false,
+  error,
+});
 
 const calendar = { zone: 'Europe/Moscow', weekStart: 1 };
 const cutoff = Date.parse('2027-01-03T21:00:00Z');
@@ -170,7 +164,6 @@ describe('prepareWeeklyTransition', () => {
       const kind = intent.kind;
       const input = origin(source, kind, at(nowUtc));
       const { kind: mode, time: clock, ...provenance } = input;
-      const reason = 'reason' in intent && { transitionId: kind, reason: intent.reason };
       const expected: Accepted = {
         taskId: source.id,
         kind,
@@ -187,8 +180,12 @@ describe('prepareWeeklyTransition', () => {
             format: 1,
             lastReturn,
             revision: revision(3, kind, nowUtc, classification),
-            ...(kind === 'cancel' && { cancellation: reason }),
-            ...(kind === 'unplan' && { lastAdjustment: reason }),
+            ...(kind === 'cancel' && {
+              cancellation: { transitionId: kind, reason: intent.reason },
+            }),
+            ...(kind === 'unplan' && {
+              lastAdjustment: { transitionId: kind, reason: intent.reason },
+            }),
           },
         },
       };
@@ -300,8 +297,8 @@ const layer = (...tasks: WeeklyTask[]): TaskArchive => ({
 });
 const child = task({ id: 'child', parentId: 'root' });
 const root = (): WeeklyTask => planned({ id: 'root', subTaskIds: ['child'] });
-const keep = { kind: 'keep' };
-const remove = { kind: 'remove', expectedFingerprint: jasmine.any(String) };
+const keep = { kind: 'keep' } as const;
+const remove = { kind: 'remove', expectedFingerprint: jasmine.any(String) } as const;
 const unchanged = { active: keep, young: keep, old: keep };
 const preview = (
   active: TaskArchive,
@@ -411,9 +408,10 @@ it('copies a completed child as closed and a cancelled child as open without wee
   });
   expect(TestBed.inject(TaskDuplicateService).duplicate(source)).toBe('copy');
   const copies = dispatch.calls.allArgs().map(([action]) => action.task);
+  const copiedChild = { parentId: 'copy', notes: undefined };
   expect(copies).toEqual([
-    task({ parentId: 'copy', title: 'closed', id: 'copy-closed', isDone: true }),
-    task({ parentId: 'copy', title: 'cancelled', id: 'copy-cancelled' }),
+    task({ ...copiedChild, title: 'closed', id: 'copy-closed', isDone: true }),
+    task({ ...copiedChild, title: 'cancelled', id: 'copy-cancelled' }),
   ]);
   expect(source).toEqual(snapshot);
 });
