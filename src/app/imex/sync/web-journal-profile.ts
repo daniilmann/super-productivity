@@ -63,6 +63,7 @@ export class WebJournalProfile {
   private _area?: JournalArea;
   private _db?: Awaited<ReturnType<typeof openJournalAreaStore>>;
   private _attempt = 0;
+  private _pausedGeneration?: string;
   private _writes = Promise.resolve();
   private readonly _localAppends = new Set<LocalAppendReservation>();
 
@@ -81,13 +82,22 @@ export class WebJournalProfile {
       : undefined;
   }
 
+  get pausedDraftGeneration(): string | undefined {
+    const area = this._area;
+    const proven = area && !area.backup && (area.clean || area.subject !== null);
+    return this._owner.value && !this._transitioning.value && proven
+      ? this._pausedGeneration
+      : undefined;
+  }
+
   reserveLocalAppend(
     generation: string,
     settled: Promise<boolean>,
     reconcile: LocalAppendReservation['reconcile'],
   ): boolean {
     const areaId = this._area?.id;
-    if (!areaId || !generation || this.captureGeneration !== generation) return false;
+    const currentGeneration = this.captureGeneration ?? this.pausedDraftGeneration;
+    if (!areaId || !generation || generation !== currentGeneration) return false;
     const reservation = { areaId, settled: settled.catch(() => false), reconcile };
     this._localAppends.add(reservation);
     void reservation.settled.then((proven) => {
@@ -98,7 +108,7 @@ export class WebJournalProfile {
 
   private async _settleLocalAppends(attemptId: number): Promise<boolean> {
     const reservations = [...this._localAppends];
-    // The effect needs OPERATION_LOG to finish. Only reconciliation takes it.
+    // Wait outside OPERATION_LOG so append effects can take it to finish.
     await Promise.all(reservations.map(({ settled }) => settled));
     for (const reservation of reservations) {
       if (!this._localAppends.has(reservation)) continue;
@@ -159,6 +169,7 @@ export class WebJournalProfile {
               phase: 'paused',
             },
           );
+          this._pausedGeneration = crypto.randomUUID();
           this._owner.next(true);
         } finally {
           finishInitial();
@@ -193,6 +204,7 @@ export class WebJournalProfile {
     const id = ++this._attempt;
     this._transitioning.next(true);
     this._admission.next(CLOSED);
+    let settled = false;
     try {
       if (this._localAppends.size && !(await this._settleLocalAppends(id))) return;
       const area = await this._serialize(async () => {
@@ -205,7 +217,9 @@ export class WebJournalProfile {
         await this._record({ ...saved, phase: 'paused' });
         return saved;
       });
-      if (!area || !this._isCurrent(id)) return;
+      if (!this._isCurrent(id)) return;
+      settled = true;
+      if (!area) return;
       const credential = await loadCredential();
       if (!credential || !this._isCurrent(id)) return;
       const result = await admitJournalProfile(this._request(id, area, credential), {
@@ -219,9 +233,10 @@ export class WebJournalProfile {
       });
       if (this._isCurrent(id)) this._admission.next(result);
     } catch {
+      settled = false;
       if (this._isCurrent(id)) this._admission.next(CLOSED);
     } finally {
-      if (this._isCurrent(id)) this._transitioning.next(false);
+      this._finishTransition(id, settled);
     }
   }
 
@@ -233,6 +248,7 @@ export class WebJournalProfile {
     };
     this._transitioning.next(true);
     this._admission.next(CLOSED);
+    let settled = false;
     try {
       if (this._localAppends.size && !(await this._settleLocalAppends(id))) return false;
       const area = await this._serialize(async () => {
@@ -254,6 +270,7 @@ export class WebJournalProfile {
         });
       if (!attempt.credential) {
         await saveOrdinary();
+        settled = true;
         return this._isCurrent(id);
       }
 
@@ -281,15 +298,23 @@ export class WebJournalProfile {
       assertCurrent();
       if (result.status !== 'ready' && !transition.started) {
         await saveOrdinary();
+        settled = true;
         return false;
       }
       this._admission.next(result);
-      return result.status === 'ready';
+      settled = result.status === 'ready';
+      return settled;
     } catch {
       return false;
     } finally {
-      if (this._isCurrent(id)) this._transitioning.next(false);
+      this._finishTransition(id, settled);
     }
+  }
+
+  private _finishTransition(id: number, settled: boolean): void {
+    if (!this._isCurrent(id)) return;
+    this._pausedGeneration = settled ? crypto.randomUUID() : undefined;
+    this._transitioning.next(false);
   }
 
   private _pinEndpoint(
@@ -399,6 +424,9 @@ export class WebJournalProfile {
 
 export const WEB_JOURNAL_PROFILE = new InjectionToken<WebJournalProfile>(
   'web journal profile',
+);
+export const NATIVE_JOURNAL_PROFILE = new InjectionToken<WebJournalProfile>(
+  'native journal profile',
 );
 
 export const startWebJournalProfile = async (

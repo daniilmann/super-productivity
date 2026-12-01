@@ -161,7 +161,7 @@ export class JournalDraftGrants {
     binding: JournalProfileBindingV1,
     token: JournalDraftGrantV1,
   ): Promise<JournalDraftSettlementV1> {
-    const grant = this._getGrant(binding, token);
+    const grant = this._generation(binding) ? this._getGrant(binding, token) : undefined;
     if (!grant) return Promise.resolve('unknown');
     if (grant.state === 'started') return Promise.resolve('pending');
     if (grant.state === 'available') grant.state = 'released';
@@ -173,7 +173,7 @@ export class JournalDraftGrants {
     token: JournalDraftGrantV1,
     outcome: JournalDraftReportV1,
   ): Promise<JournalDraftSettlementV1> {
-    const grant = this._getGrant(binding, token);
+    const grant = this._generation(binding) ? this._getGrant(binding, token) : undefined;
     if (grant?.state === 'started') return Promise.resolve('pending');
     if (!grant || grant.state === 'available' || grant.state === 'released')
       return Promise.resolve('unknown');

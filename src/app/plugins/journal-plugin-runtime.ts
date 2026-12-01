@@ -9,7 +9,10 @@ import type {
   JournalReceiptV1,
   JournalViewApiV1,
 } from '../../../packages/plugin-api/src/journal-profile';
-import { WEB_JOURNAL_PROFILE } from '../imex/sync/web-journal-profile';
+import {
+  NATIVE_JOURNAL_PROFILE,
+  WEB_JOURNAL_PROFILE,
+} from '../imex/sync/web-journal-profile';
 import type { PluginInstance } from './plugin-api.model';
 import { JournalDraftGrants } from './journal-draft-grants';
 import { JournalProfileAdapter } from './journal-profile-adapter';
@@ -57,7 +60,9 @@ const REJECTED: JournalCaptureOutcomeV1 = {
 
 @Injectable({ providedIn: 'root' })
 export class JournalPluginRuntime {
-  private readonly _profile = inject(WEB_JOURNAL_PROFILE, { optional: true });
+  private readonly _profile =
+    inject(WEB_JOURNAL_PROFILE, { optional: true }) ??
+    inject(NATIVE_JOURNAL_PROFILE, { optional: true });
   private readonly _adapter = inject(JournalProfileAdapter);
   private readonly _documents = new WeakMap<Document, JournalDocumentRegistration>();
   private readonly _messages = new Map<
@@ -80,6 +85,7 @@ export class JournalPluginRuntime {
       for (const binding of view.messages) this._messages.delete(binding);
       view.messages.clear();
       view = undefined;
+      drafts.close();
     };
     const getView = (generation: string): ViewBinding => {
       if (view?.generation === generation) return view;
@@ -97,7 +103,8 @@ export class JournalPluginRuntime {
     const registration: JournalDocumentRegistration = {
       api: {
         getJournalProfileCapability: () => {
-          const generation = this._profile?.captureGeneration;
+          const captureGeneration = this._profile?.captureGeneration;
+          const generation = captureGeneration ?? this._profile?.pausedDraftGeneration;
           if (!isCurrent() || !generation) {
             revokeView();
             return Promise.resolve({ version: 1, state: 'closed', reason: 'scope' });
@@ -107,7 +114,7 @@ export class JournalPluginRuntime {
             version: 1,
             state: 'ready',
             binding: current.token,
-            sync: 'ready',
+            sync: captureGeneration ? 'ready' : 'paused',
           };
           return Promise.resolve(capability);
         },
@@ -146,7 +153,6 @@ export class JournalPluginRuntime {
         if (this._documents.get(origin.document) !== registration) return;
         this._documents.delete(origin.document);
         revokeView();
-        drafts.close();
       },
     };
     this._documents.set(origin.document, registration);
@@ -160,7 +166,9 @@ export class JournalPluginRuntime {
   ): ViewBinding {
     const token = crypto.randomUUID() as JournalProfileBindingV1;
     const isCurrent = (): boolean =>
-      isMounted() && this._profile?.captureGeneration === generation;
+      isMounted() &&
+      (this._profile?.captureGeneration ?? this._profile?.pausedDraftGeneration) ===
+        generation;
     return {
       token,
       generation,

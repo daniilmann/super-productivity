@@ -80,6 +80,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 17 | Register each live Telos editor document and forward its journal context separately from the existing plugin message | `src/app/plugins/{plugin-api,plugin-bridge.service,plugin-runner}.ts`; `src/app/plugins/ui/plugin-index/plugin-index.component.ts`; `src/app/plugins/util/plugin-iframe.util.ts` | permanent | `journal-plugin-runtime.fork.spec.ts`; `journal-plugin-legacy.fork.spec.ts` |
 | 18 | Load web profile settings outside the initial bundle and keep the settings save provider available to the sync form | `src/main.ts`; `src/app/imex/sync/sync-config.service.ts` | permanent | production and productionWeb bundle budgets; `web-journal-settings.setup.fork.spec.ts` |
 | 19 | Restore one optimistic journal entry after a proven aborted append | `src/app/plugins/store/plugin-user-data.reducer.ts` | permanent | `journal-profile-adapter.fork.spec.ts` |
+| 20 | Load the desktop journal profile after packaged Electron confirms ownership and keep draft access available during an ordinary sync pause | `src/main.ts` | permanent | `journal-paused-drafts.fork.spec.ts`; production and productionWeb bundle budgets |
 
 ## Upstream change budget
 
@@ -154,11 +155,13 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/testing/journal-profile-adapter.fixtures.fork.spec.ts` — synthetic journal writes, receipts and transaction aborts for the adapter checks.
 - `src/app/plugins/journal-plugin-{runtime,legacy}.fork.spec.ts` and
   `src/app/plugins/testing/journal-editor.fixtures.fork.spec.ts` — installed editor messaging, receipts and draft recovery.
+- `src/app/plugins/journal-paused-drafts.fork.spec.ts` — draft writes before sync, transaction settlement during an ordinary pause, and recovery after reopening the editor.
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 - `src/app/imex/sync/journal-profile-admission.ts` and `journal-profile-admission.fork.spec.ts`
 - `src/app/imex/sync/web-journal-profile.ts`, `web-journal-profile-store.ts`, `web-journal-settings.service.ts`, and `web-journal-settings.token.ts`
+- `src/app/imex/sync/native-journal-profile.setup.ts` — lazy setup for the Electron draft area using the packaged renderer’s ownership confirmation.
 - `src/app/imex/sync/web-journal-append-reservations.fork.spec.ts`
 - `src/app/imex/sync/web-journal-config-projection.ts` and `src/app/op-log/sync-providers/journal-credential-transition.ts` — host-only commit and recovery for web sync settings.
 - `e2e/tests/sync/supersync-profile-binding.fork.spec.ts`

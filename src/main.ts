@@ -433,8 +433,11 @@ const appConfig: ApplicationConfig = {
     // race condition where upload attempts happen before sync config is loaded
   ],
 };
-const journalProviders =
-  IS_ELECTRON || IS_NATIVE_PLATFORM
+const journalProviders = IS_ELECTRON
+  ? import('./app/imex/sync/native-journal-profile.setup').then((m) =>
+      m.nativeJournalProfileProviders(),
+    )
+  : IS_NATIVE_PLATFORM
     ? Promise.resolve([])
     : import('./app/imex/sync/web-journal-settings.service').then(
         ({ webJournalSettingsProviders }) => webJournalSettingsProviders(true),
