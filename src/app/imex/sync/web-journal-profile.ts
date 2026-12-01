@@ -16,12 +16,9 @@ import {
   JournalProfileReviews,
   type JournalProfileReview,
 } from './journal-profile-review';
-import {
-  pauseJournalSettings,
-  resumeJournalSettings,
-  saveJournalSettings,
-  type JournalSettingsAttempt,
-  type LoadJournalCredential,
+import type {
+  JournalSettingsAttempt,
+  LoadJournalCredential,
 } from './journal-profile-settings';
 export type { JournalProfileReview } from './journal-profile-review';
 const CLOSED = { status: 'closed' } as const;
@@ -216,6 +213,8 @@ export class WebJournalProfile {
     try {
       if (this._localAppends.hasPending && !(await this._settleLocalAppends(id))) return;
       this._retryUnchangedSave = undefined;
+      // The profile token is also used by the initial app bundle.
+      const { resumeJournalSettings } = await import('./journal-profile-settings');
       const result = await resumeJournalSettings(id, loadCredential, restore, retrySave, {
         currentArea: () => this._area,
         isCurrent: (attempt) => this._isCurrent(attempt),
@@ -258,6 +257,8 @@ export class WebJournalProfile {
     try {
       if (this._localAppends.hasPending && !(await this._settleLocalAppends(id)))
         return false;
+      const { pauseJournalSettings, saveJournalSettings } =
+        await import('./journal-profile-settings');
       const area = await this._serialize(() => {
         const current = this._area;
         if (!current || !this._isCurrent(id)) return undefined;
