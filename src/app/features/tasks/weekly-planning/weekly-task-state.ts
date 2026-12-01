@@ -111,7 +111,7 @@ const compareBytes = (left: string, right: string): number => {
   return a.length - b.length;
 };
 
-const compareOperations = (
+export const compareOperations = (
   left: WeeklyOperation | null,
   right: WeeklyOperation | null,
 ): number => {
@@ -128,10 +128,11 @@ export const compareWeeklyRanks = (left: WeeklyRank, right: WeeklyRank): number 
   left.a - right.a ||
   compareOperations(left.idA, right.idA);
 
-const planningOf = (task: Task): WeeklyPlanning | undefined =>
+type PlanningField = Pick<Task, 'weeklyPlanning'>;
+const planningOf = (task: PlanningField): WeeklyPlanning | undefined =>
   task.weeklyPlanning?.format === 1 ? task.weeklyPlanning : undefined;
 
-export const hasUnsupportedWeeklyFormat = (task: Task): boolean =>
+export const hasUnsupportedWeeklyFormat = (task: PlanningField): boolean =>
   task.weeklyPlanning !== undefined && !planningOf(task);
 
 const openAssignment = (task: Task): Assignment | undefined =>

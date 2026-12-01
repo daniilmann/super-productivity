@@ -23,6 +23,7 @@ import {
   taskAdapter,
 } from '../../../features/tasks/store/task.reducer';
 import { Task } from '../../../features/tasks/task.model';
+import { mergeWeeklyTaskLww } from '../../../features/tasks/weekly-planning/weekly-task-merge';
 import { INBOX_PROJECT } from '../../../features/project/project.const';
 import { RECREATE_FALLBACK } from '../../../op-log/core/recreate-fallback.const';
 import { OpLog } from '../../../core/log';
@@ -829,6 +830,19 @@ export const lwwUpdateMetaReducer: MetaReducer = (
     ).entities?.[entityId];
     const existingEntity =
       existingEntityCandidate?.['id'] === entityId ? existingEntityCandidate : undefined;
+
+    if (entityType === 'TASK' && existingEntity) {
+      const merged = mergeWeeklyTaskLww(
+        existingEntity as unknown as Task,
+        entityData,
+        actionMeta?.lwwUpdateMode,
+      );
+      if (!merged.ok) {
+        OpLog.warn('TASK LWW lifecycle rejected', merged.error);
+        return reducer(state, action);
+      }
+      entityData = merged.value;
+    }
 
     if (
       entityType === 'TASK' &&

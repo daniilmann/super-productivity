@@ -59,6 +59,7 @@ import {
   updateTags,
 } from './task-shared-helpers';
 import { plannerFeatureKey } from '../../../features/planner/store/planner.reducer';
+import { blocksUnsupportedWeeklyUpdate } from '../../../features/tasks/weekly-planning/weekly-task-merge';
 
 // =============================================================================
 // ACTION HANDLERS
@@ -812,7 +813,7 @@ const handleUpdateTask = (
   const taskId = taskUpdate.id as string;
   const currentTask = state[TASK_FEATURE_NAME].entities[taskId] as Task;
 
-  if (!currentTask) {
+  if (!currentTask || blocksUnsupportedWeeklyUpdate(currentTask, taskUpdate.changes)) {
     return state;
   }
 
