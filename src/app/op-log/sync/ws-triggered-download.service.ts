@@ -1,4 +1,5 @@
 import { inject, Injectable, Injector, OnDestroy } from '@angular/core';
+import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
 import { Subscription } from 'rxjs';
 import { debounceTime, filter, scan } from 'rxjs/operators';
 import { SuperSyncWebSocketService } from './super-sync-websocket.service';
@@ -46,6 +47,7 @@ export class WsTriggeredDownloadService implements OnDestroy {
   private _syncCycleGuard = inject(SyncCycleGuardService);
   private _snackService = inject(SnackService);
   private _injector = inject(Injector);
+  private _journalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
 
   // Resolved lazily to break the DI cycle: SyncWrapperService injects this
   // service to start/stop the WS connection, so this service cannot
@@ -59,7 +61,7 @@ export class WsTriggeredDownloadService implements OnDestroy {
   private _drainTimer: ReturnType<typeof setTimeout> | null = null;
   private _isDraining = false;
   private _downloadRetryCount = 0;
-  private _connectionEpoch = 0;
+  private _connectionEpoch?: number;
 
   /**
    * Whether an encryption operation (password change, enable/disable, force
@@ -76,11 +78,11 @@ export class WsTriggeredDownloadService implements OnDestroy {
       return;
     }
 
-    const configEpoch = this._providerManager.configEpoch;
-    this._connectionEpoch = configEpoch;
+    const epoch = this._journalProfile?.exchangeEpoch;
+    this._connectionEpoch = epoch;
     this._subscription = this._wsService.newOpsNotification$
       .pipe(
-        filter(() => configEpoch === this._providerManager.configEpoch),
+        filter(() => epoch === this._journalProfile?.exchangeEpoch),
         // Snapshot retries can announce an older sequence after a newer upload.
         // Preserve the maximum before debounceTime discards earlier messages.
         scan((latestSeq, notification) => Math.max(latestSeq, notification.latestSeq), 0),
@@ -131,8 +133,8 @@ export class WsTriggeredDownloadService implements OnDestroy {
     if (!this._subscription || this._isDraining || this._pendingLatestSeq === undefined) {
       return;
     }
-    const configEpoch = this._connectionEpoch;
-    if (configEpoch !== this._providerManager.configEpoch) {
+    const epoch = this._connectionEpoch;
+    if (epoch !== this._journalProfile?.exchangeEpoch) {
       this.stop();
       return;
     }
@@ -175,7 +177,7 @@ export class WsTriggeredDownloadService implements OnDestroy {
       if (
         shouldRetry &&
         this._subscription &&
-        configEpoch === this._providerManager.configEpoch
+        epoch === this._journalProfile?.exchangeEpoch
       ) {
         if (this._downloadRetryCount < WS_DOWNLOAD_MAX_RETRIES) {
           this._pendingLatestSeq = Math.max(this._pendingLatestSeq ?? 0, latestSeq);
