@@ -2,27 +2,17 @@ import { _electron as electron, expect, test, type Page } from '@playwright/test
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { recipient } from './assistant-exchange-test-ports.cjs';
 
 const portsPath = path.join(__dirname, 'assistant-exchange-test-ports.cjs');
 const repoRoot = path.resolve(__dirname, '../..');
-
-interface Recipient {
-  providerId: string;
-  model: string;
-  url: string;
-  method: 'POST';
-}
-
-// The same CommonJS fixture is loaded directly by the candidate's Electron main.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { recipient }: { recipient: Recipient } = require(portsPath);
 
 const readTranscript = async (file: string): Promise<unknown[]> => {
   const contents = await readFile(file, 'utf8');
   return contents
     .split('\n')
     .filter(Boolean)
-    .map((line) => JSON.parse(line));
+    .map((line): unknown => JSON.parse(line));
 };
 
 const getTargetId = async (page: Page): Promise<string> => {
@@ -65,7 +55,7 @@ test('opens the trusted assistant, cancels a preview and sends only the next sho
       timeout: 20_000,
     });
     let expectedPost: {
-      recipient: Recipient;
+      recipient: typeof recipient;
       bodyBase64: string;
       syntheticCredential: true;
     };

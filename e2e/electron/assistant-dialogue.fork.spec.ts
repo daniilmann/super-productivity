@@ -110,7 +110,7 @@ test('continues a trusted dialogue and keeps manual work and the latest draft av
         (await readFile(transcript, 'utf8'))
           .split('\n')
           .filter(Boolean)
-          .map((line) => JSON.parse(line));
+          .map((line): unknown => JSON.parse(line));
       const inspect = (): Promise<ReturnType<TestPorts['inspect']>> =>
         app.evaluate(() => globalThis.assistantDialogueTest.inspect());
       const deliver = (index: number, body: unknown, status = 200): Promise<void> =>
@@ -213,7 +213,9 @@ test('continues a trusted dialogue and keeps manual work and the latest draft av
       });
 
       await test.step('Continue in the same form and recover the original ID after ACK loss', async () => {
-        await app.evaluate(() => globalThis.assistantDialogueTest.loseNextAck());
+        await app.evaluate(() => {
+          globalThis.assistantDialogueTest.loseNextAck();
+        });
         const shownBody = JSON.parse(await send(secondInput)) as unknown;
         const firstSend = (await inspect()).calls.find(
           ({ command }) => command === 'send',

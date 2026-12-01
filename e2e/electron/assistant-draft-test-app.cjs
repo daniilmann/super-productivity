@@ -161,6 +161,53 @@ const readStoredDraft = async (key) => {
   });
 };
 
+const draftKey = `assistant-draft:${scopes.original.profileId}`;
+
+const abortNextDraftRead = (key) => {
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (query) {
+    const request = get.call(this, query);
+    if (
+      query === key &&
+      this.transaction.mode === 'readonly' &&
+      this.transaction.db.name === 'sp-telos-drafts' &&
+      this.name === 'drafts'
+    ) {
+      IDBObjectStore.prototype.get = get;
+      this.transaction.abort();
+    }
+    return request;
+  };
+};
+
+const verifiedContents = (parent) => {
+  const hidden = parent.contentView.children.filter(
+    (view) =>
+      !view.getVisible() && view.webContents?.getURL().startsWith('planner-assistant://'),
+  );
+  assert.equal(hidden.length, 1, 'Expected one verified hidden document');
+  return hidden[0].webContents;
+};
+
+let failRead = false;
+let heldSave;
+
+// Observe completion of the real Main cancel handler before releasing the save.
+app.on('web-contents-created', (_event, contents) => {
+  const handle = contents.ipc.handle.bind(contents.ipc);
+  contents.ipc.handle = (channel, handler) => {
+    if (channel !== 'assistant-exchange:c1') {
+      handle(channel, handler);
+      return;
+    }
+    handle(channel, async (event, command, ...args) => {
+      const result = await handler(event, command, ...args);
+      if (command === 'cancel' && heldSave?.input) heldSave.cancelled = true;
+      return result;
+    });
+  };
+});
+
 const start = async () => {
   const html = join(runRoot, 'parent.html');
   writeFileSync(html, parentMarkup());
@@ -189,6 +236,23 @@ const start = async () => {
     exchange: {
       open: async (owner, getScope, context, lifetime) => {
         opened = { scope: getScope(), krRef: context.krRef };
+        if (failRead) {
+          failRead = false;
+          await verifiedContents(parent).mainFrame.executeJavaScript(
+            `(${abortNextDraftRead})(${JSON.stringify(draftKey)})`,
+          );
+        }
+        const store = context.verifiedDocument.drafts;
+        if (store) {
+          context.verifiedDocument.drafts = {
+            read: store.read,
+            save: (input) => {
+              if (!heldSave || heldSave.input) return store.save(input);
+              heldSave.input = input;
+              return heldSave.promise;
+            },
+          };
+        }
         return exchange.open(owner, getScope, context, lifetime);
       },
       revoke: exchange.revoke,
@@ -197,15 +261,8 @@ const start = async () => {
   globalThis.assistantDraftTest = {
     inspect: async () => {
       const children = parent.getChildWindows();
-      const hidden = parent.contentView.children.filter(
-        (view) =>
-          !view.getVisible() &&
-          view.webContents?.getURL().startsWith('planner-assistant://'),
-      );
-      assert.equal(hidden.length, 1, 'Expected one verified hidden document');
-      const contents = hidden[0].webContents;
+      const contents = verifiedContents(parent);
       const { protocol, host } = new URL(contents.getURL());
-      const key = `assistant-draft:${scopes.original.profileId}`;
       return {
         opened,
         visibleChildren: children.filter((child) => child.isVisible()).length,
@@ -213,7 +270,7 @@ const start = async () => {
         origin: `${protocol}//${host}`,
         storagePath: contents.session.getStoragePath(),
         row: await contents.mainFrame.executeJavaScript(
-          `(${readStoredDraft})(${JSON.stringify(key)})`,
+          `(${readStoredDraft})(${JSON.stringify(draftKey)})`,
         ),
       };
     },
@@ -221,6 +278,20 @@ const start = async () => {
       assert.ok(Object.hasOwn(scopes, name));
       scope = scopes[name];
       for (const listener of listeners) listener();
+    },
+    failNextRead: () => {
+      failRead = true;
+    },
+    holdNextSave: () => {
+      assert.equal(heldSave, undefined);
+      heldSave = { ...Promise.withResolvers(), cancelled: false };
+    },
+    pendingSave: () =>
+      heldSave?.input && { input: heldSave.input, cancelled: heldSave.cancelled },
+    failPendingSave: () => {
+      assert.ok(heldSave?.input && heldSave.cancelled);
+      heldSave.resolve(false);
+      heldSave = undefined;
     },
   };
   await parent.loadFile(html);
