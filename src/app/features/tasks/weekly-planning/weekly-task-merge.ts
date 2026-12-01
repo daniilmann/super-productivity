@@ -1,6 +1,7 @@
 import { deepEqual } from '@sp/sync-core';
 import type { LwwUpdateMode } from '../../../op-log/core/operation.types';
 import type { Task } from '../task.model';
+import { getDoneDateOrigin, type WeeklyDoneDateOrigin } from './weekly-task-done-date';
 import {
   compareOperations,
   compareWeeklyRanks,
@@ -30,6 +31,25 @@ const lifecycle = (task: Task): Pick<Task, (typeof lifecycleKeys)[number]> => ({
   weeklyPlanning: task.weeklyPlanning,
 });
 
+type CapturedLifecycle = {
+  fields: ReturnType<typeof lifecycle>;
+  doneDate: WeeklyDoneDateOrigin | undefined;
+};
+
+const readLifecycle = (task: Task, taskId = task.id): CapturedLifecycle => ({
+  fields: lifecycle(task),
+  doneDate: task.id === taskId ? getDoneDateOrigin(task) : undefined,
+});
+
+const originalLifecycle = ({ fields, doneDate }: CapturedLifecycle): typeof fields =>
+  doneDate
+    ? {
+        ...fields,
+        doneOn: doneDate.original.doneOn ?? undefined,
+        wontDoOn: doneDate.original.wontDoOn ?? undefined,
+      }
+    : fields;
+
 const touchesWeeklyLifecycle = (changes: Partial<Task>): boolean =>
   lifecycleKeys.some((key) => Object.hasOwn(changes, key));
 
@@ -44,12 +64,15 @@ type MergeResult<T> = WeeklyResult<T, MergeError>;
 const rankOf = (planning: Partial<WeeklyPlanning> | undefined): WeeklyRank | undefined =>
   planning?.revision?.rank;
 
-const chooseLifecycle = (known: Task, candidate: Task): MergeResult<Task> => {
-  const knownRank = rankOf(known.weeklyPlanning);
-  const candidateRank = rankOf(candidate.weeklyPlanning);
+const chooseLifecycle = (
+  known: CapturedLifecycle,
+  candidate: CapturedLifecycle,
+): MergeResult<CapturedLifecycle> => {
+  const knownRank = rankOf(known.fields.weeklyPlanning);
+  const candidateRank = rankOf(candidate.fields.weeklyPlanning);
   if (
-    (known.weeklyPlanning && !knownRank) ||
-    (candidate.weeklyPlanning && !candidateRank)
+    (known.fields.weeklyPlanning && !knownRank) ||
+    (candidate.fields.weeklyPlanning && !candidateRank)
   ) {
     return { ok: false, error: 'incompleteLifecycle' };
   }
@@ -57,10 +80,19 @@ const chooseLifecycle = (known: Task, candidate: Task): MergeResult<Task> => {
   if (!knownRank) return { ok: true, value: candidate };
 
   const order = compareWeeklyRanks(candidateRank, knownRank);
-  if (order === 0 && !deepEqual(lifecycle(known), lifecycle(candidate))) {
+  if (order !== 0) return { ok: true, value: order > 0 ? candidate : known };
+
+  if (!deepEqual(originalLifecycle(known), originalLifecycle(candidate))) {
     return { ok: false, error: 'rankConflict' };
   }
-  return { ok: true, value: order > 0 ? candidate : known };
+
+  const editOrder =
+    (candidate.doneDate?.sequence ?? 0) - (known.doneDate?.sequence ?? 0) ||
+    compareOperations(candidate.doneDate?.edit ?? null, known.doneDate?.edit ?? null);
+  if (editOrder === 0 && !deepEqual(known.doneDate, candidate.doneDate)) {
+    return { ok: false, error: 'rankConflict' };
+  }
+  return { ok: true, value: editOrder > 0 ? candidate : known };
 };
 
 const mergeNotes = (
@@ -120,12 +152,13 @@ const chooseField = <K extends IndependentField>(
   return current;
 };
 
-const mergeIndependentFields = (
+const mergeFieldsWithOrigins = (
   base: Task,
   local: Task,
   incoming: Partial<Task>,
   allowLegacyValue: boolean,
   allowOmittedPriority: boolean,
+  doneDate: WeeklyDoneDateOrigin | undefined,
 ): Pick<Task, IndependentField | 'weeklyFieldOrigins'> => {
   const title = chooseField(
     'title',
@@ -145,17 +178,18 @@ const mergeIndependentFields = (
     title: title.value,
     priority: priority.value,
     weeklyFieldOrigins:
-      title.origin || priority.origin
+      title.origin || priority.origin || doneDate
         ? {
             ...(title.origin && { title: title.origin }),
             ...(priority.origin && { priority: priority.origin }),
+            ...(doneDate && { doneDate }),
           }
         : undefined,
   };
 };
 
 type CapturedGroups = ReturnType<typeof lifecycle> &
-  ReturnType<typeof mergeIndependentFields> &
+  ReturnType<typeof mergeFieldsWithOrigins> &
   Pick<Task, 'weeklyReturnNotes'>;
 
 export const mergeCapturedWeeklyGroups = (
@@ -167,7 +201,11 @@ export const mergeCapturedWeeklyGroups = (
   if ([base, local, incoming].some(hasUnsupportedWeeklyFormat)) {
     return { ok: false, error: 'unsupportedFormat' };
   }
-  const known = chooseLifecycle(base, local);
+  const baseLifecycle = readLifecycle(base);
+  const known = chooseLifecycle(
+    baseLifecycle,
+    base === local ? baseLifecycle : readLifecycle(local, base.id),
+  );
   if (!known.ok) return known;
 
   const { isDone, doneOn, wontDoOn, weeklyPlanning } = incoming;
@@ -177,18 +215,23 @@ export const mergeCapturedWeeklyGroups = (
       return { ok: false, error: 'incompleteLifecycle' };
     }
     // Timestamps belong to the captured branch. Never inherit them from the receiver.
-    const candidate: Task = {
-      ...known.value,
-      projectId: incoming.projectId ?? known.value.projectId,
-      parentId:
-        mode === 'replace' || Object.hasOwn(incoming, 'parentId')
-          ? incoming.parentId
-          : known.value.parentId,
-      isDone,
-      doneOn,
-      wontDoOn,
-      weeklyPlanning,
-    };
+    const candidate = readLifecycle(
+      {
+        ...base,
+        id: incoming.id ?? base.id,
+        projectId: incoming.projectId ?? known.value.fields.projectId,
+        parentId:
+          mode === 'replace' || Object.hasOwn(incoming, 'parentId')
+            ? incoming.parentId
+            : known.value.fields.parentId,
+        isDone,
+        doneOn,
+        wontDoOn,
+        weeklyPlanning,
+        weeklyFieldOrigins: incoming.weeklyFieldOrigins,
+      },
+      base.id,
+    );
     const selected = chooseLifecycle(known.value, candidate);
     if (!selected.ok) return selected;
     winner = selected;
@@ -196,8 +239,15 @@ export const mergeCapturedWeeklyGroups = (
   return {
     ok: true,
     value: {
-      ...lifecycle(winner.value),
-      ...mergeIndependentFields(base, local, incoming, false, mode === 'replace'),
+      ...winner.value.fields,
+      ...mergeFieldsWithOrigins(
+        base,
+        local,
+        incoming,
+        false,
+        mode === 'replace',
+        winner.value.doneDate,
+      ),
       weeklyReturnNotes: mergeNotes(
         base.weeklyReturnNotes,
         base === local ? undefined : local.weeklyReturnNotes,
@@ -277,12 +327,13 @@ export const mergeWeeklyTaskLww = (
       ['weeklyPlanning', 'isDone', 'doneOn', 'wontDoOn'].some((key) =>
         Object.hasOwn(changes, key),
       ));
-  const fields = mergeIndependentFields(
+  const fields = mergeFieldsWithOrigins(
     current,
     current,
     changes,
     !replace && !touchesWeeklyLifecycle(changes),
     replace,
+    getDoneDateOrigin(current),
   );
   return {
     ok: true,

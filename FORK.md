@@ -133,8 +133,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/util/parse-app-uri-task-action.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/week-calendar.ts` — zoned week boundaries and cutoff classification.
 - `src/app/features/tasks/weekly-planning/week-calendar.fork.spec.ts`
-- `src/app/features/tasks/weekly-planning/weekly-task-state.ts` — task state projection and transition preparation.
-- `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, independent field and return-note reconciliation.
+- `src/app/features/tasks/weekly-planning/weekly-task-state.ts` — task state projection, transition preparation and optional analytics date evidence.
+- `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
+- `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
 - `src/app/pages/config-page/config-page.component.fork.spec.ts`

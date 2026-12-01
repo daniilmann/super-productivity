@@ -2,6 +2,7 @@ import { deepEqual } from '@sp/sync-core';
 import type { Task } from '../task.model';
 import { isCompletedTask, isWontDoTask } from '../util/is-wont-do-task';
 import { classifyCutoff, getWeekBounds, type WeekBounds } from './week-calendar';
+import type { WeeklyDoneDateOrigin } from './weekly-task-done-date';
 
 export type WeeklyState = 'cancelled' | 'closed' | 'planned' | 'backlog';
 export type WeeklyOperation = Readonly<{ clientId: string; opId: string }>;
@@ -35,7 +36,9 @@ export type WeeklyReturnNotes = Readonly<
   Record<string, Readonly<{ noteId: string; revision: WeeklyOperation; reason: string }>>
 >;
 export type WeeklyFieldOrigins = Readonly<
-  Partial<Record<'title' | 'priority', WeeklyOperation>>
+  Partial<Record<'title' | 'priority', WeeklyOperation>> & {
+    doneDate?: WeeklyDoneDateOrigin;
+  }
 >;
 
 export interface WeeklyTime {
