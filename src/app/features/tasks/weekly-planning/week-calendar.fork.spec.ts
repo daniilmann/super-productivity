@@ -22,7 +22,7 @@ describe('getWeekBounds', () => {
       endDate: '2026-10-26',
     },
   ].forEach(({ hours, now, start, end, endDate }) => {
-    it(`spans ${hours} hours over the Berlin offset change`, () => {
+    it(`spans ${String(hours)} hours over the Berlin offset change`, () => {
       const bounds = getWeekBounds(Date.parse(now), berlin);
 
       expect(bounds).toEqual({
@@ -128,7 +128,7 @@ describe('classifyCutoff', () => {
       [0, 1, 'atOrAfter'],
     ] as const
   ).forEach(([lowerOffset, upperOffset, expected]) => {
-    it(`classifies the closed interval [${lowerOffset}, ${upperOffset}] ms relative to cutoff as ${expected}`, () => {
+    it(`classifies the closed interval [${String(lowerOffset)}, ${String(upperOffset)}] ms relative to cutoff as ${expected}`, () => {
       expect(
         classifyCutoff(
           { lowerUtc: cutoff + lowerOffset, upperUtc: cutoff + upperOffset },

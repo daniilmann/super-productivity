@@ -226,20 +226,24 @@ describe('TaskDuplicateService', () => {
     expect(additionals[1]?.priority).toBeNull();
   });
 
-  it('keeps a subtask finished as wont do', () => {
+  it('copies a cancelled subtask as open without completion or cancellation dates', () => {
     const wontDoSubTask: Task = {
       ...subTask,
       id: 'sub-wont-do',
+      title: 'Cancelled sub task',
       isDone: true,
       doneOn: 5,
       wontDoOn: 5,
     };
+    const snapshot = structuredClone(wontDoSubTask);
     taskService.add.and.returnValue('new-parent-task');
-    taskService.createNewTaskWithDefaults.and.returnValue({
+    taskService.createNewTaskWithDefaults.and.callFake(({ title, id, additional }) => ({
       ...DEFAULT_TASK,
-      id: 'new-sub-task',
+      title: title ?? '',
+      id: id ?? `copy-${title ?? ''}`,
       projectId: 'project-1',
-    });
+      ...additional,
+    }));
 
     service.duplicate({
       ...parentTask,
@@ -250,10 +254,19 @@ describe('TaskDuplicateService', () => {
     const additionals = taskService.createNewTaskWithDefaults.calls
       .allArgs()
       .map(([arg]) => arg.additional);
-    expect(additionals[0]).toEqual(
-      jasmine.objectContaining({ isDone: true, doneOn: 5, wontDoOn: 5 }),
-    );
+    expect(additionals[0]?.isDone).toBeFalse();
+    expect(additionals[0]?.doneOn).toBeUndefined();
+    expect(additionals[0]?.wontDoOn).toBeUndefined();
+    expect(additionals[1]?.isDone).toBeTrue();
     expect(additionals[1]?.wontDoOn).toBeUndefined();
+    expect(store.dispatch).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        type: addSubTask.type,
+        parentId: 'new-parent-task',
+        task: jasmine.objectContaining({ id: 'copy-Cancelled sub task' }),
+      }),
+    );
+    expect(wontDoSubTask).toEqual(snapshot);
   });
 
   it('preserves legacy string priorities on parents and subtasks', () => {

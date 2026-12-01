@@ -165,7 +165,7 @@ describe('prepareWeeklyTransition', () => {
     [cancel, boundary, 'atOrAfter', returnX],
     [unplan, before, 'before', t0],
   ] as const) {
-    it(`captures the whole ${intent.kind} branch at cutoff ${nowUtc - cutoff} ms`, () => {
+    it(`captures the whole ${intent.kind} branch at cutoff ${String(nowUtc - cutoff)} ms`, () => {
       const source = planned();
       const kind = intent.kind;
       const input = origin(source, kind, at(nowUtc));
