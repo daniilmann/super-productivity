@@ -16,23 +16,11 @@ import {
 } from '@super-productivity/plugin-api';
 import { Log } from '../../../core/log';
 import { validateAndFixDataConsistencyAfterBatchUpdate } from './validate-and-fix-data-consistency-after-batch-update';
-import { applyWeeklyBatchChange } from '../../../features/tasks/weekly-planning/weekly-batch-outcome';
-
-/**
- * Temp ID prefixes used by plugins to reference not-yet-created tasks.
- * The plugin-bridge pre-generates real IDs and passes them in `createdTaskIds`.
- * During batch processing, any ID starting with these prefixes must be resolved
- * via the `createdTaskIds` map before being stored in state.
- */
-const TEMP_ID_PREFIXES = ['temp-', 'temp_'] as const;
-
-/** Checks whether a task ID is a temporary placeholder that needs resolution. */
-const isTempId = (id: string): boolean =>
-  TEMP_ID_PREFIXES.some((prefix) => id.startsWith(prefix));
-
-/** Resolves a single task ID: if it's a temp ID, looks it up in the mapping. */
-const resolveTempId = (id: string, createdTaskIds: Record<string, string>): string =>
-  isTempId(id) ? createdTaskIds[id] || id : id;
+import {
+  isTempId,
+  resolveTempId,
+} from '../../../features/tasks/weekly-planning/project-batch-task-ids';
+import * as weeklyBatch from '../../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 /**
  * Meta reducer for handling batch updates to tasks within a project
@@ -53,20 +41,25 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
         !rootState[TASK_FEATURE_NAME] ||
         !rootState[PROJECT_FEATURE_NAME]
       ) {
+        if (batch.weeklyOutcome) throw new Error('Weekly batch: missingState');
         Log.error('taskBatchUpdateMetaReducer: Missing required state properties');
         return reducer(state, action);
       }
 
-      // Validate project exists
-      if (!rootState[PROJECT_FEATURE_NAME].entities[projectId]) {
+      const projects = rootState[PROJECT_FEATURE_NAME].entities;
+      if (!Object.hasOwn(projects, projectId) || !projects[projectId]) {
+        if (batch.weeklyOutcome) throw new Error('Weekly batch: missingProject');
         Log.error(`taskBatchUpdateMetaReducer: Project ${projectId} not found`);
         return reducer(state, action);
       }
 
+      const { taskIdsToDelete, weeklyChanges } = weeklyBatch.preflight(
+        batch,
+        rootState[TASK_FEATURE_NAME].entities,
+      );
       let newState = { ...rootState } as RootState;
       const tasksToAdd: Task[] = [];
       const tasksToUpdate: { id: string; changes: Partial<Task> }[] = [];
-      const taskIdsToDelete: string[] = [];
       let newTaskOrder: string[] | null = null;
 
       // Map to accumulate updates for each task
@@ -197,7 +190,7 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
               },
             );
 
-            applyWeeklyBatchChange(task, updates, batch.weeklyOutcome);
+            weeklyBatch.applyWeeklyBatchChange(task, updates, weeklyChanges);
 
             // Resolve temp IDs in subTaskIds — plugins may reference newly-created
             // tasks by their temp IDs in parent subTaskIds update operations
@@ -272,8 +265,6 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
               break;
             }
 
-            taskIdsToDelete.push(deleteOp.taskId);
-
             // Remove from parent's subTaskIds
             const taskToDelete = newState[TASK_FEATURE_NAME].entities[deleteOp.taskId];
             if (taskToDelete?.parentId) {
@@ -290,10 +281,6 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
               }
             }
 
-            // Delete subtasks recursively
-            if (taskToDelete?.subTaskIds?.length) {
-              taskIdsToDelete.push(...taskToDelete.subTaskIds);
-            }
             break;
           }
 

@@ -2,6 +2,10 @@ import type { BatchOperation } from '@super-productivity/plugin-api';
 import { deepEqual } from '@sp/sync-core';
 import type { Task } from '../task.model';
 import {
+  assertWeeklyBatchTaskProject,
+  projectBatchDeletions,
+} from './project-batch-task-ids';
+import {
   weeklyBatchFields,
   type WeeklyBatchChange,
   type WeeklyBatchOutcome,
@@ -19,14 +23,16 @@ type TaskEntities = Readonly<Record<string, Task | undefined>>;
 export const readBatchCompletionTasks = (
   operations: readonly BatchOperation[],
   entities: TaskEntities,
+  projectId: string,
 ): Map<string, Task | undefined> => {
+  const deleted = new Set(projectBatchDeletions(operations, entities));
   const tasks = new Map<string, Task | undefined>();
   for (const op of operations) {
     if (op.type === 'update' && op.updates.isDone !== undefined) {
-      tasks.set(
-        op.taskId,
-        Object.hasOwn(entities, op.taskId) ? entities[op.taskId] : undefined,
-      );
+      const task = Object.hasOwn(entities, op.taskId) ? entities[op.taskId] : undefined;
+      if (task?.weeklyPlanning !== undefined)
+        assertWeeklyBatchTaskProject(task, projectId);
+      if (!deleted.has(op.taskId)) tasks.set(op.taskId, task);
     }
   }
   return tasks;
@@ -54,8 +60,11 @@ export const assertSameBatchTasks = (
   requested: ReadonlyMap<string, Task | undefined>,
   live: ReadonlyMap<string, Task | undefined>,
 ): void => {
+  if (requested.size !== live.size) {
+    throw new Error('Weekly batch task changed before dispatch');
+  }
   for (const [id, task] of requested) {
-    if (!deepEqual(precondition(task), precondition(live.get(id)))) {
+    if (!live.has(id) || !deepEqual(precondition(task), precondition(live.get(id)))) {
       throw new Error('Weekly batch task changed before dispatch');
     }
   }
@@ -66,7 +75,7 @@ export const prepareWeeklyBatch = (
   tasks: Map<string, Task | undefined>,
   operation: WeeklyOperation,
   time: WeeklyTime,
-): WeeklyBatchOutcome => {
+): WeeklyBatchOutcome | undefined => {
   const outcomes = new Map<string, WeeklyBatchChange>();
   for (const op of operations) {
     if (op.type !== 'update' || op.updates.isDone === undefined) continue;
@@ -102,5 +111,5 @@ export const prepareWeeklyBatch = (
     tasks.set(task.id, { ...task, ...weeklyBatchFields(task, outcome) });
     outcomes.set(task.id, outcome);
   }
-  return Object.fromEntries(outcomes);
+  return outcomes.size ? Object.fromEntries(outcomes) : undefined;
 };

@@ -2,7 +2,7 @@ import type { Injector } from '@angular/core';
 import type { Store } from '@ngrx/store';
 import type { BatchOperation, BatchUpdateRequest } from '@super-productivity/plugin-api';
 import { nanoid } from 'nanoid';
-import { createEquals } from 'typia';
+import { createIs, misc } from 'typia';
 import { selectProjectFeatureState } from '../features/project/store/project.selectors';
 import { selectTaskEntities } from '../features/tasks/store/task.selectors';
 import {
@@ -11,18 +11,22 @@ import {
   prepareWeeklyBatch,
   readBatchCompletionTasks,
 } from '../features/tasks/weekly-planning/prepare-weekly-batch';
+import { assertBatchCreation } from '../features/tasks/weekly-planning/weekly-batch-outcome';
 import { WEEKLY_TASK_WRITE_ENABLED } from '../features/tasks/weekly-planning/weekly-task-write-gate';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
 import type { TaskSharedActions } from '../root-store/meta/task-shared.actions';
 
 type BatchAction = ReturnType<typeof TaskSharedActions.batchUpdateForProject>;
 
-const isBatchRequest = createEquals<BatchUpdateRequest>();
+const isBatchRequest = createIs<BatchUpdateRequest>();
+const pruneBatchRequest = misc.createPrune<BatchUpdateRequest>();
 const forbidden = [
   'weeklyPlanning',
   'weeklyReturnNotes',
   'weeklyFieldOrigins',
   'weeklyOutcome',
+  'createdTaskIds',
+  'createdTaskTimestamp',
   'expectedToken',
   'operation',
   'clientId',
@@ -33,6 +37,17 @@ const forbidden = [
 ];
 
 const isPublicObject = (value: object): boolean => !forbidden.some((key) => key in value);
+
+const copyBatchOperation = (op: BatchOperation): BatchOperation => {
+  switch (op.type) {
+    case 'create':
+      return { ...op, data: { ...op.data } };
+    case 'update':
+      return { ...op, updates: { ...op.updates } };
+    default:
+      return { ...op };
+  }
+};
 
 export const generateBatchTaskIds = (
   operations: readonly BatchOperation[],
@@ -53,8 +68,12 @@ export const readPublicBatchRequest = (value: unknown): BatchUpdateRequest => {
           (op.type !== 'update' || isPublicObject(op.updates)),
       )
     ) {
-      const snapshot: unknown = structuredClone(value);
-      if (isBatchRequest(snapshot)) return snapshot;
+      const snapshot = {
+        ...value,
+        operations: value.operations.map(copyBatchOperation),
+      };
+      pruneBatchRequest(snapshot);
+      return structuredClone(snapshot);
     }
   } catch {
     // Bridge errors must never include the failed value.
@@ -71,7 +90,7 @@ export const batchDispatcher = (
   const projects = store.selectSignal(selectProjectFeatureState);
   return (action) => {
     const { operations, projectId } = action;
-    const requested = readBatchCompletionTasks(operations, entities());
+    const requested = readBatchCompletionTasks(operations, entities(), projectId);
     if (!hasWeeklyBatchTransition(operations, requested)) {
       store.dispatch(action);
       return;
@@ -85,12 +104,22 @@ export const batchDispatcher = (
         ) {
           throw new Error('Weekly batch project is unavailable');
         }
-        const live = readBatchCompletionTasks(operations, entities());
+        const live = readBatchCompletionTasks(operations, entities(), projectId);
         assertSameBatchTasks(requested, live);
-        return {
-          ...action,
-          weeklyOutcome: prepareWeeklyBatch(operations, live, { clientId, opId }, time),
-        };
+        assertBatchCreation(
+          operations,
+          action.createdTaskIds,
+          action.createdTaskTimestamp,
+        );
+        const weeklyOutcome = prepareWeeklyBatch(
+          operations,
+          live,
+          { clientId, opId },
+          time,
+        );
+        if (!weeklyOutcome)
+          throw new Error('Weekly batch transition could not be prepared');
+        return { ...action, weeklyOutcome };
       },
       (prepared) => {
         store.dispatch(prepared);
