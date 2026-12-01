@@ -191,7 +191,13 @@ export const latch = <T>(): { promise: Promise<T>; resolve: (value: T) => void }
   return { promise, resolve: release };
 };
 
-export const bootJournalEditor = async (): Promise<JournalEditorFixture> => {
+export const bootJournalEditor = async ({
+  initializeBeforeInstall = true,
+  route = { paramMap: EMPTY },
+}: {
+  initializeBeforeInstall?: boolean;
+  route?: Pick<ActivatedRoute, 'paramMap'>;
+} = {}): Promise<JournalEditorFixture> => {
   const generation = 'admitted-journal-test-generation';
   const reserveLocalAppend: WebJournalProfile['reserveLocalAppend'] = (requested) =>
     requested === generation;
@@ -236,7 +242,7 @@ export const bootJournalEditor = async (): Promise<JournalEditorFixture> => {
         useValue: { isDarkTheme: signal(false), darkMode: signal('light') },
       },
       { provide: CustomThemeService, useValue: { appliedThemeVersion: signal(0) } },
-      { provide: ActivatedRoute, useValue: { paramMap: EMPTY } },
+      { provide: ActivatedRoute, useValue: route },
       { provide: WorkContextService, useValue: { activeWorkContext$: of(null) } },
       { provide: SyncWrapperService, useValue: { syncState$: of('IN_SYNC') } },
       { provide: IS_ONLINE$, useValue: of(true) },
@@ -276,7 +282,7 @@ export const bootJournalEditor = async (): Promise<JournalEditorFixture> => {
   const flush = TestBed.inject(OperationWriteFlushService);
   const pluginService = TestBed.inject(PluginService);
   const runner = TestBed.inject(PluginRunner);
-  await pluginService.initializePlugins();
+  if (initializeBeforeInstall) await pluginService.initializePlugins();
   const manifest: PluginManifest = {
     id: JOURNAL_PLUGIN_ID,
     name: 'Journal editor test',
