@@ -60,7 +60,7 @@ describe('Installed journal plugin route', () => {
   });
 
   it('displays the editor on reopening during startup reactivation', async () => {
-    const discoveryStarted = latch<void>();
+    const discoveryStarted = latch<undefined>();
     const finishDiscovery = latch<boolean>();
     const metadata = TestBed.inject(PluginMetaPersistenceService);
     const isEnabled = metadata.isPluginEnabled.bind(metadata);
@@ -68,7 +68,7 @@ describe('Installed journal plugin route', () => {
     spyOn(metadata, 'isPluginEnabled').and.callFake((id) => {
       if (id === JOURNAL_PLUGIN_ID && holdDiscovery) {
         holdDiscovery = false;
-        discoveryStarted.resolve();
+        discoveryStarted.resolve(undefined);
         return finishDiscovery.promise;
       }
       return isEnabled(id);
@@ -93,18 +93,20 @@ describe('Installed journal plugin route', () => {
       const readGeneration = service.getPluginIframeGeneration.bind(service);
       const getIndex = service.getPluginIndexHtml.bind(service);
       const readinessDuringSetup: string[] = [];
-      const pendingIndexRead = latch<void>();
+      const pendingIndexRead = latch<undefined>();
       spyOn(service, 'getPluginIndexHtml').and.callFake((id) => {
         const status = service.pluginStates().get(id)?.status ?? 'absent';
         readinessDuringSetup.push(status);
-        if (status !== 'loaded') pendingIndexRead.resolve();
+        if (status !== 'loaded') pendingIndexRead.resolve(undefined);
         return getIndex(id);
       });
       const cache = TestBed.inject(PluginCacheService);
       const getCachedPlugin = cache.getPlugin.bind(cache);
       spyOn(cache, 'getPlugin').and.callFake(async (id) => {
         // Keep the normal cache read in flight through the route's readiness check.
-        const endOfCacheDelay = setTimeout(() => pendingIndexRead.resolve(), 100);
+        const endOfCacheDelay = setTimeout(() => {
+          pendingIndexRead.resolve(undefined);
+        }, 100);
         try {
           await pendingIndexRead.promise;
           return await getCachedPlugin(id);
@@ -127,9 +129,9 @@ describe('Installed journal plugin route', () => {
       expect(visible)
         .withContext(
           `index reads: ${readinessDuringSetup.join(', ')}; ` +
-            `reactivated: ${ready?.instance !== firstInstance}; ` +
-            `loading: ${reopened.componentInstance.isLoading()}; ` +
-            `empty iframe: ${getFrame(reopened)?.srcdoc === '<html><body></body></html>'}`,
+            `reactivated: ${String(ready?.instance !== firstInstance)}; ` +
+            `loading: ${String(reopened.componentInstance.isLoading())}; ` +
+            `empty iframe: ${String(getFrame(reopened)?.srcdoc === '<html><body></body></html>')}`,
         )
         .toBeTrue();
     } finally {
