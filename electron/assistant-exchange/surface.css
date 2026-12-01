@@ -1,0 +1,51 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 1.5rem;
+}
+
+h1 {
+  font-size: 1.35rem;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.4rem;
+}
+
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+}
+
+pre {
+  max-height: 14rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 0.75rem;
+  border: 1px solid GrayText;
+  border-radius: 0.25rem;
+}
+
+#recipient {
+  overflow-wrap: anywhere;
+}
+
+button,
+summary {
+  cursor: pointer;
+}
+
+button {
+  padding: 0.4rem 0.75rem;
+}
+
+.actions,
+details {
+  margin-top: 0.75rem;
+}

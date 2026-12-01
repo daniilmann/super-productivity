@@ -1,5 +1,6 @@
 import { initIpcInterfaces } from './ipc-handler';
 import { initPluginOAuth } from './plugin-oauth';
+import { assistantExchange } from './assistant-exchange/host';
 import electronLog, { info, log, warn } from 'electron-log/main';
 import {
   App,
@@ -427,6 +428,7 @@ export const startApp = (): void => {
   });
 
   appIN.on('before-quit', (event) => {
+    assistantExchange.revoke();
     log('App before-quit: isQuiting=', getIsQuiting());
     if (!getIsQuiting()) {
       // Native quit path (Cmd+Q, Dock > Quit on macOS): app.quit() was called

@@ -1,0 +1,304 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { app, BrowserWindow, powerMonitor, session } from 'electron';
+import type { BrowserWindowConstructorOptions, WebFrameMain } from 'electron';
+import { getIsLocked, getIsQuiting } from '../shared-state';
+import { assertSecureWebPreferences } from '../web-preferences-guard';
+import {
+  assistantUnavailable,
+  createAssistantConsentBroker,
+  getPinnedAssistantRecipient,
+  isSameAssistantRecipient,
+  isSameAssistantScope,
+} from './consent-broker';
+import type {
+  AssistantExchangePorts,
+  AssistantRecipient,
+  AssistantScope,
+  AssistantSurface,
+} from './consent-broker';
+import type { AssistantC1Availability } from './surface-api';
+
+interface AssistantCredentialSetup {
+  confirmPresence: (scope: Readonly<AssistantScope>) => Promise<boolean>;
+  // The host composition must bind this port to the approved secure store and scope.
+  writeCredential: (
+    scope: Readonly<AssistantScope>,
+    recipient: Readonly<AssistantRecipient>,
+    credential: string,
+  ) => Promise<void>;
+}
+
+interface AssistantRuntime extends AssistantExchangePorts {
+  credentialSetup?: AssistantCredentialSetup;
+}
+
+export interface AssistantExchange {
+  open: (
+    parent: BrowserWindow,
+    getVerifiedScope: () => AssistantScope | undefined,
+  ) => Promise<boolean>;
+  revoke: () => void;
+}
+
+const PAGE = join(__dirname, 'index.html');
+const PAGE_URL = pathToFileURL(PAGE).href;
+const RESOURCE_URLS = new Set([
+  PAGE_URL,
+  pathToFileURL(join(__dirname, 'renderer.js')).href,
+  pathToFileURL(join(__dirname, 'surface.css')).href,
+]);
+
+const createC1Window = (parent: BrowserWindow): BrowserWindow => {
+  const localSession = session.fromPartition('assistant-exchange', { cache: false });
+  localSession.setPermissionCheckHandler(() => false);
+  localSession.setPermissionRequestHandler((_contents, _permission, respond) => {
+    respond(false);
+  });
+  localSession.webRequest.onBeforeRequest(({ url }, respond) => {
+    respond({ cancel: !RESOURCE_URLS.has(url) });
+  });
+  const webPreferences: BrowserWindowConstructorOptions['webPreferences'] = {
+    session: localSession,
+    preload: join(__dirname, 'preload.js'),
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false,
+    webSecurity: true,
+    webviewTag: false,
+    allowRunningInsecureContent: false,
+    disableDialogs: true,
+    devTools: false,
+    spellcheck: false,
+  };
+  assertSecureWebPreferences(webPreferences, 'assistant-exchange');
+  return new BrowserWindow({
+    parent,
+    title: 'Ассистент Planner',
+    show: false,
+    width: 660,
+    height: 650,
+    webPreferences,
+  });
+};
+
+export const createAssistantExchange = (
+  runtime?: AssistantRuntime,
+): AssistantExchange => {
+  let revokeCurrent: (() => void) | undefined;
+
+  const open: AssistantExchange['open'] = async (parent, getVerifiedScope) => {
+    const verifiedScope = getVerifiedScope();
+    if (
+      !verifiedScope ||
+      !verifiedScope.profileId ||
+      !Number.isSafeInteger(verifiedScope.generation) ||
+      !app.isReady() ||
+      app.commandLine.hasSwitch('no-sandbox') ||
+      parent.isDestroyed() ||
+      getIsLocked() ||
+      getIsQuiting()
+    ) {
+      return false;
+    }
+
+    revokeCurrent?.();
+    const scope = { ...verifiedScope };
+    const window = createC1Window(parent);
+    const contents = window.webContents;
+    const parentContents = parent.webContents;
+    const documentSessionId = randomUUID();
+    let frame: WebFrameMain | undefined;
+    let starting = true;
+    let revoked = false;
+    let changingCredential = false;
+
+    const revoke = (): void => {
+      revoked = true;
+      frame = undefined;
+      if (!window.isDestroyed()) {
+        window.destroy();
+      }
+    };
+    revokeCurrent = revoke;
+
+    const getLiveSurface = (): AssistantSurface | undefined => {
+      const currentScope = getVerifiedScope();
+      if (
+        revoked ||
+        getIsLocked() ||
+        getIsQuiting() ||
+        !frame ||
+        contents.isDestroyed() ||
+        frame.detached ||
+        contents.mainFrame !== frame ||
+        frame.url !== PAGE_URL ||
+        !currentScope ||
+        !isSameAssistantScope(scope, currentScope)
+      ) {
+        return undefined;
+      }
+      return { senderFrame: frame, documentSessionId, ...scope };
+    };
+
+    const broker =
+      runtime &&
+      createAssistantConsentBroker({
+        ...runtime,
+        getLiveSurface: () => (changingCredential ? undefined : getLiveSurface()),
+      });
+
+    const setCredential = async (credential: string): Promise<boolean> => {
+      const setup = runtime?.credentialSetup;
+      const recipient = runtime && getPinnedAssistantRecipient(runtime.getRecipient);
+      if (!setup || !recipient || changingCredential || !credential.trim()) {
+        return false;
+      }
+      changingCredential = true;
+      broker?.revokeCurrentPreview();
+      try {
+        if (!(await setup.confirmPresence({ ...scope }))) {
+          return false;
+        }
+        const currentRecipient = getPinnedAssistantRecipient(runtime.getRecipient);
+        if (
+          !getLiveSurface() ||
+          !currentRecipient ||
+          !isSameAssistantRecipient(recipient, currentRecipient)
+        ) {
+          return false;
+        }
+        await setup.writeCredential({ ...scope }, recipient, credential);
+        return !!getLiveSurface();
+      } catch {
+        return false;
+      } finally {
+        changingCredential = false;
+      }
+    };
+
+    const getAvailability = async (): Promise<AssistantC1Availability> => ({
+      ...((await broker?.getAvailability()) ??
+        assistantUnavailable('adapter-unavailable')),
+      canSetCredential:
+        !!runtime?.credentialSetup && !!getPinnedAssistantRecipient(runtime.getRecipient),
+    });
+
+    contents.ipc.handle(
+      'assistant-exchange:c1',
+      (event, command: unknown, value: unknown) => {
+        const sender = event.senderFrame;
+        if (
+          !sender ||
+          event.sender !== contents ||
+          sender !== getLiveSurface()?.senderFrame ||
+          changingCredential
+        ) {
+          return undefined;
+        }
+        switch (command) {
+          case 'availability':
+            return getAvailability();
+          case 'preview':
+            return typeof value === 'string'
+              ? broker?.createPreview(sender, value)
+              : undefined;
+          case 'cancel':
+            return broker?.revokeCurrentPreview();
+          case 'send':
+            return typeof value === 'string' ? broker?.send(sender, value) : undefined;
+          case 'status':
+            return typeof value === 'string'
+              ? broker?.getStatus(sender, value)
+              : undefined;
+          case 'set-credential':
+            return typeof value === 'string' && value.length <= 4096
+              ? setCredential(value)
+              : false;
+          default:
+            return undefined;
+        }
+      },
+    );
+
+    const blockNavigation = (event: Electron.Event): void => {
+      event.preventDefault();
+      revoke();
+    };
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
+    contents.on('will-frame-navigate', blockNavigation);
+    contents.on('will-redirect', blockNavigation);
+    contents.on('did-start-navigation', ({ url, isMainFrame, isSameDocument }) => {
+      if (!starting || !isMainFrame || isSameDocument || url !== PAGE_URL) {
+        revoke();
+      }
+      starting = false;
+    });
+    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame) => {
+      if (!revoked && !frame && isMainFrame && url === PAGE_URL) {
+        frame = contents.mainFrame;
+      } else {
+        revoke();
+      }
+    });
+    contents.on('did-navigate-in-page', revoke);
+    contents.on('render-process-gone', revoke);
+
+    const onParentNavigation = ({
+      isMainFrame,
+    }: Electron.WebContentsDidStartNavigationEventParams): void => {
+      if (isMainFrame) {
+        revoke();
+      }
+    };
+    parentContents.on('did-start-navigation', onParentNavigation);
+    parent.once('closed', revoke);
+    powerMonitor.on('lock-screen', revoke);
+    powerMonitor.on('suspend', revoke);
+    window.once('close', () => {
+      revoked = true;
+      frame = undefined;
+    });
+    window.once('closed', () => {
+      revoked = true;
+      frame = undefined;
+      if (revokeCurrent === revoke) {
+        revokeCurrent = undefined;
+      }
+      if (!parentContents.isDestroyed()) {
+        parentContents.off('did-start-navigation', onParentNavigation);
+      }
+      parent.off('closed', revoke);
+      powerMonitor.off('lock-screen', revoke);
+      powerMonitor.off('suspend', revoke);
+    });
+
+    try {
+      await window.loadFile(PAGE);
+      if (getLiveSurface()) {
+        window.show();
+        return true;
+      }
+    } catch {
+      revoke();
+      return false;
+    }
+    revoke();
+    return false;
+  };
+
+  return {
+    open,
+    revoke: () => {
+      revokeCurrent?.();
+    },
+  };
+};
+
+export const assistantExchange = createAssistantExchange();
