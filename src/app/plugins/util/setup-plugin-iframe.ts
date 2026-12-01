@@ -1,4 +1,5 @@
 import { ElementRef, inject, Injector } from '@angular/core';
+import { firstValueFrom, from, of, timeout } from 'rxjs';
 import { PluginLog } from '../../core/log';
 import type { PluginInstance } from '../plugin-api.model';
 import { PluginBridgeService } from '../plugin-bridge.service';
@@ -85,6 +86,7 @@ const setupPluginIframe = async (
 const getIndexHtmlWhenLoaded = async (
   service: PluginService,
   pluginId: string,
+  isActive: () => boolean,
 ): Promise<string | null> => {
   const indexHtml = service.getPluginIndexHtml(pluginId);
   if (indexHtml) return indexHtml;
@@ -100,10 +102,17 @@ const getIndexHtmlWhenLoaded = async (
     // Let startup reach `loading` if it has already entered activatePlugin.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     const current = service.pluginStates().get(pluginId);
-    if (
-      current?.status !== 'loading' &&
-      !(current?.isEnabled && current.status === 'not-loaded')
-    ) {
+    if (current?.isEnabled && current.status === 'not-loaded') {
+      if (!isActive()) return null;
+      // Match the service's wait for an activation that is already in progress.
+      await firstValueFrom(
+        from(service.activatePlugin(pluginId)).pipe(
+          timeout({ first: 10_000, with: () => of(null) }),
+        ),
+      );
+      return isActive() ? service.getPluginIndexHtml(pluginId) : null;
+    }
+    if (current?.status !== 'loading') {
       return service.getPluginIndexHtml(pluginId);
     }
   } else {
@@ -132,7 +141,7 @@ export const createPluginIframeLoader = (): ((
     isActive: () => boolean,
   ): Promise<LoadedIframe | undefined> => {
     PluginLog.log(`Loading plugin index for: ${pluginId}`);
-    const indexHtml = await getIndexHtmlWhenLoaded(service, pluginId);
+    const indexHtml = await getIndexHtmlWhenLoaded(service, pluginId, isActive);
     if (!isActive()) return;
     const plugins = await service.getAllPlugins();
     const plugin = plugins.find((entry) => entry.manifest.id === pluginId);
