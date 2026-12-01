@@ -446,12 +446,13 @@ export class OperationLogDownloadService implements OnDestroy {
       while (hasMore) {
         iterationCount++;
 
+        const started = this._serverClock.startMeasurement();
         const response = await syncProvider.downloadOps(
           sinceSeq,
           clientId ?? undefined,
           DOWNLOAD_PAGE_SIZE,
         );
-        this._serverClock.observe(response.serverTime);
+        this._serverClock.observe(response.serverTime, started);
         finalLatestSeq = response.latestSeq;
         OpLog.verbose(
           `OperationLogDownloadService: [DEBUG] Download response: ops=${response.ops.length}, ` +

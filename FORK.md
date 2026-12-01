@@ -75,6 +75,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 12 | Reconcile captured weekly task fields before LWW patch or replace and guard native updates on unsupported formats | `src/app/root-store/meta/task-shared-meta-reducers/lww-update.meta-reducer.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-crud.reducer.ts` | permanent | `weekly-task-compatibility.fork.spec.ts` |
 | 13 | Validate known and opaque weekly task formats and check weekly planning in present archive slices during full snapshot validation | `src/app/features/tasks/task.model.ts`; `src/app/op-log/validation/validation-fn.ts` | permanent | `weekly-task-validation.fork.spec.ts` |
 | 14 | Apply one accepted restore result to active tasks and both archives, checking both archive parts before deleting by ID | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/bulk-hydration.meta-reducer.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts`; `src/app/features/archive/task-archive.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `restore-task-conflict.integration.spec.ts` |
+| 15 | Measure the round trip around each sync download for the UTC interval | `src/app/op-log/sync/operation-log-download.service.ts` | permanent | `weekly-clock.fork.spec.ts`; `operation-log-download.service.spec.ts`; `save-state.service.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -135,6 +136,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/util/parse-app-uri-task-action.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/week-calendar.ts` — zoned week boundaries and cutoff classification.
 - `src/app/features/tasks/weekly-planning/week-calendar.fork.spec.ts`
+- `src/app/features/tasks/weekly-planning/weekly-clock.ts` — fresh UTC intervals from server stamps and elapsed time.
+- `src/app/features/tasks/weekly-planning/weekly-clock.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-task-state.ts` — task state projection, transition preparation and optional analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
@@ -150,7 +153,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/ui/plugin-management/plugin-management.component.fork.spec.ts`
 - `electron/protocol-handler.fork.test.cjs`
 - `src/app/plugins/save-confirmation/{receipt-store,save-state.service,server-clock}.ts` — receipt
-  cache, committed client and value checks, and server clock correction.
+  cache, committed client and value checks, server clock correction and UTC intervals.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
