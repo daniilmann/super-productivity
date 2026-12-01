@@ -14,7 +14,7 @@ import { SyncLog } from '../../core/log';
 import { clearSessionKeyCache } from '@sp/sync-core';
 import { SyncWrapperService } from './sync-wrapper.service';
 import { HAS_OFFICIAL_ONEDRIVE_CLIENT_ID } from './onedrive-auth-mode.const';
-import { WEB_JOURNAL_SETTINGS } from './web-journal-settings.token';
+import { WEB_JOURNAL_SETTINGS, type JournalReview } from './web-journal-settings.token';
 import type { PersistJournalSettings } from './web-journal-settings.service';
 
 // Optional free-text fields where '' is a deliberate "cleared, use the
@@ -137,7 +137,6 @@ export class SyncConfigService {
   private _syncWrapper = inject(SyncWrapperService);
 
   private _webJournalSettings = inject(WEB_JOURNAL_SETTINGS, { optional: true });
-
   private _lastSettings: SyncConfig | null = null;
 
   private _deriveEncryptionState(
@@ -326,6 +325,7 @@ export class SyncConfigService {
   async updateSettingsFromForm(
     newSettings: SyncConfig,
     isForce = false,
+    review?: JournalReview,
   ): Promise<boolean | void> {
     // Formly can trigger multiple updates for a single user action, causing sync conflicts
     // and unnecessary API calls. This check prevents duplicate saves.
@@ -334,11 +334,10 @@ export class SyncConfigService {
       return;
     }
     if (this._webJournalSettings)
-      return this._webJournalSettings.save(newSettings, this._persistSettings);
+      return this._webJournalSettings.save(newSettings, this._persistSettings, review);
     this._lastSettings = newSettings;
     await this._persistSettings(newSettings);
   }
-
   private _persistSettings: PersistJournalSettings = async (newSettings, writer) => {
     const providerId = newSettings.syncProvider as SyncProviderId | null;
     type SyncPublicConfig = Omit<

@@ -11,7 +11,9 @@ export interface AdmissionRequest {
     id: string;
     trustedEndpoint: string;
     provenance: Readonly<
-      { kind: 'clean' } | { kind: 'bound'; userId: number } | { kind: 'unknown' }
+      | { kind: 'clean' | 'reviewed' }
+      | { kind: 'bound'; userId: number }
+      | { kind: 'unknown' }
     >;
   }>;
 }
@@ -43,6 +45,7 @@ export const journalAdmissionRequest = (
   attemptId: number,
   area: JournalArea,
   credential: JournalCredential,
+  reviewed = false,
 ): AdmissionRequest => ({
   ...credential,
   attemptId,
@@ -52,7 +55,7 @@ export const journalAdmissionRequest = (
     provenance:
       area.subject !== null
         ? { kind: 'bound', userId: area.subject }
-        : { kind: area.clean ? 'clean' : 'unknown' },
+        : { kind: reviewed ? 'reviewed' : area.clean ? 'clean' : 'unknown' },
   },
 });
 
@@ -126,7 +129,9 @@ export const admitJournalProfile = async (
     // The authenticated status response attests the exact Bearer used above.
     const userId = readSubject(bearerToken);
     const hasProvenance =
-      kind === 'clean' || (kind === 'bound' && userId === boundSubject);
+      kind === 'clean' ||
+      kind === 'reviewed' ||
+      (kind === 'bound' && userId === boundSubject);
     if (userId === undefined || !hasProvenance || !isCurrent(attemptId)) return CLOSED;
 
     await commitBinding(

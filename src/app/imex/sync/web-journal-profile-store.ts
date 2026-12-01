@@ -27,6 +27,8 @@ export interface JournalArea {
   phase: 'paused' | 'active';
   resumePending?: true;
   replacement?: 'import' | 'restore' | 'clean-slate' | 'reset' | 'rotation';
+  replacementReady?: true;
+  awaitingReviewSync?: true;
   backup?: JournalSettingsBackup;
   installing?: true;
 }
@@ -78,6 +80,8 @@ export const readJournalArea = async (
         !area.endpoint)) ||
     (area.phase !== 'paused' && area.phase !== 'active') ||
     !hasValidPause(area) ||
+    (area.awaitingReviewSync !== undefined &&
+      (area.awaitingReviewSync !== true || area.subject === null)) ||
     (area.phase === 'active' &&
       !area.installing &&
       (area.subject === null || area.backup)) ||
@@ -90,7 +94,13 @@ export const readJournalArea = async (
 };
 
 const hasValidPause = (area: Record<string, unknown>): boolean => {
-  const { phase, resumePending, replacement, subject, backup } = area;
+  const { phase, resumePending, replacement, replacementReady, subject, backup } = area;
+  if (
+    replacementReady !== undefined &&
+    (replacementReady !== true || (replacement !== 'import' && replacement !== 'restore'))
+  ) {
+    return false;
+  }
   if (replacement !== undefined) {
     const reasons: readonly unknown[] = [
       'import',
@@ -100,7 +110,9 @@ const hasValidPause = (area: Record<string, unknown>): boolean => {
       'rotation',
     ];
     return (
-      phase === 'paused' && resumePending === undefined && reasons.includes(replacement)
+      (phase === 'paused' || (replacementReady === true && area.installing === true)) &&
+      resumePending === undefined &&
+      reasons.includes(replacement)
     );
   }
   return (

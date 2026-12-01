@@ -1,6 +1,23 @@
 <h1 mat-dialog-title>{{ T.F.SYNC.D_INITIAL_CFG.TITLE | translate }}</h1>
+@let review =
+  _tmpUpdatedCfg?.syncProvider === 'SuperSync' && _tmpUpdatedCfg.isEnabled
+    ? journalProfileReview()
+    : undefined;
+@let labels = T.F.SYNC.D_INITIAL_CFG;
+@let saveLabel = isWasEnabled() ? T.G.SAVE : labels.SAVE_AND_ENABLE;
 
 <mat-dialog-content>
+  @if (review) {
+    <div class="callout">
+      <p>{{ labels.REVIEW_BACKUP | translate: { server: review.endpoint } }}</p>
+    </div>
+    <mat-checkbox
+      [checked]="reviewedJournalProfile() === review"
+      (change)="reviewedJournalProfile.set($event.checked ? review : undefined)"
+    >
+      {{ labels.CONFIRM_BACKUP | translate }}
+    </mat-checkbox>
+  }
   @if (_tmpUpdatedCfg) {
     <form [formGroup]="form">
       <formly-form
@@ -23,16 +40,13 @@
       {{ T.G.CANCEL | translate }}
     </button>
     <button
-      [disabled]="!form.valid"
-      (click)="save()"
+      [disabled]="!form.valid || (!!review && reviewedJournalProfile() !== review)"
+      (click)="save(reviewedJournalProfile() === review ? review : undefined)"
       color="primary"
       mat-flat-button
     >
       <mat-icon>save</mat-icon>
-      {{
-        (this.isWasEnabled() ? T.G.SAVE : T.F.SYNC.D_INITIAL_CFG.SAVE_AND_ENABLE)
-          | translate
-      }}
+      {{ (review ? labels.SAVE_AND_RESUME : saveLabel) | translate }}
     </button>
   </div>
 </mat-dialog-actions>

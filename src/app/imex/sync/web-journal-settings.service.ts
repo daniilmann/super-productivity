@@ -19,10 +19,7 @@ import {
 } from 'rxjs';
 import { META_REDUCERS } from '@ngrx/store';
 import { clearSessionKeyCache } from '@sp/sync-core';
-import {
-  SUPER_SYNC_DEFAULT_BASE_URL,
-  type SuperSyncPrivateCfg,
-} from '@sp/sync-providers/super-sync';
+import type { SuperSyncPrivateCfg } from '@sp/sync-providers/super-sync';
 import { DataInitStateService } from '../../core/data-init/data-init-state.service';
 import { SnackService } from '../../core/snack/snack.service';
 import { T } from '../../t.const';
@@ -43,9 +40,15 @@ import { SyncWrapperService } from './sync-wrapper.service';
 import { WEB_JOURNAL_SETTINGS } from './web-journal-settings.token';
 import {
   JournalCredential,
+  type JournalProfileReview,
   WEB_JOURNAL_PROFILE,
   WebJournalProfile,
 } from './web-journal-profile';
+import { sameJournalCredential } from './journal-profile-review';
+import {
+  JournalProfileSyncReviewService,
+  toJournalCredential,
+} from './journal-profile-sync-review.service';
 import {
   JournalPublicSettings,
   JournalSettingsBackup,
@@ -69,26 +72,6 @@ export type PersistJournalSettings = (
   writer?: JournalSettingsWriter,
 ) => Promise<void>;
 
-const toCredential = (
-  config: Partial<Pick<SuperSyncPrivateCfg, 'baseUrl' | 'accessToken'>> | null,
-): JournalCredential | null => {
-  if (!config?.accessToken) return null;
-  const endpoint = (config.baseUrl || SUPER_SYNC_DEFAULT_BASE_URL).replace(/\/$/, '');
-  if (!URL.canParse(endpoint)) return null;
-  const url = new URL(endpoint);
-  if (endpoint !== `${url.origin}${url.pathname.replace(/\/+$/, '')}`) return null;
-  if (
-    url.protocol !== 'https:' &&
-    !(
-      url.protocol === 'http:' &&
-      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-    )
-  ) {
-    return null;
-  }
-  return { endpoint, bearerToken: config.accessToken };
-};
-
 const publicSettings = (config: SyncConfig): JournalPublicSettings => ({
   isEnabled: config.isEnabled,
   syncProvider: config.syncProvider,
@@ -111,8 +94,13 @@ export class WebJournalSettingsService {
   private readonly _ops = inject(OperationLogStoreService);
   private readonly _snack = inject(SnackService);
   private readonly _projection = inject(WebJournalConfigProjection);
+  private readonly _review = inject(JournalProfileSyncReviewService);
+  readonly review$ = this._review.offers$;
 
   constructor() {
+    this._review.observeFirstSync(() => {
+      this._warn();
+    });
     const owned$ = combineLatest([
       inject(DataInitStateService).isAllDataLoadedInitially$,
       this._profile.ownership$,
@@ -145,7 +133,9 @@ export class WebJournalSettingsService {
               async () => {
                 if (!this._isSuperSyncEnabled()) return null;
                 await this._providers.invalidateCredentialCache(SUPER_SYNC);
-                return toCredential(await this._providers.getProviderConfig(SUPER_SYNC));
+                return toJournalCredential(
+                  await this._providers.getProviderConfig(SUPER_SYNC),
+                );
               },
               (backup) => this._restore(backup),
             )
@@ -158,13 +148,18 @@ export class WebJournalSettingsService {
       .subscribe();
   }
 
-  async save(form: SyncConfig, persist: PersistJournalSettings): Promise<boolean> {
+  async save(
+    form: SyncConfig,
+    persist: PersistJournalSettings,
+    review?: JournalProfileReview,
+  ): Promise<boolean> {
     const settings = structuredClone(form);
     const isSuperSync = settings.syncProvider === SUPER_SYNC;
     const saved = await this._profile.save({
+      review,
       credential:
         isSuperSync && settings.isEnabled
-          ? () => this._candidateCredential(settings)
+          ? () => this._candidateCredential(settings, !!review)
           : undefined,
       drain: () => this._cycle.waitUntilFree(30000),
       prepare: async () => {
@@ -177,7 +172,13 @@ export class WebJournalSettingsService {
         };
       },
       stage: (credential, assertCurrent) =>
-        this._stageVerified(settings, credential, persist, assertCurrent),
+        this._stageVerified(
+          settings,
+          credential,
+          persist,
+          assertCurrent,
+          review ? this._review.clearPriorSync : undefined,
+        ),
       savePublicAndOrdinary: async (assertCurrent) => {
         await this._verifyLocalPersistence();
         const previousSeq = await this._ops.getLastSeq();
@@ -200,23 +201,32 @@ export class WebJournalSettingsService {
       !saved ||
       (this._profile.hasBoundSubject && settings.isEnabled && !this._profile.canExchange)
     ) {
-      this._warn();
+      this._warn(review);
     }
     return saved;
   }
 
   private async _candidateCredential(
     settings: SyncConfig,
+    reviewed: boolean,
   ): Promise<JournalCredential | null> {
     await this._verifyLocalPersistence();
-    if ((await this._ops.getLatestFullStateOp()) && !this._profile.hasBoundSubject) {
+    if (
+      !reviewed &&
+      (await this._ops.getLatestFullStateOp()) &&
+      !this._profile.hasBoundSubject
+    ) {
       return null;
     }
     const previous = await this._providers.getProviderConfig(SUPER_SYNC);
-    return toCredential({
+    const candidate = toJournalCredential({
       baseUrl: settings.superSync?.baseUrl || previous?.baseUrl,
       accessToken: settings.superSync?.accessToken || previous?.accessToken,
     });
+    return !reviewed ||
+      (candidate && sameJournalCredential(candidate, toJournalCredential(previous)))
+      ? candidate
+      : null;
   }
 
   private async _stageVerified(
@@ -224,6 +234,7 @@ export class WebJournalSettingsService {
     credential: JournalCredential,
     persist: PersistJournalSettings,
     assertCurrent: () => void,
+    clearPriorSync?: () => void,
   ): Promise<StagedJournalCredential> {
     const { store, invalidate } = await this._credentialStore();
     const previous = await store.load();
@@ -273,6 +284,7 @@ export class WebJournalSettingsService {
     return {
       install: () => credentials.install(),
       publish: () => {
+        clearPriorSync?.();
         invalidate();
         if (encryptionChanged) clearSessionKeyCache();
         credentials.publish();
@@ -351,10 +363,10 @@ export class WebJournalSettingsService {
     }
   }
 
-  private _warn(): void {
+  private _warn(review?: JournalProfileReview): void {
     this._snack.open({
       type: 'WARNING',
-      msg: T.F.SYNC.S.JOURNAL_PROFILE_PAUSED,
+      msg: review ? T.F.SYNC.S.JOURNAL_REVIEW_PAUSED : T.F.SYNC.S.JOURNAL_PROFILE_PAUSED,
     });
   }
 }

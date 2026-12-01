@@ -1322,7 +1322,10 @@
         "TITLE": "Initial Sync"
       },
       "D_INITIAL_CFG": {
+        "CONFIRM_BACKUP": "I've checked the backup and confirmed this is the original account for these data and any unsent changes.",
+        "REVIEW_BACKUP": "Sync is paused. Verify your backup by restoring it in a separate profile with sync turned off. Compare those data with this profile and check that they belong to the SuperSync account already saved for {{server}}.",
         "SAVE_AND_ENABLE": "Save & Enable Sync",
+        "SAVE_AND_RESUME": "Save and resume sync",
         "TITLE": "Configure Sync"
       },
       "D_LOCAL_DATA_REPLACE_CONFIRM": {
@@ -1710,6 +1713,7 @@
         "LOCAL_DATA_REPLACE_UNDO": "Your local data was replaced with the server's data.",
         "LOCK_TIMEOUT_ERROR": "Sync timed out waiting for a previous operation to finish. Please try again.",
         "JOURNAL_PROFILE_PAUSED": "Sync paused. Reopen Sync Settings and save with the original SuperSync account, or use a separate browser profile for another account.",
+        "JOURNAL_REVIEW_PAUSED": "Sync is still paused. Check your connection and keep the original SuperSync account and server, then try again.",
         "LOCAL_FILE_RESELECT_REQUIRED": "Local file sync needs the sync folder to be selected again after a security update. Open Sync settings and choose the folder once more.",
         "MIGRATION_FAILED": "Some synced changes could not be migrated. Sync is paused before them to protect your data; updating the app may fix this.",
         "NETWORK_ERROR": "Sync request failed because of a temporary network problem. Your changes remain local and sync will retry.",

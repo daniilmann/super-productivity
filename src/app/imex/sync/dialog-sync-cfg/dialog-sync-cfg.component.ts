@@ -1,4 +1,5 @@
-import { WEB_JOURNAL_PROFILE } from '../web-journal-profile';
+import { WEB_JOURNAL_PROFILE, type JournalProfileReview } from '../web-journal-profile';
+import { journalProfileReviewSignal } from '../web-journal-settings.token';
 import {
   AfterViewInit,
   ChangeDetectionStrategy,
@@ -17,6 +18,7 @@ import {
   MatDialogTitle,
 } from '@angular/material/dialog';
 import { MatButton } from '@angular/material/button';
+import { MatCheckbox } from '@angular/material/checkbox';
 import { MatIcon } from '@angular/material/icon';
 import { TranslatePipe } from '@ngx-translate/core';
 import { T } from '../../../t.const';
@@ -79,6 +81,7 @@ type SyncFormModel = SyncConfig & {
     MatDialogContent,
     MatDialogActions,
     MatButton,
+    MatCheckbox,
     MatIcon,
     TranslatePipe,
     ReactiveFormsModule,
@@ -98,6 +101,8 @@ export class DialogSyncCfgComponent implements AfterViewInit {
   private _destroyRef = inject(DestroyRef);
 
   T = T;
+  readonly journalProfileReview = journalProfileReviewSignal();
+  readonly reviewedJournalProfile = signal<JournalProfileReview | undefined>(undefined);
   isWasEnabled = signal(false);
   // Single source of truth — buttons appear/disappear automatically when
   // edit mode flips, no manual fields.set() required.
@@ -653,7 +658,7 @@ export class DialogSyncCfgComponent implements AfterViewInit {
     }
   }
 
-  async save(): Promise<void> {
+  async save(review?: JournalProfileReview): Promise<void> {
     // Check if form is valid
     if (!this.form.valid) {
       // Mark all fields as touched to show validation errors
@@ -766,9 +771,11 @@ export class DialogSyncCfgComponent implements AfterViewInit {
     }
 
     const result = await this.syncConfigService.updateSettingsFromForm(
-      configToSave as SyncConfig,
+      configToSave,
       true,
+      review,
     );
+    if (result === false && review) return;
     this._matDialogRef.close();
     if (result === false) return;
 
