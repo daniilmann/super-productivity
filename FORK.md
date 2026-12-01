@@ -119,6 +119,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 
 - `FORK.md`
 - `electron/assistant-exchange/` — isolated consent window, preview and single-send broker.
+- `electron/assistant-exchange/plugin-archive.ts`, `electron/assistant-exchange/plugin-archive-pin.json`,
+  and `electron/assistant-plugin-archive.fork.test.cjs` — verify the complete ZIP against the
+  packaged pin and provide the verified byte snapshot to a trusted loader.
 - `fork/release-route.mjs` and `fork/release-route.test.mjs` — tag validation, release routing,
   release notes, and fork Angular spec exclusion checks.
 - `fork/*` — gate policy, fork lint and coverage check, upstream line budget, pinned upstream packages check, lint probe, identity substitution, APK backup check, upstream lint chain, Android files tests, lint baseline and init script, electron-builder overlay, upstream base, `fork/tsconfig.json`, and their tests where present
