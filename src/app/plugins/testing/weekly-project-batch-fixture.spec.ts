@@ -129,7 +129,9 @@ interface WeeklyBatchTest {
   destroy: () => void;
 }
 
-export const createWeeklyBatchTest = async (): Promise<WeeklyBatchTest> => {
+export const createWeeklyBatchTest = async (
+  projectId = PROJECT_ID,
+): Promise<WeeklyBatchTest> => {
   const harness = await SyncFuzzHarness.create();
   const source = await harness.addDevice('Source');
   const receiver = await harness.addDevice('Receiver');
@@ -158,7 +160,7 @@ export const createWeeklyBatchTest = async (): Promise<WeeklyBatchTest> => {
     const task: Task = {
       ...DEFAULT_TASK,
       id,
-      projectId: PROJECT_ID,
+      projectId,
       title: 'Open X',
       notes: 'Clear this note',
       created: WEEK.startUtc,
@@ -204,7 +206,7 @@ export const createWeeklyBatchTest = async (): Promise<WeeklyBatchTest> => {
     nowInterval.and.returnValue({ lowerUtc: acceptedAt, upperUtc: acceptedAt });
     const previousLog = await harness.as(source, readLog);
     const result = await harness.as(source, () =>
-      plugin.batchUpdateForProject({ projectId: PROJECT_ID, operations }),
+      plugin.batchUpdateForProject({ projectId, operations }),
     );
     expect(result.success).toBeTrue();
     const tail = (await harness.as(source, readLog)).slice(previousLog.length);
@@ -216,7 +218,7 @@ export const createWeeklyBatchTest = async (): Promise<WeeklyBatchTest> => {
         actionType: ActionType.TASK_SHARED_BATCH_UPDATE_PROJECT,
         opType: OpType.Batch,
         entityType: 'PROJECT',
-        entityId: PROJECT_ID,
+        entityId: projectId,
         schemaVersion: 4,
       }),
     );
