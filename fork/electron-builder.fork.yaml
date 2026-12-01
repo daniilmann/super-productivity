@@ -2,6 +2,10 @@
 # Use: npx electron-builder --mac --config fork/electron-builder.fork.yaml --publish never
 # Upstream electron-builder.yaml and package.json are not edited.
 extends: ./electron-builder.yaml
+afterPack: ./fork/after-pack.mjs
+files:
+  # This runtime dependency publishes its AVA test alongside index.js.
+  - '!**/electron-is-accelerator/test.js'
 
 appId: io.github.daniilmann.sptelos
 # Display name only; the data folder follows extraMetadata.name.

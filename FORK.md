@@ -132,10 +132,16 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `e2e/electron/assistant-dialogue.fork.spec.ts` and
   `e2e/electron/assistant-dialogue-test-app.cjs` — Main contract and native C1
   scenario using a synthetic adapter and a test-only parent window.
-- `electron/assistant-exchange/mac-keychain.ts` and
-  `electron/assistant-exchange/native/mac-keychain.mm` — optional macOS main-process
-  Keychain port for the pinned C1 recipient, with system presence for credential setup.
+- `electron/assistant-exchange/mac-keychain.ts` and `fork/native/mac-keychain.mm` —
+  optional macOS main-process Keychain port for the pinned C1 recipient, with system
+  presence for credential setup.
   `electron/assistant-post-revocation.fork.test.cjs` covers revocation around POST.
+- `fork/after-pack.mjs` runs the upstream hook on every platform and builds the
+  macOS N-API 8 module for arm64 and x86_64 with a macOS 13.0 deployment target.
+  It adds `Contents/Resources/assistant-keychain.node` before app signing. The build
+  needs the macOS SDK and `node_api.h` beside the Node installation or in
+  `/opt/homebrew/include/node`. Set `SP_MAC_KEYCHAIN_NODE_INCLUDE_DIR` to the absolute
+  path to a different directory containing the Node headers if needed.
 - `electron/assistant-exchange/plugin-archive.ts`, `electron/assistant-exchange/plugin-archive-pin.json`,
   and `electron/assistant-plugin-archive.fork.test.cjs` — verify the complete ZIP against the
   packaged pin and provide the verified byte snapshot to a trusted loader.
