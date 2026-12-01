@@ -41,6 +41,7 @@ import {
   journalRequest,
   pluginUpsert,
   savedReceipt,
+  testQuotaRollback,
 } from './testing/journal-profile-adapter.fixtures.fork.spec';
 import { encodeForPersist } from './util/plugin-data-codec';
 import { composeId } from './util/plugin-persistence-key.util';
@@ -336,6 +337,11 @@ describe('journal profile adapter', () => {
       transferred: 1,
     });
   });
+
+  testQuotaRollback(
+    () => ({ host, log, store, append, triggerSync, applyRemote }),
+    BINDING,
+  );
 
   it('restores an absent key when the old-area reservation reconciles an abort', async () => {
     const request = journalRequest();
