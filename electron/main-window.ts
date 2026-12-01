@@ -55,6 +55,7 @@ import { isAppOriginUrl } from './navigation-guard';
 import { assertSecureWebPreferences } from './web-preferences-guard';
 import { isAllowedSessionPermission } from './session-permissions';
 import { applyJiraImageAuth } from './jira-image-auth';
+import type { GetJournalProfileOwnership } from './journal-profile';
 
 // Long enough to outlast a resize or move gesture, so a drag records one
 // sample rather than one per frame.
@@ -153,6 +154,7 @@ export const createWindow = async ({
   app,
   customUrl,
   isStartMinimized = false,
+  getJournalProfileOwnership,
 }: {
   IS_DEV: boolean;
   ICONS_FOLDER: string;
@@ -160,6 +162,7 @@ export const createWindow = async ({
   app: App;
   customUrl?: string;
   isStartMinimized?: boolean;
+  getJournalProfileOwnership: GetJournalProfileOwnership;
 }): Promise<BrowserWindow> => {
   // make sure the main window isn't already created
   if (mainWin) {
@@ -427,6 +430,21 @@ export const createWindow = async ({
   // will-navigate) can compare against the actual app origin, not a derived
   // guess. Any URL change here automatically tightens the guard.
   appLoadedUrl = url;
+  const contents = mainWin.webContents;
+  contents.ipc.handle(IPC.GET_JOURNAL_PROFILE_OWNERSHIP, (event, ...args: unknown[]) => {
+    const frame = event.senderFrame;
+    if (
+      customUrl ||
+      IS_DEV ||
+      args.length ||
+      !frame ||
+      frame !== contents.mainFrame ||
+      !isAppOriginUrl(frame.url, url)
+    ) {
+      return null;
+    }
+    return getJournalProfileOwnership(contents.session);
+  });
 
   mainWin.loadURL(url).then(() => {
     // Set window title for dev mode

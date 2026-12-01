@@ -75,6 +75,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 12 | Declare the optional journal profile V1 contract in `packages/plugin-api/src/journal-profile.ts` | `packages/plugin-api/src/types.ts`; `packages/plugin-api/src/index.ts` | permanent | Plugin API typecheck and local package declarations |
 | 13 | Stage verified web settings and preserve ordinary provider configuration | `src/app/imex/sync/sync-config.service.ts`; `src/app/op-log/sync-providers/{credential-store,provider-manager}.service.ts`; `packages/sync-providers/src/super-sync/super-sync.ts`; `src/assets/i18n/en.json`; generated `src/app/t.const.ts` | permanent | `src/app/imex/sync/web-journal-settings.service.fork.spec.ts` |
 | 14 | Bind journal capture to the durable append of its NgRx action | `src/app/op-log/capture/operation-log.effects.ts`; `src/app/plugins/plugin-user-persistence.service.ts` | permanent | `journal-profile-storage.fork.spec.ts`; `journal-profile-adapter.fork.spec.ts` |
+| 15 | Acquire the singleton lock in the effective Electron profile and confirm the packaged renderer's persistent session | `electron/main.ts`; `electron/start-app.ts`; `electron/user-data-dir.ts`; `electron/main-window.ts`; `electron/preload.ts`; `electron/electronAPI.d.ts`; `electron/shared-with-frontend/ipc-events.const.ts` | permanent | `electron/journal-profile-binding.test.cjs`; `electron/user-data-dir.test.cjs` |
 
 ## Upstream change budget
 
@@ -136,6 +137,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/pages/config-page/config-page.component.fork.spec.ts`
 - `src/app/plugins/ui/plugin-management/plugin-management.component.fork.spec.ts`
 - `electron/protocol-handler.fork.test.cjs`
+- `electron/journal-profile.ts` and `electron/journal-profile-binding.test.cjs` — native profile ownership and host renderer confirmation.
 - `src/app/plugins/save-confirmation/{receipt-store,save-state.service,server-clock}.ts` — receipt
   cache, committed client and value checks, and server clock correction.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`

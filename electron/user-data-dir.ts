@@ -1,10 +1,23 @@
 import type { App } from 'electron';
 import { join } from 'path';
 
+export const resolveExplicitUserDataDir = (
+  argv: readonly string[],
+): string | undefined => {
+  const prefix = '--user-data-dir=';
+  let directory: string | undefined;
+  for (const arg of argv) {
+    if (arg.startsWith(prefix)) {
+      directory = arg.slice(prefix.length).trim();
+    }
+  }
+  return directory;
+};
+
 /**
  * The snap userData dir: $SNAP_USER_COMMON, which survives refreshes, instead
  * of the per-revision $SNAP_USER_DATA default. Undefined outside snap and when
- * `--user-data-dir` is passed (start-app.ts applies that one).
+ * `--user-data-dir` is passed (the journal profile applies the explicit path).
  */
 export const resolveSnapUserDataDir = ({
   argv,
@@ -17,7 +30,7 @@ export const resolveSnapUserDataDir = ({
   platform: NodeJS.Platform;
   appName: string;
 }): string | undefined => {
-  if (argv.some((val) => val.includes('--user-data-dir='))) {
+  if (resolveExplicitUserDataDir(argv) !== undefined) {
     return undefined;
   }
   if (platform === 'linux' && env.SNAP && env.SNAP_USER_COMMON) {
