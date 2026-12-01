@@ -1,5 +1,6 @@
 import { MAX_PLUGIN_DATA_SIZE } from './plugin-persistence.model';
 
+export const JOURNAL_PLUGIN_ID = 'sp-telos';
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const encoder = new TextEncoder();
 
@@ -41,7 +42,7 @@ type JournalValue =
 // Return the validated fields in canonical JSON order.
 export const parseJournalValue = (
   raw: string,
-  version: string,
+  version?: string,
 ): JournalValue | undefined => {
   if (
     typeof raw !== 'string' ||
@@ -60,7 +61,12 @@ export const parseJournalValue = (
     return undefined;
 
   const { at, v, ver, ...body } = parsed as Record<string, unknown>;
-  if (v !== 2 || !isRecordTime(at) || !isJournalUuid(ver) || ver !== version)
+  if (
+    v !== 2 ||
+    !isRecordTime(at) ||
+    !isJournalUuid(ver) ||
+    (version !== undefined && ver !== version)
+  )
     return undefined;
 
   const fieldCount = Object.keys(body).length;
@@ -79,4 +85,27 @@ export const parseJournalValue = (
   if (fieldCount === 4 && isJournalLink(link))
     return { at, createdAt, kind, link, text, v, ver };
   return undefined;
+};
+
+export const readJournalWipeVersion = (raw: string | undefined): string | null => {
+  if (
+    raw === undefined ||
+    raw.length > MAX_PLUGIN_DATA_SIZE ||
+    encoder.encode(raw).byteLength > MAX_PLUGIN_DATA_SIZE
+  )
+    return null;
+  try {
+    const record: unknown = JSON.parse(raw);
+    if (typeof record !== 'object' || record === null || Array.isArray(record))
+      return null;
+    const { v, at, ver, ...body } = record as Record<string, unknown>;
+    return (v === 1 || v === 2) &&
+      isRecordTime(at) &&
+      isJournalUuid(ver) &&
+      Object.keys(body).length === 0
+      ? ver
+      : null;
+  } catch {
+    return null;
+  }
 };

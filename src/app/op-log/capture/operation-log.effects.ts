@@ -43,6 +43,7 @@ import {
 import { ClientIdService } from '../../core/util/client-id.service';
 import { isReducerRejectedAction } from '../../root-store/meta/reducer-failure-guard.meta-reducer';
 import { SuperSyncStatusService } from '../sync/super-sync-status.service';
+import { JournalAppendTracker } from '../../plugins/journal-append-tracker';
 
 interface WriteOperationOptions {
   callerHoldsOperationLogLock?: boolean;
@@ -99,6 +100,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
   private operationCaptureService = inject(OperationCaptureService);
   private immediateUploadService = inject(ImmediateUploadService);
   private superSyncStatusService = inject(SuperSyncStatusService);
+  private journalAppends = inject(JournalAppendTracker);
 
   /**
    * Effect that persists local user actions to the operation log.
@@ -200,6 +202,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
       OpLog.err('OperationLogEffects: persist failed (handled; stream preserved)', e);
     } finally {
       this.operationCaptureService.decrementPending(action);
+      this.journalAppends.release(action);
     }
   }
 
@@ -390,7 +393,14 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         // (one to SUP_OPS, one to pf.META_MODEL) into a single atomic transaction,
         // reducing disk I/O by ~50% on mobile devices.
         // The op.vectorClock already contains the incremented clock (from newClock above).
-        await this.opLogStore.appendWithVectorClockOverwrite(op, 'local');
+        this.journalAppends.start(action, op);
+        try {
+          const seq = await this.opLogStore.appendWithVectorClockOverwrite(op, 'local');
+          this.journalAppends.committed(action, seq);
+        } catch (error) {
+          this.journalAppends.aborted(action, error);
+          throw error;
+        }
 
         // The op is durably committed past this point. Bookkeeping failures
         // below must NOT propagate: a throw would send the deferred retry loop
@@ -807,6 +817,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
 
       if (success) {
         acknowledgeDeferredAction(action);
+        this.journalAppends.release(action);
         continue;
       }
 

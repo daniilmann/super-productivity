@@ -74,6 +74,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 11 | Keep web sync settings bound to an exclusively owned local area and confirm SuperSync credentials before admitting exchange | `src/main.ts`; `src/app/imex/sync/sync-config.service.ts`; `src/app/imex/sync/dialog-sync-cfg/dialog-sync-cfg.component.ts`; `src/app/imex/sync/super-sync-connect/super-sync-connect.service.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts` | permanent | `src/app/imex/sync/journal-profile-admission.fork.spec.ts`; `e2e/tests/sync/supersync-profile-binding.fork.spec.ts` |
 | 12 | Declare the optional journal profile V1 contract in `packages/plugin-api/src/journal-profile.ts` | `packages/plugin-api/src/types.ts`; `packages/plugin-api/src/index.ts` | permanent | Plugin API typecheck and local package declarations |
 | 13 | Stage verified web settings and preserve ordinary provider configuration | `src/app/imex/sync/sync-config.service.ts`; `src/app/op-log/sync-providers/{credential-store,provider-manager}.service.ts`; `packages/sync-providers/src/super-sync/super-sync.ts`; `src/assets/i18n/en.json`; generated `src/app/t.const.ts` | permanent | `src/app/imex/sync/web-journal-settings.service.fork.spec.ts` |
+| 14 | Bind journal capture to the durable append of its NgRx action | `src/app/op-log/capture/operation-log.effects.ts`; `src/app/plugins/plugin-user-persistence.service.ts` | permanent | `journal-profile-storage.fork.spec.ts`; `journal-profile-adapter.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -138,6 +139,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/save-confirmation/{receipt-store,save-state.service,server-clock}.ts` — receipt
   cache, committed client and value checks, and server clock correction.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
+- `src/app/plugins/journal-{append-tracker,profile-adapter,profile-capture,profile-storage,profile-value}.ts`
+- `src/app/plugins/journal-profile-{adapter,capture,reconciliation,storage}.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`

@@ -58,6 +58,7 @@ export class WebJournalProfile {
   private _db?: Awaited<ReturnType<typeof openJournalAreaStore>>;
   private _attempt = 0;
   private _writes = Promise.resolve();
+  private readonly _localAppends = new Set<Promise<void>>();
 
   get canExchange(): boolean {
     return (
@@ -65,6 +66,25 @@ export class WebJournalProfile {
       !this._transitioning.value &&
       this._admission.value.status === 'ready'
     );
+  }
+
+  get captureGeneration(): string | undefined {
+    const admission = this._admission.value;
+    return this.canExchange && admission.status === 'ready'
+      ? admission.generation
+      : undefined;
+  }
+
+  reserveLocalAppend(generation: string, outcome: Promise<unknown>): boolean {
+    if (!generation || this.captureGeneration !== generation) return false;
+    const settled = outcome
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => this._localAppends.delete(settled));
+    this._localAppends.add(settled);
+    return true;
   }
 
   get hasBoundSubject(): boolean {
@@ -147,6 +167,7 @@ export class WebJournalProfile {
     this._transitioning.next(true);
     this._admission.next(CLOSED);
     try {
+      if (this._localAppends.size) await Promise.all(this._localAppends);
       const area = await this._serialize(async () => {
         const saved = this._area;
         if (!saved || !this._isCurrent(id)) return undefined;
@@ -186,6 +207,7 @@ export class WebJournalProfile {
     this._transitioning.next(true);
     this._admission.next(CLOSED);
     try {
+      if (this._localAppends.size) await Promise.all(this._localAppends);
       const area = await this._serialize(async () => {
         const current = this._area;
         if (!current || !this._isCurrent(id)) return undefined;
