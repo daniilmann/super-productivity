@@ -2,10 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideEffects } from '@ngrx/effects';
 import { provideStore, Store } from '@ngrx/store';
 import { of } from 'rxjs';
-import type {
-  JournalCaptureRequestV1,
-  JournalProfileBindingV1,
-} from '../../../packages/plugin-api/src/journal-profile';
+import type { JournalProfileBindingV1 } from '../../../packages/plugin-api/src/journal-profile';
 import { SnackService } from '../core/snack/snack.service';
 import { ClientIdService } from '../core/util/client-id.service';
 import { SyncWrapperService } from '../imex/sync/sync-wrapper.service';
@@ -18,90 +15,42 @@ import {
 import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
 import { OperationLogEffects } from '../op-log/capture/operation-log.effects';
 import { LOCK_NAMES } from '../op-log/core/operation-log.const';
-import { ActionType, Operation, OpType } from '../op-log/core/operation.types';
-import { withDefaultModelSlices } from '../op-log/model/model-config';
+import { Operation } from '../op-log/core/operation.types';
 import { OperationLogCompactionService } from '../op-log/persistence/operation-log-compaction.service';
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
-import { CURRENT_SCHEMA_VERSION } from '../op-log/persistence/schema-migration.service';
 import { ImmediateUploadService } from '../op-log/sync/immediate-upload.service';
 import { LockService } from '../op-log/sync/lock.service';
 import { SuperSyncStatusService } from '../op-log/sync/super-sync-status.service';
 import { VectorClockService } from '../op-log/sync/vector-clock.service';
-import { loadAllData } from '../root-store/meta/load-all-data.action';
 import { IS_ONLINE$ } from '../util/is-online.token';
 import { uuidv7 } from '../util/uuid-v7';
 import { JournalProfileAdapter } from './journal-profile-adapter';
-import type {
-  JournalCaptureV1,
-  JournalDeliveryEvidence,
-} from './journal-profile-capture';
+import type { JournalCaptureV1 } from './journal-profile-capture';
 import { JOURNAL_WIPE_ID } from './journal-profile-storage';
 import { JOURNAL_PLUGIN_ID } from './journal-profile-value';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
-import { sha256 } from './save-confirmation/receipt-store';
 import { SaveStateService } from './save-confirmation/save-state.service';
 import {
   PLUGIN_USER_DATA_FEATURE_NAME,
   pluginUserDataReducer,
   selectPluginUserDataFeatureState,
 } from './store/plugin-user-data.reducer';
+import {
+  abortNextAppend,
+  gate,
+  journalRequest,
+  pluginUpsert,
+  savedReceipt,
+} from './testing/journal-profile-adapter.fixtures.fork.spec';
+import { encodeForPersist } from './util/plugin-data-codec';
 import { composeId } from './util/plugin-persistence-key.util';
 
 const CLIENT = 'B_journalLocal';
-const OTHER = 'B_journalPeer';
 const GENERATION = 'journal-test-generation';
 const BINDING = 'journal-test-document' as JournalProfileBindingV1;
 const UNREAD = { state: 'unread' } as const;
 const UNKNOWN = { state: 'unknown' } as const;
 const REJECTED = { state: 'rejected', code: 'capture-rejected' } as const;
-
-const savedReceipt = async (
-  value: string,
-): Promise<jasmine.Expected<JournalDeliveryEvidence['receipt']>> => ({
-  state: 'saved' as const,
-  savedAt: jasmine.any(Number),
-  valueSha256: await sha256(new TextEncoder().encode(value)),
-});
-
-const journalRequest = (text = 'Новая запись'): JournalCaptureRequestV1 => {
-  const ver = uuidv7();
-  return {
-    key: 'journal-entry:' + uuidv7(),
-    requestId: uuidv7(),
-    base: 'absent',
-    ver,
-    value: JSON.stringify({
-      at: 1796112000000,
-      createdAt: 1796112000000,
-      kind: 'journal-entry',
-      text,
-      v: 2,
-      ver,
-    }),
-    expectedWipe: 'absent',
-    forceSync: true,
-  };
-};
-
-const gate = (): { promise: Promise<void>; release: () => void } => {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => (release = resolve));
-  return { promise, release };
-};
-
-const pluginUpsert = (id: string, data: string): Operation => ({
-  id: uuidv7(),
-  actionType: ActionType.PLUGIN_UPSERT_USER_DATA,
-  opType: OpType.Update,
-  entityType: 'PLUGIN_USER_DATA',
-  entityId: id,
-  entityIds: [id],
-  payload: { actionPayload: { pluginUserData: { id, data } }, entityChanges: [] },
-  clientId: OTHER,
-  vectorClock: { [OTHER]: 1 },
-  timestamp: Date.now(),
-  schemaVersion: CURRENT_SCHEMA_VERSION,
-});
 
 describe('journal profile adapter', () => {
   let host: JournalCaptureV1;
@@ -342,29 +291,37 @@ describe('journal profile adapter', () => {
   });
 
   it('rejects an aborted append only after the previous applied snapshot is restored', async () => {
-    const previous = journalRequest();
+    const previous = journalRequest('Кириллица '.repeat(130));
+    const previousBytes = await encodeForPersist(previous.value);
     const request = { ...journalRequest(), key: previous.key, base: previous.ver };
     const id = composeId(JOURNAL_PLUGIN_ID, request.key);
-    await applyRemote(pluginUpsert(id, previous.value));
+    const other = journalRequest();
+    const otherId = composeId(JOURNAL_PLUGIN_ID, other.key);
+    await applyRemote(pluginUpsert(id, previousBytes));
+    await applyRemote(pluginUpsert(otherId, other.value));
+    const getState = store.selectSignal(selectPluginUserDataFeatureState);
+    const otherEntry = getState().find((entry) => entry.id === otherId);
+    expect(otherEntry).toEqual({ id: otherId, data: other.value });
     append.calls.reset();
-    append.and.rejectWith(new DOMException('Write transaction aborted', 'AbortError'));
+    const abort = abortNextAppend();
     expect(await host.captureJournalWrite(BINDING, request)).toEqual(UNKNOWN);
+    expect(abort).toHaveBeenCalledTimes(1);
+    const [op] = append.calls.mostRecent().args;
+    expect(await log.getOpById(op.id)).toBeUndefined();
+    const observation = spyOn(log, 'getOpById').and.rejectWith(new Error('Read failed'));
     expect(await host.getJournalCaptureState(BINDING, request)).toEqual(
       jasmine.objectContaining({ capture: UNKNOWN, current: UNREAD }),
     );
-    expect(await host.captureJournalWrite(BINDING, request)).toEqual(UNKNOWN);
-    const [op] = append.calls.mostRecent().args;
-    expect(await log.getOpById(op.id)).toBeUndefined();
-    const restored = withDefaultModelSlices({
-      pluginUserData: [{ id, data: previous.value }],
-    });
-    store.dispatch(loadAllData({ appDataComplete: restored }));
+    expect(getState().find((entry) => entry.id === id)?.data).toEqual(request.value);
+    observation.and.callThrough();
     expect(await host.getJournalCaptureState(BINDING, request)).toEqual(
       jasmine.objectContaining({
         capture: REJECTED,
         current: { state: 'value', ver: previous.ver, value: previous.value },
       }),
     );
+    expect(getState().find((entry) => entry.id === id)?.data).toEqual(previousBytes);
+    expect(getState().find((entry) => entry.id === otherId)).toBe(otherEntry);
     expect(await host.captureJournalWrite(BINDING, request)).toEqual(REJECTED);
     expect(append).toHaveBeenCalledTimes(1);
     expect(triggerSync).not.toHaveBeenCalled();
@@ -374,11 +331,49 @@ describe('journal profile adapter', () => {
     ).toBeTrue();
 
     const retry = { ...journalRequest(), key: request.key, base: previous.ver };
-    append.and.callThrough();
     expect(await host.captureJournalWrite(BINDING, retry)).toEqual({
       state: 'committed',
       transferred: 1,
     });
+  });
+
+  it('restores an absent key when the old-area reservation reconciles an abort', async () => {
+    const request = journalRequest();
+    const abort = abortNextAppend();
+    expect(await host.captureJournalWrite(BINDING, request)).toEqual(UNKNOWN);
+    expect(abort).toHaveBeenCalledTimes(1);
+    const [, settled, reconcile] = reserveLocalAppend.calls.mostRecent().args;
+    expect(await settled).toBeFalse();
+
+    activeDocument = false;
+    expect(await reconcile(() => lockHeld)).toBeTrue();
+    activeDocument = true;
+    expect(await host.getJournalCaptureState(BINDING, request)).toEqual(
+      jasmine.objectContaining({ capture: REJECTED, current: { state: 'absent' } }),
+    );
+    expect(store.selectSignal(selectPluginUserDataFeatureState)()).toEqual([]);
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(triggerSync).not.toHaveBeenCalled();
+  });
+
+  it('leaves an aborted address unknown after a newer write replaces its optimistic entry', async () => {
+    const request = journalRequest();
+    const id = composeId(JOURNAL_PLUGIN_ID, request.key);
+    const abort = abortNextAppend();
+    expect(await host.captureJournalWrite(BINDING, request)).toEqual(UNKNOWN);
+    expect(abort).toHaveBeenCalledTimes(1);
+    // Equal bytes still belong to a different write.
+    await applyRemote(pluginUpsert(id, request.value));
+    const entries = store.selectSignal(selectPluginUserDataFeatureState);
+    const newerState = entries();
+
+    expect(await host.getJournalCaptureState(BINDING, request)).toEqual(
+      jasmine.objectContaining({ capture: UNKNOWN, current: UNREAD }),
+    );
+    expect(entries()).toBe(newerState);
+    expect(entries()).toEqual([{ id, data: request.value }]);
+    expect(append).toHaveBeenCalledTimes(2);
+    expect(triggerSync).not.toHaveBeenCalled();
   });
 
   it('recovers the exact local operation after an ambiguous append result', async () => {

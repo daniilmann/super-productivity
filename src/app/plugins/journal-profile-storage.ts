@@ -26,9 +26,13 @@ import {
   parseJournalValue,
   readJournalWipeVersion,
 } from './journal-profile-value';
+import { PluginUserData } from './plugin-persistence.model';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import { upsertPluginUserData } from './store/plugin.actions';
-import { selectPluginUserDataFeatureState } from './store/plugin-user-data.reducer';
+import {
+  restoreAbortedJournalValue,
+  selectPluginUserDataFeatureState,
+} from './store/plugin-user-data.reducer';
 import { decodePersistedGzipBytes, SENTINEL } from './util/plugin-data-codec';
 import { composeId } from './util/plugin-persistence-key.util';
 
@@ -82,7 +86,8 @@ const touchesPluginData = ({ op }: OperationLogEntry, ...ids: string[]): boolean
 /** Reads the committed journal view and connects a reservation to the capture effect. */
 @Injectable({ providedIn: 'root' })
 export class JournalProfileStorage {
-  private readonly _state = inject(Store).selectSignal(selectPluginUserDataFeatureState);
+  private readonly _store = inject(Store);
+  private readonly _state = this._store.selectSignal(selectPluginUserDataFeatureState);
   private readonly _capture = inject(OperationCaptureService);
   private readonly _hydration = inject(HydrationStateService);
   private readonly _frontier = inject(TabSeqFrontierService);
@@ -155,6 +160,45 @@ export class JournalProfileStorage {
   rememberProof(id: string, proof: JournalSnapshotProof): void {
     // Keep the global failure recorded. This evidence can only reopen one key and its wipe.
     if (this._capture.hasUnrecoveredPersistFailure()) this._proofs.set(id, proof);
+  }
+
+  async restoreAbortedAppendLocked(
+    optimistic: PluginUserData,
+    proof: JournalSnapshotProof,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    const { id } = optimistic;
+    const state = this._state();
+    const canRestore = (): boolean =>
+      isCurrent() &&
+      this._canRead(id) &&
+      this._capture.hasUnrecoveredPersistFailure() &&
+      this._state() === state;
+    if (!canRestore()) return false;
+    const entries = state.filter((entry) => entry.id === id);
+    const wipes = state.filter((entry) => entry.id === JOURNAL_WIPE_ID);
+    // A later reducer pass can replace the entry even with identical bytes.
+    if (
+      entries.length !== 1 ||
+      entries[0] !== optimistic ||
+      wipes.length !== (proof.wipeEncoded === undefined ? 0 : 1) ||
+      wipes[0]?.data !== proof.wipeEncoded
+    )
+      return false;
+
+    const seq = await this._log.getLastSeq();
+    if (
+      !(await this._matchesProofLocked(id, seq, proof)) ||
+      !this._frontier.isSaveSafeAt(seq) ||
+      !canRestore()
+    )
+      return false;
+
+    this._store.dispatch(restoreAbortedJournalValue(optimistic, proof.encoded));
+    const restored = this._state().find((entry) => entry.id === id);
+    return proof.encoded === undefined
+      ? restored === undefined
+      : restored?.data === proof.encoded;
   }
 
   private async _matchesProofLocked(

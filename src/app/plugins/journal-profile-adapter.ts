@@ -22,7 +22,10 @@ import {
 } from './journal-profile-capture';
 import { JournalProfileStorage, JournalSnapshotProof } from './journal-profile-storage';
 import { JOURNAL_PLUGIN_ID, parseJournalValue } from './journal-profile-value';
-import { MIN_PLUGIN_PERSIST_INTERVAL_MS } from './plugin-persistence.model';
+import {
+  MIN_PLUGIN_PERSIST_INTERVAL_MS,
+  PluginUserData,
+} from './plugin-persistence.model';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import { SaveStateService } from './save-confirmation/save-state.service';
 import { upsertPluginUserData } from './store/plugin.actions';
@@ -41,7 +44,7 @@ export interface JournalCaptureOrigin {
 
 interface LocalAppend {
   request: Readonly<JournalCaptureRequestV1>;
-  encoded: string;
+  optimistic: PluginUserData;
   reservation: JournalAppendReservation;
   previous: JournalSnapshotProof;
   result?: JournalAppendResult;
@@ -167,7 +170,7 @@ export class JournalProfileAdapter {
       };
       const append: LocalAppend = {
         request,
-        encoded,
+        optimistic: action.pluginUserData,
         reservation,
         previous: previousSnapshot,
       };
@@ -227,7 +230,7 @@ export class JournalProfileAdapter {
     append.address = address;
     this._storage.rememberProof(id, {
       ...append.previous,
-      encoded: append.encoded,
+      encoded: append.optimistic.data,
       append: address,
     });
     this._forgetUnresolved(id, append);
@@ -277,14 +280,26 @@ export class JournalProfileAdapter {
 
     const attempted = append.reservation.attempted;
     const observed = attempted
-      ? await this._storage.observeOwnAppendLocked(id, append.encoded, attempted)
+      ? await this._storage.observeOwnAppendLocked(id, append.optimistic.data, attempted)
       : 'absent';
-    const failed = observed === 'absent' && append.result.state === 'failed';
-    if (typeof observed === 'string' && !failed) return 'unknown';
-    const proof =
-      typeof observed === 'string'
-        ? append.previous
-        : { ...append.previous, encoded: append.encoded, append: observed };
+    if (observed === 'absent' && append.result.state === 'failed') {
+      const restored = await this._storage.restoreAbortedAppendLocked(
+        append.optimistic,
+        append.previous,
+        isCurrent,
+      );
+      if (!restored) return 'unknown';
+      append.rejected = true;
+      this._storage.rememberProof(id, append.previous);
+      this._forgetUnresolved(id, append);
+      return 'rejected';
+    }
+    if (typeof observed === 'string') return 'unknown';
+    const proof = {
+      ...append.previous,
+      encoded: append.optimistic.data,
+      append: observed,
+    };
     const snapshot = await this._storage.readLocked(id, proof);
     if (
       !snapshot ||
@@ -295,14 +310,8 @@ export class JournalProfileAdapter {
     )
       return 'unknown';
 
-    if (typeof observed !== 'string') {
-      this._recordCommit(id, append, observed);
-      return 'committed';
-    }
-    append.rejected = true;
-    this._storage.rememberProof(id, proof);
-    this._forgetUnresolved(id, append);
-    return 'rejected';
+    this._recordCommit(id, append, observed);
+    return 'committed';
   }
 
   private async _publishReceipt<T>(
@@ -350,7 +359,7 @@ export class JournalProfileAdapter {
     const id = journalId(key);
     const snapshot = await this._storage.readLocked(id);
     if (
-      snapshot?.encoded !== append.encoded ||
+      snapshot?.encoded !== append.optimistic.data ||
       snapshot.wipe !== append.request.expectedWipe ||
       snapshot.current.state !== 'value' ||
       snapshot.current.ver !== ver ||
@@ -359,7 +368,7 @@ export class JournalProfileAdapter {
       return undefined;
     const receipt = await this._saveState.readJournalReceipt(
       id,
-      append.encoded,
+      append.optimistic.data,
       append.address,
     );
     const clientId = await this._client.loadCommittedClientId();

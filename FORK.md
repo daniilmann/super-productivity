@@ -79,6 +79,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 16 | Hide the main window on macOS window close and retain the profile until explicit Quit | `electron/main-window.ts` | permanent | packaged app close and reopen check |
 | 17 | Register each live Telos editor document and forward its journal context separately from the existing plugin message | `src/app/plugins/{plugin-api,plugin-bridge.service,plugin-runner}.ts`; `src/app/plugins/ui/plugin-index/plugin-index.component.ts`; `src/app/plugins/util/plugin-iframe.util.ts` | permanent | `journal-plugin-runtime.fork.spec.ts`; `journal-plugin-legacy.fork.spec.ts` |
 | 18 | Load web profile settings outside the initial bundle and keep the settings save provider available to the sync form | `src/main.ts`; `src/app/imex/sync/sync-config.service.ts` | permanent | production and productionWeb bundle budgets; `web-journal-settings.setup.fork.spec.ts` |
+| 19 | Restore one optimistic journal entry after a proven aborted append | `src/app/plugins/store/plugin-user-data.reducer.ts` | permanent | `journal-profile-adapter.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -150,6 +151,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `src/app/plugins/util/{journal-iframe-bridge,setup-plugin-iframe}.ts` cover editor registration,
   journal messages, capture and receipt routing, and draft transactions.
 - `src/app/plugins/journal-profile-{adapter,capture,reconciliation,storage}.fork.spec.ts`
+- `src/app/plugins/testing/journal-profile-adapter.fixtures.fork.spec.ts` — synthetic journal writes, receipts and transaction aborts for the adapter checks.
 - `src/app/plugins/journal-plugin-{runtime,legacy}.fork.spec.ts` and
   `src/app/plugins/testing/journal-editor.fixtures.fork.spec.ts` — installed editor messaging, receipts and draft recovery.
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
