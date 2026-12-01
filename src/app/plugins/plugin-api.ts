@@ -40,6 +40,7 @@ import { formatDateForPlugin } from './plugin-i18n-date.util';
 import { taskDataToPartialTaskCopy } from './plugin-api-mapper';
 import { ProjectCopy } from '../features/project/project.model';
 import { TagCopy } from '../features/tag/tag.model';
+import { getAssistantPluginOpener } from './util/request-assistant.util';
 
 /**
  * PluginAPI implementation that uses direct bridge service injection
@@ -66,6 +67,7 @@ export class PluginAPI implements PluginAPIInterface {
   executeNodeScript?: (
     request: PluginNodeScriptRequest,
   ) => Promise<PluginNodeScriptResult>;
+  readonly openAssistant = getAssistantPluginOpener();
 
   constructor(
     public cfg: PluginBaseCfg,

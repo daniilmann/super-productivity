@@ -4,6 +4,8 @@ import { PluginHooks, PluginIframeMessageType } from '@super-productivity/plugin
 import { PluginLog } from '../../core/log';
 import { PLUGIN_UI_KIT_CSS } from './plugin-ui-kit.css';
 import { PLUGIN_THEME_VAR_NAMES } from './plugin-theme-vars';
+import { replyToDocumentBoundCall } from './reply-to-document-bound-call';
+import { getAssistantPluginOpener } from './request-assistant.util';
 import {
   IGNORED_PROBES,
   PLUGIN_API_MEMBER_NAMES,
@@ -80,6 +82,7 @@ const ALLOWED_IFRAME_API_METHODS = new Set([
   'persistDataSynced',
   'loadPersistedData',
   'getSyncedDataSaveState',
+  'openAssistant',
   'triggerSync',
   'listSyncedDataKeys',
   'registerHook',
@@ -376,7 +379,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
               bridgeToken: bridgeToken,
               bridgeGeneration: bridgeGeneration,
               method: method,
-              ...(method === 'getSyncedDataSaveState' ? { documentBinding } : {}),
+              ...(method === 'getSyncedDataSaveState' || method === 'openAssistant' ? { documentBinding } : {}),
               args: processedArgs || [],
               callId: id
             }, '*');
@@ -443,6 +446,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
           notify: (cfg) => callApi('notify', [cfg]),
           request: (url, options) => callApi('request', [url, options]),
           openDialog: (cfg) => callApi('openDialog', [cfg]),
+          openAssistant: ${getAssistantPluginOpener() ? "(krRef) => callApi('openAssistant', [krRef])" : 'undefined'},
           showIndexHtmlAsView: () => callApi('showIndexHtmlAsView'),
           showIndexHtmlInSidePanel: () => callApi('showIndexHtmlInSidePanel'),
           showInWorkContext: () => callApi('showInWorkContext'),
@@ -657,21 +661,16 @@ export const handlePluginMessage = async (
   // Handle API calls
   if (data.type === PluginIframeMessageType.API_CALL && data.callId) {
     const { method, args = [], callId } = data;
+    const bindsDocument =
+      method === 'getSyncedDataSaveState' || method === 'openAssistant';
 
     try {
       if (!ALLOWED_IFRAME_API_METHODS.has(method)) {
         throw new Error(`Unknown API method: ${method}`);
       }
 
-      if (method === 'getSyncedDataSaveState') {
-        if (!isCurrent()) return;
-        await config.boundMethods.getSyncedDataSaveState(args[0], (result) => {
-          if (!isCurrent()) return;
-          (event.source as Window)?.postMessage(
-            { type: PluginIframeMessageType.API_RESPONSE, callId, result },
-            '*',
-          );
-        });
+      if (bindsDocument) {
+        await replyToDocumentBoundCall(event, config.boundMethods, isCurrent);
         return;
       }
 
@@ -865,7 +864,7 @@ export const handlePluginMessage = async (
         );
       }
     } catch (error) {
-      if (method === 'getSyncedDataSaveState' && !isCurrent()) return;
+      if (bindsDocument && !isCurrent()) return;
       (event.source as Window)?.postMessage(
         {
           type: PluginIframeMessageType.API_ERROR,

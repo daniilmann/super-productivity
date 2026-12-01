@@ -324,5 +324,6 @@ const ea: ElectronAPI = {
 contextBridge.exposeInMainWorld('ea', ea);
 contextBridge.exposeInMainWorld(
   'requestAssistantPlugin',
-  () => ipcRenderer.invoke('assistant-plugin:request-open') as Promise<boolean>,
+  (krRef?: string) =>
+    ipcRenderer.invoke('assistant-plugin:request-open', krRef) as Promise<boolean>,
 );

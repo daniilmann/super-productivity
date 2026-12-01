@@ -692,6 +692,12 @@ export interface PluginAPI {
   getDayContext?(): Promise<PluginDayContext>;
 
   /**
+   * Request the desktop assistant window. The optional key-result reference is a hint.
+   *  Use the manual path when this method is absent or resolves to false.
+   */
+  openAssistant?(krRef?: string): Promise<boolean>;
+
+  /**
    * Start tracking time on a task. Rejects for an unknown or done task (the play
    * button would reopen it) and for a parent whose subtasks are all done. For a
    * parent, tracks its first unfinished subtask. Feature-detect on older hosts.

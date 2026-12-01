@@ -1,12 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { app, BrowserWindow, powerMonitor, protocol, session } from 'electron';
-import type {
-  IpcMainInvokeEvent,
-  WebContents,
-  WebFrameMain,
-  WebPreferences,
-} from 'electron';
+import { app, powerMonitor, protocol, session, WebContentsView } from 'electron';
+import type { BrowserWindow, WebContents, WebFrameMain, WebPreferences } from 'electron';
 import { getIsLocked, getIsQuiting } from '../shared-state';
 import { assertSecureWebPreferences } from '../web-preferences-guard';
 import { isSameAssistantScope } from './consent-broker';
@@ -40,11 +35,8 @@ export interface AssistantPluginPorts {
 }
 
 interface AssistantPluginDocument {
-  contents: WebContents;
   isLive: () => boolean;
-  ownsSender: (event: IpcMainInvokeEvent) => boolean;
-  load: () => Promise<void>;
-  show: () => void;
+  verify: () => Promise<boolean>;
   close: () => void;
 }
 
@@ -57,28 +49,40 @@ export const installAssistantPluginEntry = (
     return;
   }
   const open = ports && createAssistantPluginLoader(parent, ports);
-  contents.ipc.handle('assistant-plugin:request-open', (event) => {
-    if (
-      !open ||
-      event.sender !== contents ||
-      !event.senderFrame ||
-      event.senderFrame !== contents.mainFrame
-    ) {
-      return false;
-    }
-    return open();
-  });
+  contents.ipc.handle(
+    'assistant-plugin:request-open',
+    (event, krRef: unknown, ...extra: unknown[]) => {
+      if (
+        !open ||
+        event.sender !== contents ||
+        !event.senderFrame ||
+        event.senderFrame !== contents.mainFrame ||
+        extra.length > 0
+      ) {
+        return false;
+      }
+      if (krRef === undefined) {
+        return open();
+      }
+      return typeof krRef === 'string' && krRef.length <= 256 && krRef.trim()
+        ? open(krRef)
+        : false;
+    },
+  );
   installedEntries.add(contents);
 };
 
 const createAssistantPluginLoader = (
   parent: BrowserWindow,
   { profile, readArchive, verifyArchive, exchange }: AssistantPluginPorts,
-): (() => Promise<boolean>) => {
+): ((krRef?: string) => Promise<boolean>) => {
   const parentContents = parent.webContents;
   let active: Promise<boolean> | undefined;
 
-  const open = async (forget: () => void): Promise<boolean> => {
+  const open = async (
+    krRef: string | undefined,
+    forget: () => void,
+  ): Promise<boolean> => {
     const currentScope = profile.getActiveScope();
     if (
       !currentScope?.profileId ||
@@ -94,26 +98,22 @@ const createAssistantPluginLoader = (
     }
 
     const scope = { ...currentScope };
-    let revoked = false;
+    const lifetime = new AbortController();
     let closeDocument: (() => void) | undefined;
-    let openedConsent = false;
     let unsubscribe: (() => void) | undefined;
 
     const getScope = (): AssistantScope | undefined => {
-      const latest = profile.getActiveScope();
-      if (revoked || getIsLocked() || getIsQuiting() || !latest) {
+      if (lifetime.signal.aborted || getIsLocked() || getIsQuiting()) {
         return undefined;
       }
-      return isSameAssistantScope(scope, latest) ? { ...scope } : undefined;
+      const latest = profile.getActiveScope();
+      return latest && isSameAssistantScope(scope, latest) ? { ...scope } : undefined;
     };
     const revoke = (): void => {
-      if (revoked) {
+      if (lifetime.signal.aborted) {
         return;
       }
-      revoked = true;
-      if (openedConsent) {
-        exchange.revoke();
-      }
+      lifetime.abort();
       closeDocument?.();
       unsubscribe?.();
       if (!parentContents.isDestroyed()) {
@@ -155,27 +155,19 @@ const createAssistantPluginLoader = (
       closeDocument = document.close;
       const getLiveScope = (): AssistantScope | undefined =>
         document.isLive() ? getScope() : undefined;
-      let openingConsent = false;
-      document.contents.ipc.handle('assistant-plugin:open-consent', async (event) => {
-        if (!document.ownsSender(event) || !getLiveScope() || openingConsent) {
-          return false;
+      if (await document.verify()) {
+        const opened = await exchange.open(
+          parent,
+          getLiveScope,
+          { krRef },
+          {
+            signal: lifetime.signal,
+            onClosed: revoke,
+          },
+        );
+        if (opened && getLiveScope()) {
+          return true;
         }
-        openingConsent = true;
-        openedConsent = true;
-        try {
-          return await exchange.open(parent, getLiveScope);
-        } catch {
-          revoke();
-          return false;
-        } finally {
-          openingConsent = false;
-        }
-      });
-
-      await document.load();
-      if (getLiveScope()) {
-        document.show();
-        return true;
       }
     } catch {
       revoke();
@@ -185,7 +177,7 @@ const createAssistantPluginLoader = (
     return false;
   };
 
-  return (): Promise<boolean> => {
+  return (krRef): Promise<boolean> => {
     if (!active) {
       const forget = (): void => {
         if (active === attempt) {
@@ -193,7 +185,7 @@ const createAssistantPluginLoader = (
         }
       };
       const attempt: Promise<boolean> = Promise.resolve()
-        .then(() => open(forget))
+        .then(() => open(krRef, forget))
         .catch(() => {
           forget();
           return false;
@@ -260,24 +252,23 @@ const createAssistantPluginDocument = (
     localSession.protocol.unhandle(SCHEME);
   };
 
-  let window: BrowserWindow;
+  let view: WebContentsView;
   try {
-    window = new BrowserWindow({
-      parent,
-      title: 'Ассистент Planner',
-      show: false,
-      webPreferences,
-    });
+    view = new WebContentsView({ webPreferences });
+    // Keep the verified document hidden for the lifetime of the user-facing C1.
+    view.setVisible(false);
+    parent.contentView.addChildView(view);
   } catch (error) {
     removeRoutes();
     throw error;
   }
 
-  const contents = window.webContents;
+  const contents = view.webContents;
   let frame: WebFrameMain | undefined;
   let started = false;
-  let loaded = false;
+  let verified = false;
   let closed = false;
+  let finishVerification: ((accepted: boolean) => void) | undefined;
 
   const blockDownload = (event: Electron.Event): void => {
     event.preventDefault();
@@ -290,9 +281,13 @@ const createAssistantPluginDocument = (
     }
     closed = true;
     frame = undefined;
+    finishVerification?.(false);
     removeRoutes();
-    if (!window.isDestroyed()) {
-      window.destroy();
+    if (!parent.isDestroyed()) {
+      parent.contentView.removeChildView(view);
+    }
+    if (!contents.isDestroyed()) {
+      view.webContents.close({ waitForBeforeUnload: false });
     }
     localSession.off('will-download', blockDownload);
   };
@@ -322,12 +317,9 @@ const createAssistantPluginDocument = (
   contents.on('did-navigate-in-page', revoke);
   contents.on('render-process-gone', revoke);
   contents.once('destroyed', revoke);
-  window.on('close', revoke);
-  window.once('closed', revoke);
 
-  const isLive = (): boolean =>
+  const hasLiveFrame = (): boolean =>
     !!frame &&
-    loaded &&
     !closed &&
     !contents.isDestroyed() &&
     contents.session === localSession &&
@@ -336,17 +328,49 @@ const createAssistantPluginDocument = (
     frame.url === page;
 
   return {
-    contents,
-    isLive,
-    ownsSender: (event): boolean =>
-      isLive() && event.sender === contents && event.senderFrame === frame,
-    load: async () => {
-      await contents.loadURL(page);
-      loaded = true;
-    },
-    show: () => {
-      window.show();
-    },
+    isLive: () => verified && hasLiveFrame(),
+    verify: () =>
+      new Promise<boolean>((resolve) => {
+        let target: WebFrameMain | undefined;
+        const onReady = (event: Electron.IpcMainEvent): void => {
+          if (
+            target &&
+            event.sender === contents &&
+            event.senderFrame === target &&
+            hasLiveFrame()
+          ) {
+            finish(true);
+          }
+        };
+        const finish = (accepted: boolean): void => {
+          if (finishVerification !== finish) {
+            return;
+          }
+          clearTimeout(timeout);
+          contents.ipc.off('assistant-plugin:document-ready', onReady);
+          finishVerification = undefined;
+          verified = accepted;
+          resolve(accepted);
+        };
+        const timeout = setTimeout(() => {
+          finish(false);
+        }, 5_000);
+        finishVerification = finish;
+        contents.ipc.on('assistant-plugin:document-ready', onReady);
+        void contents
+          .loadURL(page)
+          .then(() => {
+            if (finishVerification !== finish || !frame || !hasLiveFrame()) {
+              finish(false);
+              return;
+            }
+            target = frame;
+            target.send('assistant-plugin:verify-document');
+          })
+          .catch(() => {
+            finish(false);
+          });
+      }),
     close,
   };
 };

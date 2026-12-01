@@ -73,6 +73,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 10 | Confirm acknowledged plugin data for the current client and exact value bytes, tracking pending commits by operation and binding iframe replies to the requesting document | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/acknowledge-operations.util.ts`; `src/app/op-log/sync/operation-log-download.service.ts`; `src/app/core/util/client-id.service.ts`; `packages/plugin-api/src/types.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/plugin-bridge.service.ts`; `src/app/plugins/plugin-user-persistence.service.ts`; `src/app/plugins/util/plugin-data-codec.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/ui/plugin-index/plugin-index.component.ts`; `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts`; `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.integration.spec.ts` | permanent | `operation-log-store.save-confirmation.fork.spec.ts`; `save-state.service.fork.spec.ts`; `plugin-iframe.save-confirmation.fork.spec.ts`; per-device clock correction in SyncFuzz; `supersync-save-confirmation.fork.spec.ts` |
 | 11 | Revoke the trusted assistant window when the app quits | `electron/start-app.ts` | permanent | `electron/assistant-exchange.fork.test.cjs`; `e2e/electron/assistant-exchange.fork.spec.ts` |
 | 12 | Bind the assistant loader to the desktop window and expose a request to open it | `electron/start-app.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
+| 13 | Request the desktop assistant from the Plugin API with an optional key-result reference | `packages/plugin-api/src/types.ts`; `src/app/core/window-ea.d.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
 
 ## Upstream change budget
 
@@ -140,10 +141,11 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   packaged pin and provide the verified byte snapshot to a trusted loader.
 - `electron/assistant-exchange/plugin-{assets,entry,loader,preload}.ts`,
   `electron/assistant-plugin-assets.fork.test.cjs`, and `e2e/electron/assistant-plugin-loader.cjs`
-  — load `assistant.html` and its scripts and styles under `assistant/` from the packaged
-  `plugin-archive.zip` in a private Electron session. The main process binds C1 access to the
-  live document and to the active scope supplied by the profile port. The production entry
-  stays unavailable until a trusted profile source and a pinned archive are supplied.
+  — load `assistant.html` and its assets from `plugin-archive.zip` in a hidden
+  WebContentsView with a private Electron session. Main matches the private preload's
+  reply to the verified frame, opens C1 as the only child window, and ends the session
+  if either document loses its binding. The production entry needs a trusted profile
+  source and a pinned archive. C1 reports an unavailable adapter when its driver is absent.
 - `fork/release-route.mjs` and `fork/release-route.test.mjs` — tag validation, release routing,
   release notes, and fork Angular spec exclusion checks.
 - `fork/*` — gate policy, fork lint and coverage check, upstream line budget, pinned upstream packages check, lint probe, identity substitution, APK backup check, upstream lint chain, Android files tests, lint baseline and init script, electron-builder overlay, upstream base, `fork/tsconfig.json`, and their tests where present
@@ -164,6 +166,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
+- `src/app/plugins/util/reply-to-document-bound-call.ts` — binds assistant navigation
+  and save-state replies to the requesting iframe document.
+- `src/app/plugins/util/request-assistant.util.ts` — detects the desktop preload
+  capability for the ordinary Plugin API.
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 
 Upstream composite actions in `.github/actions/` are reused as they are.

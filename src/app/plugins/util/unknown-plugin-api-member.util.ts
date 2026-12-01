@@ -17,6 +17,7 @@ const PLUGIN_API_MEMBERS: Record<keyof PluginAPIInterface, true> = {
   registerIssueProvider: true,
   getActiveWorkContext: true,
   getDayContext: true,
+  openAssistant: true,
   startTracking: true,
   stopTracking: true,
   showInWorkContext: true,

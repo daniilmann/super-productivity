@@ -45,6 +45,11 @@ interface AssistantDialogueContext {
   krRef?: string;
 }
 
+interface AssistantWindowLifetime {
+  signal: AbortSignal;
+  onClosed: () => void;
+}
+
 interface AssistantWindowDraft {
   parent: BrowserWindow;
   parentFrame: WebFrameMain;
@@ -58,6 +63,7 @@ export interface AssistantExchange {
     parent: BrowserWindow,
     getVerifiedScope: () => AssistantScope | undefined,
     context?: Readonly<AssistantDialogueContext>,
+    lifetime?: Readonly<AssistantWindowLifetime>,
   ) => Promise<boolean>;
   revoke: () => void;
 }
@@ -111,7 +117,12 @@ export const createAssistantExchange = (
   let revokeCurrent: (() => void) | undefined;
   let lastDraft: AssistantWindowDraft | undefined;
 
-  const open: AssistantExchange['open'] = async (parent, getVerifiedScope, context) => {
+  const open: AssistantExchange['open'] = async (
+    parent,
+    getVerifiedScope,
+    context,
+    lifetime,
+  ) => {
     const verifiedScope = getVerifiedScope();
     if (
       !verifiedScope ||
@@ -120,6 +131,7 @@ export const createAssistantExchange = (
       !app.isReady() ||
       app.commandLine.hasSwitch('no-sandbox') ||
       parent.isDestroyed() ||
+      lifetime?.signal.aborted ||
       getIsLocked() ||
       getIsQuiting()
     ) {
@@ -361,6 +373,7 @@ export const createAssistantExchange = (
     parent.once('closed', revoke);
     powerMonitor.on('lock-screen', revoke);
     powerMonitor.on('suspend', revoke);
+    lifetime?.signal.addEventListener('abort', revoke);
     window.once('close', markRevoked);
     window.once('closed', () => {
       markRevoked();
@@ -373,6 +386,8 @@ export const createAssistantExchange = (
       parent.off('closed', revoke);
       powerMonitor.off('lock-screen', revoke);
       powerMonitor.off('suspend', revoke);
+      lifetime?.signal.removeEventListener('abort', revoke);
+      lifetime?.onClosed();
     });
 
     try {
