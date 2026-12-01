@@ -1,5 +1,7 @@
 import { SuperSyncStatusResponseSchema } from '@sp/shared-schema/supersync-http-contract';
 import { APP_WEB_FETCH } from '../../op-log/sync-providers/platform/app-web-fetch';
+import type { JournalCredential } from './web-journal-profile';
+import type { JournalArea } from './web-journal-profile-store';
 
 export interface AdmissionRequest {
   readonly attemptId: number;
@@ -36,6 +38,23 @@ export interface AdmissionHost {
 export type AdmissionResult =
   | { status: 'closed' }
   | { status: 'ready'; areaId: string; generation: string };
+
+export const journalAdmissionRequest = (
+  attemptId: number,
+  area: JournalArea,
+  credential: JournalCredential,
+): AdmissionRequest => ({
+  ...credential,
+  attemptId,
+  area: {
+    id: area.id,
+    trustedEndpoint: area.endpoint ?? '',
+    provenance:
+      area.subject !== null
+        ? { kind: 'bound', userId: area.subject }
+        : { kind: area.clean ? 'clean' : 'unknown' },
+  },
+});
 
 const CLOSED = Object.freeze({ status: 'closed' } as const);
 

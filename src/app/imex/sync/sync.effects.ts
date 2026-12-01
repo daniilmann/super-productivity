@@ -41,6 +41,7 @@ import { SyncLog } from '../../core/log';
 import { alertDialog } from '../../util/native-dialogs';
 import { vectorClockPruned$ } from '../../core/util/vector-clock';
 import { UiHelperService } from '../../features/ui-helper/ui-helper.service';
+import { JournalStateTransitionService } from './journal-state-transition.service';
 
 @Injectable()
 export class SyncEffects {
@@ -56,6 +57,7 @@ export class SyncEffects {
   private _execBeforeCloseService = inject(ExecBeforeCloseService);
   private _uiHelperService = inject(UiHelperService);
   private _isSyncBeforeQuitRunning = false;
+  private _journalWork = inject(JournalStateTransitionService);
   private readonly _initialPwaUpdateCheckService = inject(InitialPwaUpdateCheckService);
 
   syncBeforeQuit$ = createEffect(
@@ -106,6 +108,7 @@ export class SyncEffects {
       // returns at once (one is in progress) and would mark the work done
       // before the first sync finished.
       exhaustMap(async () => {
+        const epoch = this._journalWork.configEpoch;
         this._isSyncBeforeQuitRunning = true;
         try {
           this._taskService.setCurrentId(null);
@@ -118,7 +121,9 @@ export class SyncEffects {
           // the same tick; we just need to let them execute.
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
           try {
-            await this._syncWrapperService.sync();
+            if (this._journalWork.canRunAutomaticSync(epoch)) {
+              await this._syncWrapperService.sync();
+            }
           } catch (e: unknown) {
             SyncLog.err(e);
             this._snackService.open({
@@ -268,24 +273,25 @@ export class SyncEffects {
               ),
               withLatestFrom(this._syncWrapperService.syncProviderId$),
               switchMap(([_, providerId]) => {
+                const trigger = this._journalWork.stamp(SYNC_INITIAL_SYNC_TRIGGER);
                 // SuperSync can be delayed - data is already local, just needs upload/download
                 // Other providers (Dropbox, WebDAV, LocalFile) need sync first to download data
                 if (providerId === SyncProviderId.SuperSync) {
-                  return of(SYNC_INITIAL_SYNC_TRIGGER).pipe(delay(INITIAL_SYNC_DELAY_MS));
+                  return of(trigger).pipe(delay(INITIAL_SYNC_DELAY_MS));
                 }
-                return of(SYNC_INITIAL_SYNC_TRIGGER);
+                return of(trigger);
               }),
             ),
 
             // initial after enabling it
             this._wasJustEnabled$.pipe(
               take(1),
-              map(() => 'SYNC_AFTER_ENABLE'),
+              map(() => this._journalWork.stamp('SYNC_AFTER_ENABLE')),
             ),
           ),
         ),
         // eslint-disable-next-line local-rules/no-user-content-in-logs -- grandfathered log baseline (2026-09), not yet triaged
-        tap((x) => SyncLog.log('sync(effect).....', x)),
+        tap(([trigger]) => SyncLog.log('sync(effect).....', trigger)),
         // Limit sync frequency to prevent rapid consecutive syncs (e.g., blur event right after initial sync)
         throttleTime(2000, asyncScheduler, { leading: true, trailing: false }),
         // E2E tests set this flag after setup to prevent auto-sync from interfering
@@ -293,8 +299,8 @@ export class SyncEffects {
         filter(() => !(globalThis as any).__SP_E2E_BLOCK_AUTO_SYNC),
         withLatestFrom(this._isOnline$),
         // don't run multiple after each other when dialog is open
-        exhaustMap(([trigger, isOnline]) => {
-          if (!isOnline) {
+        exhaustMap(([[trigger, epoch], isOnline]) => {
+          if (!isOnline || !this._journalWork.canRunAutomaticSync(epoch)) {
             // this._snackService.open({msg: T.F.DROPBOX.S.OFFLINE, type: 'ERROR'});
             if (
               trigger === SYNC_INITIAL_SYNC_TRIGGER ||

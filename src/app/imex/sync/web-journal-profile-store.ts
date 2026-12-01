@@ -25,6 +25,8 @@ export interface JournalArea {
   endpoint: string | null;
   subject: number | null;
   phase: 'paused' | 'active';
+  resumePending?: true;
+  replacement?: 'import' | 'restore' | 'clean-slate' | 'reset' | 'rotation';
   backup?: JournalSettingsBackup;
   installing?: true;
 }
@@ -34,6 +36,7 @@ interface JournalProfileDb extends DBSchema {
 }
 
 const DB_NAME = 'sup-journal-profile';
+const AREA_LOCK = 'sup-journal-profile-owner';
 const NON_DATA_KEYS = new Set([
   'SUP_ONBOARDING_PRESET_DONE',
   'SUP_ONBOARDING_HINTS_DONE',
@@ -74,6 +77,7 @@ export const readJournalArea = async (
         area.subject <= 0 ||
         !area.endpoint)) ||
     (area.phase !== 'paused' && area.phase !== 'active') ||
+    !hasValidPause(area) ||
     (area.phase === 'active' &&
       !area.installing &&
       (area.subject === null || area.backup)) ||
@@ -85,10 +89,100 @@ export const readJournalArea = async (
   return stored as JournalArea;
 };
 
+const hasValidPause = (area: Record<string, unknown>): boolean => {
+  const { phase, resumePending, replacement, subject, backup } = area;
+  if (replacement !== undefined) {
+    const reasons: readonly unknown[] = [
+      'import',
+      'restore',
+      'clean-slate',
+      'reset',
+      'rotation',
+    ];
+    return (
+      phase === 'paused' && resumePending === undefined && reasons.includes(replacement)
+    );
+  }
+  return (
+    resumePending === undefined ||
+    (resumePending === true &&
+      phase === 'paused' &&
+      subject !== null &&
+      backup === undefined)
+  );
+};
+
 export const writeJournalArea = async (
   db: IDBPDatabase<JournalProfileDb>,
   area: JournalArea,
 ): Promise<void> => {
   const tx = db.transaction('profile', 'readwrite', { durability: 'strict' });
   await Promise.all([tx.store.put(area, 'area'), tx.done]);
+};
+
+export const restoreJournalSettings = async (
+  area: JournalArea,
+  restore: (backup: JournalSettingsBackup) => Promise<void>,
+  record: (area: JournalArea) => Promise<void>,
+): Promise<JournalArea> => {
+  const { backup } = area;
+  if (!backup) return area;
+  const pending = { ...area, installing: undefined, phase: 'paused' } as const;
+  await record(pending);
+  await restore(backup);
+  const recovered = { ...pending, backup: undefined };
+  await record(recovered);
+  return recovered;
+};
+
+/** Resolves after the first ownership decision, before Angular starts. */
+export const takeJournalAreaOwnership = async (
+  onOwned: (db: IDBPDatabase<JournalProfileDb>, area: JournalArea) => void,
+): Promise<void> => {
+  const locks = (navigator as Partial<Navigator>).locks;
+  if (!locks) return;
+  let beforeAppInit = true;
+  let finishInitial!: () => void;
+  const initial = new Promise<void>((resolve) => (finishInitial = resolve));
+  const hold = new Promise<never>(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const takeOwnership = async (allowNew: boolean): Promise<void> => {
+    try {
+      const inventory = await indexedDB.databases();
+      const clean = allowNew && beforeAppInit && inspectNewJournalArea(inventory);
+      const db = await openJournalAreaStore();
+      const area = await readJournalArea(db);
+      if (!area && clean && beforeAppInit) clearTimeout(timer);
+      const owned: JournalArea = area ?? {
+        id: crypto.randomUUID(),
+        clean: clean && beforeAppInit,
+        endpoint: null,
+        subject: null,
+        phase: 'paused',
+      };
+      await writeJournalArea(db, owned);
+      onOwned(db, owned);
+    } finally {
+      finishInitial();
+    }
+    // The browser releases the lock when its owning document is destroyed.
+    return hold;
+  };
+  try {
+    const acquire = locks.request(AREA_LOCK, { ifAvailable: true }, (lock) => {
+      if (lock) return takeOwnership(true);
+      // On handoff this app can no longer attest that storage was initially empty.
+      void locks.request(AREA_LOCK, () => takeOwnership(false)).catch(finishInitial);
+      finishInitial();
+      return undefined;
+    });
+    void acquire.catch(finishInitial);
+    await Promise.race([
+      initial,
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, 3000))),
+    ]);
+  } finally {
+    beforeAppInit = false;
+    clearTimeout(timer);
+  }
 };

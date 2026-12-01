@@ -59,6 +59,7 @@ export class WsTriggeredDownloadService implements OnDestroy {
   private _drainTimer: ReturnType<typeof setTimeout> | null = null;
   private _isDraining = false;
   private _downloadRetryCount = 0;
+  private _connectionEpoch = 0;
 
   /**
    * Whether an encryption operation (password change, enable/disable, force
@@ -75,8 +76,11 @@ export class WsTriggeredDownloadService implements OnDestroy {
       return;
     }
 
+    const configEpoch = this._providerManager.configEpoch;
+    this._connectionEpoch = configEpoch;
     this._subscription = this._wsService.newOpsNotification$
       .pipe(
+        filter(() => configEpoch === this._providerManager.configEpoch),
         // Snapshot retries can announce an older sequence after a newer upload.
         // Preserve the maximum before debounceTime discards earlier messages.
         scan((latestSeq, notification) => Math.max(latestSeq, notification.latestSeq), 0),
@@ -127,6 +131,11 @@ export class WsTriggeredDownloadService implements OnDestroy {
     if (!this._subscription || this._isDraining || this._pendingLatestSeq === undefined) {
       return;
     }
+    const configEpoch = this._connectionEpoch;
+    if (configEpoch !== this._providerManager.configEpoch) {
+      this.stop();
+      return;
+    }
 
     if (this._providerManager.isSyncInProgress) {
       SyncLog.log('WsTriggeredDownloadService: Sync in progress, queueing WS download');
@@ -163,7 +172,11 @@ export class WsTriggeredDownloadService implements OnDestroy {
     let retryDelayMs = 0;
     try {
       const shouldRetry = await this._downloadOpsInner(latestSeq);
-      if (shouldRetry && this._subscription) {
+      if (
+        shouldRetry &&
+        this._subscription &&
+        configEpoch === this._providerManager.configEpoch
+      ) {
         if (this._downloadRetryCount < WS_DOWNLOAD_MAX_RETRIES) {
           this._pendingLatestSeq = Math.max(this._pendingLatestSeq ?? 0, latestSeq);
           const retryMultiplier = 2 ** this._downloadRetryCount;
@@ -197,8 +210,9 @@ export class WsTriggeredDownloadService implements OnDestroy {
       try {
         // #9074: the (provider, epoch) pair MUST be read in one synchronous
         // block — see the matching note in SyncWrapperService._syncBody.
-        const rawProvider = this._providerManager.getActiveProvider();
-        const fenceEpoch = this._providerManager.syncEpoch;
+        const target = this._syncCycleGuard.reservedTarget;
+        const rawProvider = target?.provider ?? this._providerManager.getActiveProvider();
+        const fenceEpoch = target?.epoch ?? this._providerManager.syncEpoch;
         if (!rawProvider) {
           SyncLog.log(
             'WsTriggeredDownloadService: No active provider, skipping WS download',

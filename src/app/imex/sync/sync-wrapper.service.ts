@@ -386,13 +386,9 @@ export class SyncWrapperService {
    *    still runs.
    * 2. Blocks NEW cycles first (all three cycle entry points gate on the flag
    *    synchronously before claiming the cycle guard).
-   * 3. Bumps the sync epoch, so an ALREADY-RUNNING cycle aborts at its next
-   *    fenced write even if the drain below times out.
+   * 3. Bumps the sync epoch at the boundary selected by the profile guard.
    * 4. Drains the main sync AND any side-channel cycle holding the
-   *    SyncCycleGuardService (bounded; throws on timeout). The drain is
-   *    load-bearing on top of the fence: the fence cannot recall request
-   *    bytes already on the wire, so the destructive remote write must not
-   *    start until the stale cycle has settled.
+   *    SyncCycleGuardService (bounded; throws on timeout).
    * 5. Runs the operation, then unblocks.
    *
    * @param operation - The async operation to run with sync blocked
@@ -416,7 +412,10 @@ export class SyncWrapperService {
     SyncLog.log('Sync blocked for destructive config operation');
 
     try {
-      this._providerManager.bumpSyncEpoch('destructive config operation');
+      const finishActiveCycle = this._syncCycleGuard.finishActiveCycleBeforeMutation;
+      const bumpEpoch = (): void =>
+        this._providerManager.bumpSyncEpoch('destructive config operation');
+      if (!finishActiveCycle) bumpEpoch();
 
       // Wait for any ongoing main sync to complete (with timeout)
       if (this._isSyncInProgress$.getValue()) {
@@ -451,6 +450,7 @@ export class SyncWrapperService {
         );
       }
 
+      if (finishActiveCycle) bumpEpoch();
       return await operation();
     } finally {
       // Unblock sync
@@ -464,6 +464,7 @@ export class SyncWrapperService {
    * Called after a successful SuperSync sync cycle.
    */
   async connectWebSocket(): Promise<void> {
+    const epoch = this._providerManager.configEpoch;
     const providerId = await firstValueFrom(this.syncProviderId$);
     if (providerId !== SyncProviderId.SuperSync) {
       return;
@@ -486,7 +487,7 @@ export class SyncWrapperService {
       return;
     }
     const wsParams = await provider.getWebSocketParams();
-    if (!wsParams) {
+    if (!wsParams || !this._syncCycleGuard.canConnectWebSocket(epoch)) {
       SyncLog.warn(
         'SyncWrapperService: No WebSocket params available from SuperSync provider',
       );
@@ -494,7 +495,7 @@ export class SyncWrapperService {
     }
 
     await this._superSyncWsService.connect(wsParams.baseUrl, wsParams.accessToken);
-    this._wsDownloadService.start();
+    if (this._syncCycleGuard.canConnectWebSocket(epoch)) this._wsDownloadService.start();
   }
 
   /**
@@ -534,7 +535,7 @@ export class SyncWrapperService {
   /**
    * Disconnects the WebSocket and stops WS-triggered downloads.
    */
-  disconnectWebSocket(): void {
+  disconnectWebSocket(immediate = false): void {
     this._remoteTrackingNotifier.stop();
     const presenceFlushed = this._trackingPresenceService.stop();
     this._wsDownloadService.stop();
@@ -544,7 +545,8 @@ export class SyncWrapperService {
     // user's other devices on a phantom session for up to 30min, so close only
     // once the frame has been handed to the WebSocket. The handle always
     // settles (see TrackingPresenceService.stop).
-    void presenceFlushed.finally(() => this._superSyncWsService.disconnect());
+    if (immediate) this._superSyncWsService.disconnect();
+    else void presenceFlushed.finally(() => this._superSyncWsService.disconnect());
   }
 
   private async _sync(
@@ -584,14 +586,9 @@ export class SyncWrapperService {
       // - File-based (Dropbox, WebDAV, LocalFile): wrapped with FileBasedSyncAdapterService
       //
       // #9074: the (provider, epoch) pair MUST be read in one synchronous block
-      // — a provider switch swaps the object and bumps the epoch in one
-      // synchronous block on its side, so a same-block read is always
-      // consistent. Capturing the epoch earlier (at the cycle claim) let a
-      // switch complete in the awaits between, handing this cycle the NEW
-      // provider with a STALE epoch — a spurious fence abort on the first
-      // post-switch sync.
-      const rawProvider = this._providerManager.getActiveProvider();
-      const fenceEpoch = this._providerManager.syncEpoch;
+      const target = this._syncCycleGuard.reservedTarget;
+      const rawProvider = target?.provider ?? this._providerManager.getActiveProvider();
+      const fenceEpoch = target?.epoch ?? this._providerManager.syncEpoch;
       const syncCapableProvider = await this._wrappedProvider.getOperationSyncCapable(
         rawProvider,
         { fenceEpoch },
@@ -1707,9 +1704,11 @@ export class SyncWrapperService {
       });
       const resolution = await firstValueFrom(this._openConflictDialog$(conflictData));
 
-      const rawProvider = this._providerManager.getActiveProvider();
+      const provider =
+        this._syncCycleGuard.reservedTarget?.provider ??
+        this._providerManager.getActiveProvider();
       const syncCapableProvider =
-        await this._wrappedProvider.getOperationSyncCapable(rawProvider);
+        await this._wrappedProvider.getOperationSyncCapable(provider);
 
       if (!syncCapableProvider) {
         SyncLog.err(

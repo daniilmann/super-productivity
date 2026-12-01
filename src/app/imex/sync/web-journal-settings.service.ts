@@ -5,7 +5,18 @@ import {
   type ApplicationConfig,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { combineLatest, filter } from 'rxjs';
+import {
+  combineLatest,
+  concatMap,
+  distinctUntilChanged,
+  EMPTY,
+  filter,
+  fromEvent,
+  map,
+  merge,
+  shareReplay,
+  withLatestFrom,
+} from 'rxjs';
 import { META_REDUCERS } from '@ngrx/store';
 import { clearSessionKeyCache } from '@sp/sync-core';
 import {
@@ -102,28 +113,49 @@ export class WebJournalSettingsService {
   private readonly _projection = inject(WebJournalConfigProjection);
 
   constructor() {
-    combineLatest([
+    const owned$ = combineLatest([
       inject(DataInitStateService).isAllDataLoadedInitially$,
       this._profile.ownership$,
-    ])
+    ]).pipe(
+      filter(([loaded, owner]) => loaded && owner),
+      shareReplay({ bufferSize: 1, refCount: true }),
+    );
+    this._profile.exchangePolicyChanges$
       .pipe(
-        filter(([loaded, owner]) => loaded && owner),
+        map(() => this._profile.isTransitioning),
+        distinctUntilChanged(),
+        filter(Boolean),
         takeUntilDestroyed(),
       )
       .subscribe(() => {
-        void this._profile
-          .resume(
-            async () => {
-              if (!this._isSuperSyncEnabled()) return null;
-              await this._providers.invalidateCredentialCache(SUPER_SYNC);
-              return toCredential(await this._providers.getProviderConfig(SUPER_SYNC));
-            },
-            (backup) => this._restore(backup),
-          )
-          .then(() => {
-            if (this._isSuperSyncEnabled() && !this._profile.canExchange) this._warn();
-          });
+        this._wrapper.disconnectWebSocket(true);
       });
+    merge(
+      owned$.pipe(map(() => false)),
+      fromEvent(window, 'online').pipe(
+        withLatestFrom(owned$),
+        map(() => true),
+      ),
+    )
+      .pipe(
+        concatMap((networkReturned) => {
+          if (networkReturned && !this._profile.canResumeAfterNetworkReturn) return EMPTY;
+          return this._profile
+            .resume(
+              async () => {
+                if (!this._isSuperSyncEnabled()) return null;
+                await this._providers.invalidateCredentialCache(SUPER_SYNC);
+                return toCredential(await this._providers.getProviderConfig(SUPER_SYNC));
+              },
+              (backup) => this._restore(backup),
+            )
+            .then(() => {
+              if (this._isSuperSyncEnabled() && !this._profile.canExchange) this._warn();
+            });
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe();
   }
 
   async save(form: SyncConfig, persist: PersistJournalSettings): Promise<boolean> {
@@ -134,11 +166,7 @@ export class WebJournalSettingsService {
         isSuperSync && settings.isEnabled
           ? () => this._candidateCredential(settings)
           : undefined,
-      drain: async () => {
-        const idle = await this._cycle.waitUntilFree(30000);
-        if (idle) this._wrapper.disconnectWebSocket();
-        return idle;
-      },
+      drain: () => this._cycle.waitUntilFree(30000),
       prepare: async () => {
         const config = this._config.sync();
         if (!config) throw new Error('Sync configuration is unavailable');
@@ -334,9 +362,23 @@ export class WebJournalSettingsService {
 @Injectable()
 class WebJournalSyncCycleGuard extends SyncCycleGuardService {
   private readonly _providers = inject(SyncProviderManager);
+  private readonly _profile = inject(WEB_JOURNAL_PROFILE);
+
+  override get finishActiveCycleBeforeMutation(): boolean {
+    return this._profile.isReplacingState;
+  }
+
+  override canConnectWebSocket(configEpoch: number): boolean {
+    return (
+      this._profile.canExchange &&
+      !this._providers.isJournalManualSyncOnly &&
+      configEpoch === this._providers.configEpoch
+    );
+  }
 
   override tryBegin(): boolean {
-    return !!this._providers.getActiveProvider() && super.tryBegin();
+    const provider = this._providers.getActiveProvider();
+    return !!provider && super.tryBegin({ provider, epoch: this._providers.syncEpoch });
   }
 }
 

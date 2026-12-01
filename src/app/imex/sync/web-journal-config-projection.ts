@@ -3,6 +3,7 @@ import { type Action, type ActionReducer, Store } from '@ngrx/store';
 import type { SyncConfig } from '../../features/config/global-config.model';
 import { updateGlobalConfigSection } from '../../features/config/store/global-config.actions';
 import { StateSnapshotService } from '../../op-log/backup/state-snapshot.service';
+import { SyncCycleGuardService } from '../../op-log/sync/sync-cycle-guard.service';
 import { WEB_JOURNAL_PROFILE } from './web-journal-profile';
 
 type SyncUpdate = ReturnType<typeof updateGlobalConfigSection>;
@@ -48,13 +49,14 @@ export class WebJournalConfigProjection {
 @Injectable()
 export class WebJournalStateSnapshot extends StateSnapshotService {
   private readonly _profile = inject(WEB_JOURNAL_PROFILE);
+  private readonly _cycle = inject(SyncCycleGuardService);
 
   override getStateSnapshotForOperationLog(): ReturnType<
     StateSnapshotService['getStateSnapshotForOperationLog']
   > {
     // A snapshot must not advance past a staged config op while NgRx still
     // exposes the previous config. The op log remains available for recovery.
-    this._profile.assertConfigProjected();
+    this._profile.assertConfigProjected(this._cycle.isActive);
     return super.getStateSnapshotForOperationLog();
   }
 }

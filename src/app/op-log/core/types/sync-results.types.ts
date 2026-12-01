@@ -238,6 +238,9 @@ export interface UploadOptions {
    */
   isCleanSlate?: boolean;
 
+  /** Limit a profile's explicit clean-slate upload to its own snapshot. */
+  onlyOperationId?: string;
+
   /**
    * If true, skip processing of piggybacked operations returned by the server.
    * Used for force upload scenarios (like password changes) where piggybacked ops

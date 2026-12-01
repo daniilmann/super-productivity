@@ -105,7 +105,9 @@ export class JournalPluginRuntime {
           const generation = captureGeneration ?? this._profile?.pausedDraftGeneration;
           if (!isCurrent() || !generation) {
             if (!canSettleDrafts()) revokeView();
-            return Promise.resolve({ version: 1, state: 'closed', reason: 'scope' });
+            const reason =
+              isCurrent() && this._profile?.isReplacingState ? 'transition' : 'scope';
+            return Promise.resolve({ version: 1, state: 'closed', reason });
           }
           const current = getView(generation);
           const capability: JournalProfileCapabilityV1 = {

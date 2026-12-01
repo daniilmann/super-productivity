@@ -109,6 +109,7 @@ export class SyncProviderManager {
    * transitions. See {@link configEpoch}.
    */
   private _configEpoch = 0;
+  isJournalManualSyncOnly = false;
 
   // Current active provider
   private _activeProvider: SyncProviderBase<SyncProviderId> | null = null;
@@ -174,7 +175,7 @@ export class SyncProviderManager {
    * from, or let it carry, secrets — compare epochs, never configuration.
    */
   get configEpoch(): number {
-    return this._configEpoch;
+    return this._configEpoch + (this._webJournalProfile?.exchangeEpoch ?? 0);
   }
 
   /**
@@ -230,6 +231,8 @@ export class SyncProviderManager {
     // Listen to sync config changes and update active provider
     this._syncConfig$.subscribe((cfg) => {
       try {
+        this.isJournalManualSyncOnly =
+          !!this._webJournalProfile && cfg.isManualSyncOnly === true;
         const newProviderId = cfg.isEnabled ? toSyncProviderId(cfg.syncProvider) : null;
 
         this._setActiveProvider(newProviderId);

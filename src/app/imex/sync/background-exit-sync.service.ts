@@ -21,6 +21,7 @@ import { SyncLog } from '../../core/log';
 import { SyncBusyService } from './sync-busy.service';
 import { SyncTriggerService } from './sync-trigger.service';
 import { SyncWrapperService } from './sync-wrapper.service';
+import { WEB_JOURNAL_PROFILE } from './web-journal-profile';
 
 /**
  * How long the push may hold the background budget. iOS grants roughly 30s
@@ -51,6 +52,7 @@ export class BackgroundExitSyncService {
   private _busy = inject(SyncBusyService);
   private _isOnline$ = inject(IS_ONLINE$);
   private _opLogStore = inject(OperationLogStoreService);
+  private _journalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
 
   /**
    * Persists pending ops, then pushes them within
@@ -58,10 +60,13 @@ export class BackgroundExitSyncService {
    * lifecycle callback that must always finish.
    */
   async flushAndPush(): Promise<void> {
+    const configEpoch = this._journalProfile?.exchangeEpoch;
     // The budget covers the flush too: a hung write must not keep iOS from
     // reaching BackgroundTask.finish().
     const push$ = defer(() => this._flushThenCanPush()).pipe(
-      switchMap((canPush) => (canPush ? this._syncWhenIdle$() : of('SKIPPED' as const))),
+      switchMap((canPush) =>
+        canPush ? this._syncWhenIdle$(configEpoch) : of('SKIPPED' as const),
+      ),
     );
     try {
       const result = await firstValueFrom(
@@ -95,7 +100,7 @@ export class BackgroundExitSyncService {
    * second sync() would bounce off it. Wait for it to settle instead of asking
    * the scheduler, whose duty-cycle floor would defer the rerun past suspension.
    */
-  private _syncWhenIdle$(): Observable<SyncStatus | 'HANDLED_ERROR'> {
+  private _syncWhenIdle$(configEpoch?: number): Observable<SyncStatus | 'HANDLED_ERROR'> {
     return this._busy.isBusy$.pipe(
       filter((isBusy) => !isBusy),
       // The idle edge fires inside the finishing sync's `finally`; starting
@@ -107,7 +112,11 @@ export class BackgroundExitSyncService {
       // await sits between this check and sync()'s own claim.
       filter(() => !this._busy.isBusy),
       take(1),
-      switchMap(() => this._syncWrapper.sync()),
+      switchMap(() =>
+        configEpoch === this._journalProfile?.exchangeEpoch
+          ? this._syncWrapper.sync()
+          : of('HANDLED_ERROR' as const),
+      ),
     );
   }
 

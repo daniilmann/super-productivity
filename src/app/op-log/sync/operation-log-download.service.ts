@@ -34,6 +34,7 @@ import {
   readPayloadSaltKey,
 } from './operation-decrypt-failure-log.util';
 import { DecryptNoPasswordError } from '../core/errors/sync-errors';
+import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 import { assertOpsEncryptedWhenExpected } from './assert-ops-encryption-expected';
 import { SuperSyncStatusService } from './super-sync-status.service';
 import { DownloadResult } from '../core/types/sync-results.types';
@@ -171,6 +172,7 @@ export class OperationLogDownloadService implements OnDestroy {
   private superSyncStatusService = inject(SuperSyncStatusService);
   private clientIdProvider = inject(CLIENT_ID_PROVIDER);
   private providerManager = inject(SyncProviderManager);
+  private _journalTransition = inject(JournalStateTransitionService);
 
   /** Track if we've already warned about clock drift this session */
   private hasWarnedClockDrift = false;
@@ -507,6 +509,12 @@ export class OperationLogDownloadService implements OnDestroy {
         });
         // Handle gap detection: server was reset or client has stale lastServerSeq
         if (gapResetPlan.shouldReset) {
+          if (
+            this._journalTransition.isManaged &&
+            syncProvider.providerMode === 'superSyncOps'
+          ) {
+            await this._journalTransition.pauseAfterReset(this.providerManager);
+          }
           OpLog.normal(
             `OperationLogDownloadService: Gap detected (sinceSeq=${sinceSeq}, latestSeq=${response.latestSeq}). ` +
               `Resetting to 0 and re-downloading.`,
