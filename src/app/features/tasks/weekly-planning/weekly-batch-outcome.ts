@@ -36,6 +36,7 @@ const isBatchOperations = createEquals<BatchOperation[]>();
 const isCreatedTaskIds = createEquals<Record<string, string>>();
 export const WEEKLY_PROJECT_BATCH_ACTION: string =
   ActionType.TASK_SHARED_BATCH_UPDATE_PROJECT;
+const WEEKLY_TASK_RESTORE_ACTION: string = ActionType.TASK_SHARED_RESTORE;
 
 export const readWeeklyBatchIdentity = (outcome: unknown): WeeklyBatchIdentity => {
   if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) {
@@ -190,6 +191,14 @@ export const assertWeeklyBatchOperation = (
   op: Operation,
 ): void => {
   if (!payload || !Object.hasOwn(payload, 'weeklyOutcome')) return;
+  // Accepted restores carry a RestorePlan checked by the restore replay pass.
+  if (
+    actionType === WEEKLY_TASK_RESTORE_ACTION &&
+    op.opType === OpType.Update &&
+    op.entityType === 'TASK'
+  ) {
+    return;
+  }
   const identity = readWeeklyBatchIdentity(payload['weeklyOutcome']);
   const operations = payload['operations'];
   if (
