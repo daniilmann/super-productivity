@@ -322,3 +322,7 @@ const ea: ElectronAPI = {
 
 // Expose ea to window for ipc-event.ts using contextBridge for context isolation
 contextBridge.exposeInMainWorld('ea', ea);
+contextBridge.exposeInMainWorld(
+  'requestAssistantPlugin',
+  () => ipcRenderer.invoke('assistant-plugin:request-open') as Promise<boolean>,
+);

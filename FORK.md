@@ -72,6 +72,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 9 | Remove task-writing URL actions (`create-task`, `complete-task`, `task-toggle-start`); preserve UI actions and OAuth | `src/app/features/tasks/util/parse-app-uri-task-action.ts`; `src/app/features/tasks/app-uri-actions/app-uri-task-actions.service.ts`; `src/app/core/app-url-open-router.ts`; `electron/protocol-handler.ts`; `android/app/src/main/AndroidManifest.xml`; `src/app/features/tasks/util/parse-app-uri-task-action.spec.ts` and `src/app/features/tasks/app-uri-actions/app-uri-task-actions.service.spec.ts` (removed superseded tests); `src/app/core/app-url-open-router.spec.ts` and `electron/protocol-handler.test.cjs` (superseded test blocks removed); `tools/verify-android-url-hosts.test.js` (superseded test block replaced) | permanent; removal | `src/app/features/tasks/util/parse-app-uri-task-action.fork.spec.ts`; `src/app/features/tasks/app-uri-actions/app-uri-task-actions.service.fork.spec.ts`; `src/app/core/app-url-open-router.fork.spec.ts`; `electron/protocol-handler.fork.test.cjs`; `tools/verify-android-url-hosts.test.js`; packaged app checks |
 | 10 | Confirm acknowledged plugin data for the current client and exact value bytes, tracking pending commits by operation and binding iframe replies to the requesting document | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/acknowledge-operations.util.ts`; `src/app/op-log/sync/operation-log-download.service.ts`; `src/app/core/util/client-id.service.ts`; `packages/plugin-api/src/types.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/plugin-bridge.service.ts`; `src/app/plugins/plugin-user-persistence.service.ts`; `src/app/plugins/util/plugin-data-codec.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/ui/plugin-index/plugin-index.component.ts`; `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts`; `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.integration.spec.ts` | permanent | `operation-log-store.save-confirmation.fork.spec.ts`; `save-state.service.fork.spec.ts`; `plugin-iframe.save-confirmation.fork.spec.ts`; per-device clock correction in SyncFuzz; `supersync-save-confirmation.fork.spec.ts` |
 | 11 | Revoke the trusted assistant window when the app quits | `electron/start-app.ts` | permanent | `electron/assistant-exchange.fork.test.cjs`; `e2e/electron/assistant-exchange.fork.spec.ts` |
+| 12 | Bind the assistant loader to the desktop window and expose a request to open it | `electron/start-app.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
 
 ## Upstream change budget
 
@@ -122,6 +123,12 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `electron/assistant-exchange/plugin-archive.ts`, `electron/assistant-exchange/plugin-archive-pin.json`,
   and `electron/assistant-plugin-archive.fork.test.cjs` — verify the complete ZIP against the
   packaged pin and provide the verified byte snapshot to a trusted loader.
+- `electron/assistant-exchange/plugin-{assets,entry,loader,preload}.ts`,
+  `electron/assistant-plugin-assets.fork.test.cjs`, and `e2e/electron/assistant-plugin-loader.cjs`
+  — load `assistant.html` and its scripts and styles under `assistant/` from the packaged
+  `plugin-archive.zip` in a private Electron session. The main process binds C1 access to the
+  live document and to the active scope supplied by the profile port. The production entry
+  stays unavailable until a trusted profile source and a pinned archive are supplied.
 - `fork/release-route.mjs` and `fork/release-route.test.mjs` — tag validation, release routing,
   release notes, and fork Angular spec exclusion checks.
 - `fork/*` — gate policy, fork lint and coverage check, upstream line budget, pinned upstream packages check, lint probe, identity substitution, APK backup check, upstream lint chain, Android files tests, lint baseline and init script, electron-builder overlay, upstream base, `fork/tsconfig.json`, and their tests where present
