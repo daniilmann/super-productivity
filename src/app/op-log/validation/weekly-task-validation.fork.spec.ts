@@ -28,7 +28,8 @@ const createV4Data = (): AppDataComplete => {
     state.ids = [task.id];
     state.entities = { [task.id]: task };
   }
-  const inbox = data.project.entities['INBOX']!;
+  const inbox = data.project.entities['INBOX'];
+  if (!inbox) throw new Error('Expected the INBOX project in the fixture');
   data.project.entities = { INBOX: { ...inbox, taskIds: ['task'] } };
   return data;
 };
@@ -198,7 +199,8 @@ describe('Weekly task validation', () => {
       patchTask(data, 'archiveYoung', {
         weeklyPlanning: unknownPlanning('archiveYoung'),
       });
-      const inbox = data.project.entities['INBOX']!;
+      const inbox = data.project.entities['INBOX'];
+      if (!inbox) throw new Error('Expected the INBOX project in the fixture');
       data.project.entities = { INBOX: { ...inbox, taskIds: ['missing'] } };
 
       const result = validateFull(data);
