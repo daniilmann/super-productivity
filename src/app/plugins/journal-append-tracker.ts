@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import type { Action } from '@ngrx/store';
+import { StorageQuotaExceededError } from '../op-log/core/errors/sync-errors';
 
 export interface JournalAppendIdentity {
   opId: string;
@@ -53,7 +54,11 @@ export class JournalAppendTracker {
 
   aborted(action: Action, error: unknown): void {
     const reservation = this._pending.get(action);
-    if (reservation && error instanceof DOMException && error.name === 'AbortError') {
+    if (
+      reservation &&
+      (error instanceof StorageQuotaExceededError ||
+        (error instanceof DOMException && error.name === 'AbortError'))
+    ) {
       reservation.outcome = { state: 'failed' };
     }
   }
