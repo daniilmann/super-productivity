@@ -7,21 +7,44 @@ import {
 } from './web-journal-settings.setup.fork.spec';
 
 describe('ordinary journal Save retry', () => {
-  it('rechecks the same saved profile on browser online after a temporary network failure', async () => {
+  const expectRetryAfter = async (failure: 'fetch' | 'body'): Promise<void> => {
     const fixture = new WebJournalSaveFixture();
     await fixture.seed(BOUND);
     await fixture.boot();
     const originalGeneration = fixture.profile.captureGeneration;
     expect(originalGeneration).toBeDefined();
-    const online = spyOnProperty(navigator, 'onLine').and.returnValue(false);
+    const online = spyOnProperty(navigator, 'onLine').and.returnValue(true);
     fixture.fetchStatus.calls.reset();
-    fixture.fetchStatus.and.rejectWith(new TypeError('Failed to fetch'));
+    let response: Response | undefined;
+    if (failure === 'body') {
+      const body = new ReadableStream<Uint8Array>(
+        {
+          start: (controller) => {
+            controller.enqueue(new TextEncoder().encode('{"latestSeq":'));
+          },
+          pull: (controller) => {
+            online.and.returnValue(false);
+            controller.error(new TypeError('network connection was lost'));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      response = new Response(body, {
+        status: 200,
+        headers: [['Content-Type', 'application/json']],
+      });
+      fixture.fetchStatus.and.resolveTo(response);
+    } else {
+      online.and.returnValue(false);
+      fixture.fetchStatus.and.rejectWith(new TypeError('Failed to fetch'));
+    }
 
     expect(
       await fixture.settings.updateSettingsFromForm(PREVIOUS_PUBLIC, true),
     ).toBeFalse();
     expect(fixture.profile.canExchange).toBeFalse();
     expect(fixture.fetchStatus.calls.count()).toBe(1);
+    if (response) expect(response.bodyUsed).toBeTrue();
 
     online.and.returnValue(true);
     fixture.fetchStatus.and.callFake((input: RequestInfo | URL, init?: RequestInit) => {
@@ -49,5 +72,11 @@ describe('ordinary journal Save retry', () => {
     expect(fixture.profile.captureGeneration).not.toBe(originalGeneration);
     expect(fixture.durablePublic).toEqual(PREVIOUS_PUBLIC);
     expect(await fixture.superSync.privateCfg.load()).toEqual(PREVIOUS_PRIVATE);
-  });
+  };
+
+  it('rechecks the same saved profile on browser online after a temporary network failure', () =>
+    expectRetryAfter('fetch'));
+
+  it('rechecks the same saved profile on browser online after losing the HTTP 200 response body', () =>
+    expectRetryAfter('body'));
 });

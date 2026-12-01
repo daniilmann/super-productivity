@@ -114,14 +114,9 @@ export const admitJournalProfile = async (
     const headers = new Headers();
     headers.set('Authorization', `Bearer ${bearerToken}`);
 
-    const response = await APP_WEB_FETCH()(statusUrl, {
-      method: 'GET',
-      cache: 'no-store',
-      redirect: 'error',
-      credentials: 'omit',
-      headers,
-    }).catch((error: unknown) => {
+    const handleNetworkFailure = (error: unknown): undefined => {
       if (
+        !(error instanceof SyntaxError) &&
         isCurrent(attemptId) &&
         ((!navigator.onLine && error instanceof TypeError) ||
           isTransientNetworkError(error))
@@ -129,10 +124,17 @@ export const admitJournalProfile = async (
         host.onNetworkFailure?.();
       }
       return undefined;
-    });
+    };
+    const response = await APP_WEB_FETCH()(statusUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      credentials: 'omit',
+      headers,
+    }).catch(handleNetworkFailure);
     if (!isCurrent(attemptId) || !response?.ok || response.redirected) return CLOSED;
 
-    const body: unknown = await response.json();
+    const body: unknown = await response.json().catch(handleNetworkFailure);
     if (!isCurrent(attemptId) || !SuperSyncStatusResponseSchema.safeParse(body).success) {
       return CLOSED;
     }
