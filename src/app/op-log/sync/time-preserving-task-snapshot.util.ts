@@ -22,8 +22,8 @@ type OptionalKeys<T> = {
   [K in keyof T]-?: Partial<Pick<T, K>> extends Pick<T, K> ? K : never;
 }[keyof T];
 
-/** Missing optional fields are clears in a whole non-time snapshot. */
-const OPTIONAL_TASK_FIELDS = Object.keys({
+/** Legacy optional fields clear on omission in a whole non-time snapshot. */
+const LEGACY_OPTIONAL_TASK_FIELDS = Object.entries({
   notes: true,
   updated: true,
   doneOn: true,
@@ -50,7 +50,12 @@ const OPTIONAL_TASK_FIELDS = Object.keys({
   deadlineRemindAt: true,
   reminderId: true,
   modified: true,
-} satisfies Record<OptionalKeys<TaskCopy>, true>);
+  weeklyPlanning: false,
+  weeklyReturnNotes: false,
+  weeklyFieldOrigins: false,
+} satisfies Record<OptionalKeys<TaskCopy>, boolean>)
+  .filter(([, clearOnOmission]) => clearOnOmission)
+  .map(([field]) => field);
 
 /**
  * Optional fields added after v19.2.0. Snapshots from released clients don't
@@ -112,7 +117,7 @@ export const isTimePreservingTaskSnapshot = (op: Operation): boolean => {
     ...Object.keys(op.payload.actionPayload),
     ...(Array.isArray(op.payload.clearedFields) ? op.payload.clearedFields : []),
   ]);
-  return [...Object.keys(DEFAULT_TASK), 'projectId', ...OPTIONAL_TASK_FIELDS]
+  return [...Object.keys(DEFAULT_TASK), 'projectId', ...LEGACY_OPTIONAL_TASK_FIELDS]
     .filter(
       (key) =>
         !SYNC_TIME_SPENT_FIELDS.includes(key) &&
@@ -149,7 +154,7 @@ export const preserveTaskSnapshotTime = (
   }
   const actionPayload = { ...payload.actionPayload };
   for (const field of SYNC_TIME_SPENT_FIELDS) delete actionPayload[field];
-  const clearedFields = OPTIONAL_TASK_FIELDS.filter(
+  const clearedFields = LEGACY_OPTIONAL_TASK_FIELDS.filter(
     (field) => actionPayload[field] === undefined,
   );
   return {
