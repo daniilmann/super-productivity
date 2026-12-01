@@ -1,13 +1,9 @@
 import { EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ReducerManager, ScannedActionsSubject, Store } from '@ngrx/store';
+import { ScannedActionsSubject, Store } from '@ngrx/store';
 import type { BatchOperation, BatchUpdateRequest } from '@super-productivity/plugin-api';
 import { filter, firstValueFrom } from 'rxjs';
-import {
-  LAYOUT_FEATURE_NAME,
-  layoutReducer,
-} from '../core-ui/layout/store/layout.reducer';
-import { DataInitStateService } from '../core/data-init/data-init-state.service';
+import { ClientIdService } from '../core/util/client-id.service';
 import { INBOX_PROJECT } from '../features/project/project.const';
 import { selectTaskEntities } from '../features/tasks/store/task.selectors';
 import { DEFAULT_TASK, type Task } from '../features/tasks/task.model';
@@ -23,17 +19,19 @@ import {
   type OperationLogEntry,
 } from '../op-log/core/operation.types';
 import { isPersistentAction } from '../op-log/core/persistent-action.interface';
+import { SINGLETON_KEY, STORE_NAMES } from '../op-log/persistence/db-keys.const';
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
 import {
   type FuzzDevice,
   SyncFuzzHarness,
 } from '../op-log/testing/integration/sync-fuzz/sync-fuzz-harness';
 import { TaskSharedActions } from '../root-store/meta/task-shared.actions';
-import { PluginAPI } from './plugin-api';
-import { PluginBridgeService } from './plugin-bridge.service';
-import { PluginI18nService } from './plugin-i18n.service';
+import type { PluginAPI } from './plugin-api';
 import { ServerClock } from './save-confirmation/server-clock';
-import { createWeeklyTaskPluginTestInjector } from './weekly-task-plugin-test-injector';
+import {
+  createWeeklyTaskPluginTestInjector,
+  openWeeklyTaskPluginTestApi,
+} from './weekly-task-plugin-test-injector';
 
 const PROJECT_ID = INBOX_PROJECT.id;
 const TASK_ID = 'task-x';
@@ -70,18 +68,14 @@ const readTask = async (): Promise<Task> => {
 const readLog = (): Promise<OperationLogEntry[]> =>
   TestBed.inject(OperationLogStoreService).getOpsAfterSeq(0);
 
-const readBatch = (op: Operation): Record<string, unknown> => {
-  const payload = op.payload;
-  if (
-    !payload ||
-    typeof payload !== 'object' ||
-    !('actionPayload' in payload) ||
-    !payload.actionPayload ||
-    typeof payload.actionPayload !== 'object'
-  ) {
-    throw new Error('Expected the persisted batch actionPayload envelope');
+const readBatch = ({ payload }: Operation): Record<string, unknown> => {
+  if (payload && typeof payload === 'object' && 'actionPayload' in payload) {
+    const { actionPayload } = payload;
+    if (actionPayload && typeof actionPayload === 'object') {
+      return actionPayload as Record<string, unknown>;
+    }
   }
-  return payload.actionPayload as Record<string, unknown>;
+  throw new Error('Expected the persisted batch actionPayload envelope');
 };
 
 const createOperations = (): BatchOperation[] =>
@@ -96,39 +90,33 @@ describe('public project batch with durable replay', () => {
   let source: FuzzDevice;
   let receiver: FuzzDevice;
   let pluginInjector: EnvironmentInjector | undefined;
-  let plugin: PluginAPI;
   let nowInterval: jasmine.Spy<ServerClock['nowInterval']>;
-  let closeDatabases: (() => void) | undefined;
+  let devices: FuzzDevice[] = [];
 
   beforeEach(async () => {
     harness = await SyncFuzzHarness.create();
-    closeDatabases = () => {
-      for (const { db } of harness.devices) db.close();
-    };
+    devices = harness.devices;
     source = await harness.addDevice('Source');
     receiver = await harness.addDevice('Receiver');
+    for (const { db, clientId } of devices) {
+      await db.put(STORE_NAMES.CLIENT_ID, clientId, SINGLETON_KEY);
+    }
     nowInterval = spyOn(TestBed.inject(ServerClock), 'nowInterval');
+  }, 15_000);
+
+  const openPlugin = (writeEnabled: boolean): Promise<PluginAPI> => {
     const injector = createWeeklyTaskPluginTestInjector(
       TestBed.inject(EnvironmentInjector),
+      writeEnabled,
     );
     pluginInjector = injector;
-    plugin = await harness.as(source, async () => {
-      TestBed.inject(ReducerManager).addReducer(LAYOUT_FEATURE_NAME, layoutReducer);
-      const bridge = injector.get(PluginBridgeService);
-      await firstValueFrom(injector.get(DataInitStateService).isAllDataLoadedInitially$);
-      return new PluginAPI(
-        { theme: 'light', appVersion: '0.0.0', platform: 'web', isDev: false },
-        'synthetic-plugin',
-        bridge,
-        injector.get(PluginI18nService),
-      );
-    });
-  }, 15_000);
+    return harness.as(source, () => openWeeklyTaskPluginTestApi(injector));
+  };
 
   afterEach(() => {
     pluginInjector?.destroy();
-    closeDatabases?.();
-    closeDatabases = undefined;
+    for (const { db } of devices) db.close();
+    devices = [];
     pluginInjector = undefined;
     SyncFuzzHarness.dispose();
   });
@@ -175,6 +163,7 @@ describe('public project batch with durable replay', () => {
     local: Task;
     replayed: Task;
   }> => {
+    const plugin = await openPlugin(weekly);
     await seed(weekly);
     setTime(weekly ? CUTOFF + 60_000 : acceptedAt);
     nowInterval.and.returnValue({ lowerUtc: acceptedAt, upperUtc: acceptedAt });
@@ -203,9 +192,13 @@ describe('public project batch with durable replay', () => {
     );
     const wireOp = JSON.parse(JSON.stringify(op)) as Operation;
     const payload = readBatch(wireOp);
+    const expected = batch();
     expect(readBatch(op)).toEqual(payload);
-    expect(payload['operations']).toEqual(batch().operations);
-    expect(request).toEqual(batch());
+    expect(payload['operations']).toEqual(expected.operations);
+    expect(JSON.stringify(payload['operations'])).toBe(
+      JSON.stringify(expected.operations),
+    );
+    expect(request).toEqual(expected);
     const local = await harness.as(source, readTask);
 
     setTime(CUTOFF + 86_400_000);
@@ -306,7 +299,70 @@ describe('public project batch with durable replay', () => {
     });
   }
 
-  it('keeps the legacy batch working without a weekly outcome', async () => {
+  const expectRejectedWithoutWrites = async (
+    submit: () => Promise<unknown>,
+    context: string,
+  ): Promise<void> => {
+    const previousLog = await harness.as(source, readLog);
+    const original = structuredClone(source.state);
+    const dispatched: string[] = [];
+    const observer = TestBed.inject(ScannedActionsSubject)
+      .pipe(filter(isPersistentAction))
+      .subscribe(({ type }) => dispatched.push(type));
+    try {
+      await harness.as(source, async () => {
+        await expectAsync(submit()).withContext(context).toBeRejected();
+      });
+    } finally {
+      observer.unsubscribe();
+    }
+    expect(dispatched).withContext('persistent dispatches').toEqual([]);
+    expect(await harness.as(source, readLog))
+      .withContext('durable OPS')
+      .toEqual(previousLog);
+    expect(source.state).withContext('Store including TASK').toEqual(original);
+  };
+
+  const beforeCutoff = { lowerUtc: CUTOFF - 1, upperUtc: CUTOFF - 1 };
+  const crossesCutoff = { lowerUtc: CUTOFF - 1, upperUtc: CUTOFF };
+  for (const [scenario, writeEnabled, interval] of [
+    ['explicit write admission is disabled', false, beforeCutoff],
+    ['the trusted interval is unavailable', true, undefined],
+    ['the trusted interval crosses cutoff', true, crossesCutoff],
+  ] as const) {
+    it(`rejects a weekly close with no writes when ${scenario}`, async () => {
+      const plugin = await openPlugin(writeEnabled);
+      await seed(true);
+      setTime(CUTOFF - 1);
+      nowInterval.and.returnValue(interval);
+      await expectRejectedWithoutWrites(
+        () => plugin.batchUpdateForProject(batch()),
+        scenario,
+      );
+    });
+  }
+
+  it('reads the active device’s committed ID without changing the legacy cache', async () => {
+    const clientIds = TestBed.inject(ClientIdService);
+    const cachedId = source.clientId;
+    await harness.as(source, async () => {
+      expect(await clientIds.loadCommittedClientId()).toBe(cachedId);
+      await source.db.put(STORE_NAMES.CLIENT_ID, 'rotated-source', SINGLETON_KEY);
+      expect(await clientIds.loadCommittedClientId()).toBe('rotated-source');
+      expect(await clientIds.loadClientId()).toBe(cachedId);
+      clientIds.clearCache();
+      expect(await clientIds.getOrGenerateClientId()).toBe('rotated-source');
+      await source.db.delete(STORE_NAMES.CLIENT_ID, SINGLETON_KEY);
+      expect(await clientIds.loadCommittedClientId()).toBeNull();
+      expect(await clientIds.loadClientId()).toBe('rotated-source');
+    });
+    await harness.as(receiver, async () => {
+      expect(await clientIds.loadCommittedClientId()).toBe(receiver.clientId);
+      expect(await clientIds.loadClientId()).toBe(receiver.clientId);
+    });
+  });
+
+  it('keeps the legacy batch working with weekly write admission disabled', async () => {
     const { payload, local, replayed } = await closeAndReplay(CUTOFF - 1, false);
     expect(payload['weeklyOutcome']).toBeUndefined();
     expect(replayed.weeklyPlanning).toBeUndefined();
@@ -315,6 +371,7 @@ describe('public project batch with durable replay', () => {
   });
 
   it('persists 51 legacy operations as ordered chunks of 50 and 1', async () => {
+    const plugin = await openPlugin(false);
     await seed(false);
     setTime(CUTOFF - 1);
     const creates = createOperations();
@@ -348,32 +405,17 @@ describe('public project batch with durable replay', () => {
   });
 
   it('rejects a forbidden internal field in operation 51 before any persistent dispatch', async () => {
+    const plugin = await openPlugin(true);
     await seed(false);
     setTime(CUTOFF - 1);
-    const previousLog = await harness.as(source, readLog);
-    const original = structuredClone(source.state);
     const updates = { title: TITLE, weeklyPlanning: { format: 1 } };
     const operations: BatchOperation[] = [
       ...createOperations(),
       { type: 'update', taskId: TASK_ID, updates },
     ];
-    await harness.as(source, async () => {
-      const dispatched: string[] = [];
-      const observer = TestBed.inject(ScannedActionsSubject)
-        .pipe(filter(isPersistentAction))
-        .subscribe(({ type }) => dispatched.push(type));
-      try {
-        await expectAsync(
-          plugin.batchUpdateForProject({ projectId: PROJECT_ID, operations }),
-        )
-          .withContext('forbidden field in the last operation rejects the whole request')
-          .toBeRejected();
-        expect(dispatched).toEqual([]);
-      } finally {
-        observer.unsubscribe();
-      }
-    });
-    expect(await harness.as(source, readLog)).toEqual(previousLog);
-    expect(source.state).toEqual(original);
+    await expectRejectedWithoutWrites(
+      () => plugin.batchUpdateForProject({ projectId: PROJECT_ID, operations }),
+      'forbidden field in the last operation rejects the whole request',
+    );
   });
 });

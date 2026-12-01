@@ -12,9 +12,14 @@ import {
 import { MatIconRegistry } from '@angular/material/icon';
 import { DomSanitizer, ɵDomSanitizerImpl } from '@angular/platform-browser';
 import { Router } from '@angular/router';
+import { ReducerManager } from '@ngrx/store';
 import { MaterialCssVarsModule, MaterialCssVarsService } from 'angular-material-css-vars';
-import { EMPTY } from 'rxjs';
+import { EMPTY, firstValueFrom } from 'rxjs';
 import { LayoutService } from '../core-ui/layout/layout.service';
+import {
+  LAYOUT_FEATURE_NAME,
+  layoutReducer,
+} from '../core-ui/layout/store/layout.reducer';
 import { ChromeExtensionInterfaceService } from '../core/chrome-extension-interface/chrome-extension-interface.service';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
 import { DataInitService } from '../core/data-init/data-init.service';
@@ -36,6 +41,7 @@ import { ProjectService } from '../features/project/project.service';
 import { TagService } from '../features/tag/tag.service';
 import { TaskFocusService } from '../features/tasks/task-focus.service';
 import { TaskService } from '../features/tasks/task.service';
+import { WEEKLY_TASK_WRITE_ENABLED } from '../features/tasks/weekly-planning/weekly-task-write-gate';
 import { TimeTrackingService } from '../features/time-tracking/time-tracking.service';
 import { UiHelperService } from '../features/ui-helper/ui-helper.service';
 import { WorkContextService } from '../features/work-context/work-context.service';
@@ -44,6 +50,7 @@ import { PluginHttpService } from './issue-provider/plugin-http.service';
 import { PluginIssueProviderRegistryService } from './issue-provider/plugin-issue-provider-registry.service';
 import { PluginOAuthBridgeService } from './oauth/plugin-oauth-bridge.service';
 import { PluginOAuthService } from './oauth/plugin-oauth.service';
+import { PluginAPI } from './plugin-api';
 import { PluginBridgeContextService } from './plugin-bridge-context.service';
 import { PluginBridgeService } from './plugin-bridge.service';
 import { PluginCacheService } from './plugin-cache.service';
@@ -55,9 +62,11 @@ import { PluginUserPersistenceService } from './plugin-user-persistence.service'
 
 export const createWeeklyTaskPluginTestInjector = (
   parent: EnvironmentInjector,
+  weeklyTaskWriteEnabled: boolean,
 ): EnvironmentInjector =>
   createEnvironmentInjector(
     [
+      { provide: WEEKLY_TASK_WRITE_ENABLED, useValue: weeklyTaskWriteEnabled },
       {
         provide: Router,
         useValue: {
@@ -129,3 +138,17 @@ export const createWeeklyTaskPluginTestInjector = (
     ],
     parent,
   );
+
+export const openWeeklyTaskPluginTestApi = async (
+  injector: EnvironmentInjector,
+): Promise<PluginAPI> => {
+  injector.get(ReducerManager).addReducer(LAYOUT_FEATURE_NAME, layoutReducer);
+  const bridge = injector.get(PluginBridgeService);
+  await firstValueFrom(injector.get(DataInitStateService).isAllDataLoadedInitially$);
+  return new PluginAPI(
+    { theme: 'light', appVersion: '0.0.0', platform: 'web', isDev: false },
+    'synthetic-plugin',
+    bridge,
+    injector.get(PluginI18nService),
+  );
+};

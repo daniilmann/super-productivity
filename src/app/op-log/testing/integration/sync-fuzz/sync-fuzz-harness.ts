@@ -18,6 +18,7 @@ import { BannerService } from '../../../../core/banner/banner.service';
 import { DateService } from '../../../../core/date/date.service';
 import { SnackService } from '../../../../core/snack/snack.service';
 import { ClientIdService } from '../../../../core/util/client-id.service';
+import { isValidClientIdFormat } from '../../../../core/util/generate-client-id';
 import { SnackParams } from '../../../../core/snack/snack.model';
 import { boardsFeature } from '../../../../features/boards/store/boards.reducer';
 import {
@@ -392,13 +393,9 @@ type FieldValues = Map<object, Record<string, unknown>>;
 const fieldsOf = (instance: object): Record<string, unknown> =>
   instance as unknown as Record<string, unknown>;
 
-// WeeklyClock contains clock functions and a WeakMap of outstanding measurements.
 const freshDeviceField = (value: unknown): unknown =>
   value instanceof WeeklyClock
-    ? new WeeklyClock({
-        wallNow: () => Date.now(),
-        monotonicNow: () => performance.now(),
-      })
+    ? new WeeklyClock({ wallNow: Date.now, monotonicNow: () => performance.now() })
     : structuredClone(value);
 
 export interface FuzzDevice {
@@ -632,6 +629,12 @@ export class SyncFuzzHarness {
     const clientIds = {
       loadClientId: clientId,
       getOrGenerateClientId: clientId,
+      loadCommittedClientId: async () => {
+        const id = await routed()
+          .get(STORE_NAMES.CLIENT_ID, SINGLETON_KEY)
+          .catch(() => null);
+        return isValidClientIdFormat(id) ? id : null;
+      },
       clearCache: () => {
         this._device().clientIdStale = true;
       },
@@ -960,9 +963,8 @@ export class SyncFuzzHarness {
   private _restoreFields(saved?: FieldValues): void {
     for (const [instance, pristine] of this._pristineFields) {
       const values = saved?.get(instance);
-      const target = fieldsOf(instance);
       for (const [name, value] of Object.entries(pristine)) {
-        target[name] = values ? values[name] : freshDeviceField(value);
+        fieldsOf(instance)[name] = values ? values[name] : freshDeviceField(value);
       }
     }
   }
