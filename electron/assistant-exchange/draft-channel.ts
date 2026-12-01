@@ -20,6 +20,7 @@ export type AssistantDraftRequest = DraftOperation & { scope: Readonly<Assistant
 export type AssistantDraftReadResult =
   | { status: 'found'; input: AssistantOwnerInput }
   | { status: 'missing' }
+  | { status: 'occupied' }
   | { status: 'failed' };
 export type AssistantDraftResponse = boolean | AssistantDraftReadResult;
 
@@ -39,8 +40,11 @@ export const getAssistantDraftSession = (profileId: string): Session => {
 };
 
 const readResult = (reply: unknown, krRef?: string): AssistantDraftReadResult => {
-  if (hasOnlyFields(reply, ['status']) && reply.status === 'missing') {
-    return { status: 'missing' };
+  if (
+    hasOnlyFields(reply, ['status']) &&
+    (reply.status === 'missing' || reply.status === 'occupied')
+  ) {
+    return { status: reply.status };
   }
   if (!hasOnlyFields(reply, ['status', 'input']) || reply.status !== 'found') {
     return READ_FAILED;

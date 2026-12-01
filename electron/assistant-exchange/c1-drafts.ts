@@ -3,7 +3,11 @@ import type { AssistantDialogue } from './assistant-dialogue';
 import { readDialogueSources } from './dialogue-provenance';
 import type { ReadAssistantSource } from './dialogue-provenance';
 import type { AssistantScope } from './consent-broker';
-import type { AssistantDraftStore, AssistantOwnerInput } from './draft-channel';
+import type {
+  AssistantDraftReadResult,
+  AssistantDraftStore,
+  AssistantOwnerInput,
+} from './draft-channel';
 import type {
   AssistantC1Draft,
   AssistantC1DraftWarning,
@@ -30,7 +34,10 @@ interface C1DraftPorts {
 interface C1Drafts {
   initialize: (sender: WebFrameMain) => Promise<AssistantC1InitialDraft | undefined>;
   retryRead: (sender: WebFrameMain) => Promise<AssistantC1Draft>;
-  preview: (sender: WebFrameMain, text: string) => Promise<AssistantC1Preview>;
+  preview: (
+    sender: WebFrameMain,
+    text: string,
+  ) => Promise<AssistantC1Preview | undefined>;
   cancel: (sender: WebFrameMain) => void;
   hasKeyResult: () => boolean;
   removeKeyResult: (sender: WebFrameMain) => void;
@@ -47,60 +54,68 @@ export const createC1Drafts = ({
   isLive,
 }: C1DraftPorts): C1Drafts => {
   let krRef = initialKrRef;
-  let revision = 0;
-  let editedText: string | undefined;
+  let inputVersion = 0;
+  let cancelVersion = 0;
   let admitted: { input: AssistantOwnerInput; version: number } | undefined;
   let attemptedRead = false;
-  let reading = false;
-  let warning: AssistantC1DraftWarning | undefined =
+  let reading: Promise<AssistantC1Draft> | undefined;
+  let replacementPending = false;
+  let warning: Exclude<AssistantC1DraftWarning, 'replace-required'> | undefined =
     store || memory ? undefined : 'unavailable';
   const excludedHistory = new Set<string>();
 
+  const getWarning = (): AssistantC1DraftWarning | undefined =>
+    replacementPending && admitted?.version === inputVersion
+      ? 'replace-required'
+      : warning;
+
   const restore = async (sender: WebFrameMain): Promise<AssistantC1Draft> => {
-    if (reading || (attemptedRead && warning !== 'read-failed')) {
+    const cancellation = cancelVersion;
+    const canRestore = (): boolean =>
+      isLive(sender) && inputVersion === 0 && cancelVersion === cancellation;
+    let result: AssistantDraftReadResult | undefined;
+    try {
+      result = await store?.read(initialKrRef);
+    } catch {
+      result = { status: 'failed' };
+    }
+    if (!isLive(sender)) {
+      return {};
+    }
+    if (store && (!result || result.status === 'failed')) {
+      warning = 'read-failed';
       return { warning };
     }
-    attemptedRead = true;
-    reading = true;
-    const version = revision;
-    const selected = initialKrRef;
-    const isCurrent = (): boolean =>
-      isLive(sender) && revision === version && krRef === selected;
-    try {
-      const result = await store?.read(selected);
-      if (!isLive(sender)) {
-        return {};
-      }
-      if (result?.status === 'failed') {
-        warning = 'read-failed';
-        return { warning };
-      }
-      if (store) {
-        warning = undefined;
-      }
-      const text = result?.status === 'found' ? result.input.text : memory?.restore;
-      if (text === undefined || !dialogue) {
-        return { warning };
-      }
-      if (!isCurrent() || editedText !== undefined) {
-        if (store && (editedText !== text || krRef !== selected)) {
-          warning = 'replace-required';
-        }
-        return { warning };
-      }
-      const preview = await dialogue.updateDraft(sender, { text, krRef: selected });
-      if (preview && isCurrent()) {
+    if (store) {
+      replacementPending = result?.status === 'occupied' || result?.status === 'found';
+      warning = undefined;
+    }
+    const storedText = result?.status === 'found' ? result.input.text : undefined;
+    const text = store ? storedText : memory?.restore;
+    if (text === undefined || !dialogue || !canRestore()) {
+      return { warning: getWarning() };
+    }
+    const preview = await dialogue.updateDraft(sender, { text, krRef: initialKrRef });
+    if (canRestore()) {
+      if (preview) {
+        replacementPending = false;
         return { restored: { text, preview }, warning };
       }
       if (store) {
-        warning = isCurrent() ? 'read-failed' : 'replace-required';
-      } else if (isCurrent()) {
+        warning = 'read-failed';
+      } else {
         memory?.forget();
       }
-      return { warning };
-    } finally {
-      reading = false;
     }
+    return { warning: getWarning() };
+  };
+
+  const read = (sender: WebFrameMain): Promise<AssistantC1Draft> => {
+    attemptedRead = true;
+    reading = restore(sender).finally(() => {
+      reading = undefined;
+    });
+    return reading;
   };
 
   const selection = async (
@@ -124,18 +139,23 @@ export const createC1Drafts = ({
     sender: WebFrameMain,
     draft: NonNullable<typeof admitted>,
   ): Promise<void> => {
-    const isCurrent = (): boolean => isLive(sender) && revision === draft.version;
+    const isCurrent = (): boolean => isLive(sender) && inputVersion === draft.version;
     if (
       !store ||
       !isCurrent() ||
       !attemptedRead ||
       reading ||
       warning === 'read-failed' ||
-      warning === 'replace-required'
+      replacementPending
     ) {
       return;
     }
-    const saved = await store.save(draft.input);
+    let saved: boolean;
+    try {
+      saved = await store.save(draft.input);
+    } catch {
+      saved = false;
+    }
     if (isCurrent()) {
       warning = saved ? undefined : 'save-failed';
     }
@@ -144,46 +164,58 @@ export const createC1Drafts = ({
   const preview = async (
     sender: WebFrameMain,
     text: string,
-  ): Promise<AssistantC1Preview> => {
-    editedText = text;
-    const version = ++revision;
+  ): Promise<AssistantC1Preview | undefined> => {
+    const version = ++inputVersion;
+    const cancellation = cancelVersion;
+    const isCurrent = (): boolean => isLive(sender) && inputVersion === version;
+    const isPreviewCurrent = (): boolean => isCurrent() && cancelVersion === cancellation;
     const historyTurnIds = dialogue
       ?.getDialogue(sender)
       ?.turns.flatMap(({ response, turnId }) =>
         response && !excludedHistory.has(turnId) ? [turnId] : [],
       );
     const result = await dialogue?.updateDraft(sender, { text, krRef, historyTurnIds });
-    const isCurrent = (): boolean => isLive(sender) && revision === version;
-    if (result && isCurrent()) {
+    if (result && isPreviewCurrent()) {
       const input = krRef === undefined ? { text } : { text, krRef };
-      admitted = { input, version };
+      const draft = { input, version };
+      admitted = draft;
       memory?.save(input);
-      await persist(sender, admitted);
+      // The pending read decides whether this input can replace the stored draft.
+      if (reading) {
+        await reading;
+      }
+      await persist(sender, draft);
     }
-    return isCurrent() ? { preview: result, warning } : {};
+    return isCurrent()
+      ? { preview: isPreviewCurrent() ? result : undefined, warning: getWarning() }
+      : undefined;
   };
 
   const cancel = (sender: WebFrameMain): void => {
-    revision++;
+    cancelVersion++;
     dialogue?.cancel(sender);
   };
 
   return {
     initialize: async (sender) => {
-      const [draft, selected] = await Promise.all([restore(sender), selection(sender)]);
+      const [draft, selected] = await Promise.all([
+        attemptedRead ? { warning: getWarning() } : read(sender),
+        selection(sender),
+      ]);
       return isLive(sender)
         ? { ...draft, selection: selected, hasDialogue: !!dialogue }
         : undefined;
     },
     retryRead: async (sender) => {
       if (warning !== 'read-failed' || reading) {
-        return { warning };
+        return { warning: getWarning() };
       }
-      const result = await restore(sender);
-      if (!result.warning && !result.restored && admitted) {
-        await persist(sender, admitted);
+      const previous = admitted;
+      const result = await read(sender);
+      if (previous && !result.restored) {
+        await persist(sender, previous);
       }
-      return { ...result, warning };
+      return isLive(sender) ? { ...result, warning: getWarning() } : {};
     },
     preview,
     cancel,
@@ -192,6 +224,7 @@ export const createC1Drafts = ({
       if (krRef === undefined) {
         return;
       }
+      inputVersion++;
       cancel(sender);
       for (const { turnId } of dialogue?.getDialogue(sender)?.turns ?? []) {
         excludedHistory.add(turnId);
@@ -199,8 +232,8 @@ export const createC1Drafts = ({
       krRef = undefined;
     },
     acceptReplacement: (): void => {
-      if (warning === 'replace-required') {
-        warning = undefined;
+      if (replacementPending && admitted?.version === inputVersion) {
+        replacementPending = false;
       }
     },
   };

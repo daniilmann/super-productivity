@@ -65,6 +65,7 @@ const c1DraftMessages = new Map<C1DraftWarning, string>([
 ]);
 const C1_POLL_INTERVAL_MS = 250;
 let c1Version = 0;
+let c1InputVersion = 0;
 let c1Available = false;
 let c1Binding: string | undefined;
 let c1HasDialogue = false;
@@ -126,10 +127,17 @@ const showC1Preview = (preview: C1Preview): void => {
 
 const prepareC1Preview = async (): Promise<void> => {
   const version = ++c1Version;
+  const inputVersion = ++c1InputVersion;
   clearC1Preview();
   const draft = c1Draft.value;
   c1Cancel.disabled = !draft;
-  const result = await c1Api.preview(draft);
+  if (c1Warning === 'replace-required') {
+    showC1DraftWarning();
+  }
+  const result = await c1Api.preview(draft).catch(() => undefined);
+  if (result && inputVersion === c1InputVersion) {
+    showC1DraftWarning(result.warning);
+  }
   if (version !== c1Version) {
     return;
   }
@@ -137,7 +145,6 @@ const prepareC1Preview = async (): Promise<void> => {
     showC1Error();
     return;
   }
-  showC1DraftWarning(result.warning);
   if (!result.preview) {
     if (draft.trim() && c1Available) {
       c1Status.textContent = `Не удалось подготовить превью. ${c1Manual}`;
@@ -158,20 +165,25 @@ const applyC1Restore = (result: C1Draft, version: number): void => {
 const retryC1Draft = async (): Promise<void> => {
   c1DraftAction.disabled = true;
   const version = c1Version;
+  const inputVersion = c1InputVersion;
   try {
     if (c1Warning === 'read-failed') {
       const result = await c1Api.retryDraftRead();
-      if (!result) {
+      if (result && inputVersion === c1InputVersion) {
+        applyC1Restore(result, version);
+      } else if (version === c1Version) {
         showC1Error();
-        return;
       }
-      applyC1Restore(result, version);
       return;
     } else if (c1Warning === 'replace-required') {
       await c1Api.acceptDraftReplacement();
     }
     if (c1Draft.value.trim() && version === c1Version) {
       await prepareC1Preview();
+    }
+  } catch {
+    if (version === c1Version) {
+      showC1Error();
     }
   } finally {
     c1DraftAction.disabled = false;
@@ -285,7 +297,7 @@ const scheduleC1Status = (bindingId: string, version: number): void => {
 c1Draft.addEventListener('input', () => void prepareC1Preview().catch(showC1Error));
 c1DraftAction.addEventListener('click', (event) => {
   if (event.isTrusted) {
-    void retryC1Draft().catch(showC1Error);
+    void retryC1Draft();
   }
 });
 c1RemoveKeyResult.addEventListener('click', (event) => {
@@ -293,6 +305,7 @@ c1RemoveKeyResult.addEventListener('click', (event) => {
     return;
   }
   const version = ++c1Version;
+  ++c1InputVersion;
   clearC1Preview();
   c1Selection.hidden = true;
   c1Draft.focus();
@@ -314,13 +327,12 @@ c1Cancel.addEventListener('click', () => {
   }
   void c1Api
     .cancel()
-    .then(() => {
-      if (c1HasDialogue) {
-        return refreshC1Dialogue(version);
+    .then(() => (c1HasDialogue ? refreshC1Dialogue(version) : undefined))
+    .catch(() => {
+      if (version === c1Version) {
+        showC1Error();
       }
-      return undefined;
-    })
-    .catch(showC1Error);
+    });
 });
 c1Send.addEventListener('click', (event) => {
   const bindingId = c1Binding;
@@ -351,6 +363,7 @@ const saveC1Credential = async (): Promise<void> => {
   const credential = c1Credential.value;
   c1Credential.value = '';
   ++c1Version;
+  ++c1InputVersion;
   clearC1Preview();
   c1SaveCredential.disabled = true;
   c1Draft.disabled = true;
