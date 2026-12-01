@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import type { ActionReducer } from '@ngrx/store';
+import { Store, type Action, type ActionReducer } from '@ngrx/store';
 import { deleteDB } from 'idb';
 import { ArchiveDbAdapter } from '../../../core/persistence/archive-db-adapter.service';
 import type { ArchiveModel } from '../../../features/archive/archive.model';
@@ -15,7 +15,9 @@ import {
   createMockTask,
 } from '../../../root-store/meta/task-shared-meta-reducers/test-utils';
 import type { RootState } from '../../../root-store/root-state';
-import { ArchiveOperationHandler } from '../../apply/archive-operation-handler.service';
+import { bulkOperationsMetaReducer } from '../../apply/bulk-hydration.meta-reducer';
+import { HydrationStateService } from '../../apply/hydration-state.service';
+import { OperationApplierService } from '../../apply/operation-applier.service';
 import { convertOpToAction } from '../../apply/operation-converter.util';
 import {
   ActionType,
@@ -25,6 +27,7 @@ import {
 } from '../../core/operation.types';
 import { DB_NAME } from '../../persistence/db-keys.const';
 import { CURRENT_SCHEMA_VERSION } from '../../persistence/schema-migration.service';
+import { CLIENT_ID_PROVIDER } from '../../util/client-id.provider';
 
 const parentId = 'archived-parent';
 const childId = 'archived-child';
@@ -44,11 +47,14 @@ const rootReducer: ActionReducer<RootState> = (state = createBaseState(), action
   ...state,
   [TASK_FEATURE_NAME]: taskReducer(state[TASK_FEATURE_NAME], action),
 });
-const reducer = taskSharedLifecycleMetaReducer(rootReducer) as ActionReducer<RootState>;
+const reducer = bulkOperationsMetaReducer(
+  taskSharedLifecycleMetaReducer(rootReducer) as ActionReducer<RootState>,
+);
 
 describe('restore replay across both archives', () => {
   let archiveDb: ArchiveDbAdapter;
-  let archiveHandler: ArchiveOperationHandler;
+  let applier: OperationApplierService;
+  let activeState: RootState;
   let databaseName: string;
 
   beforeEach(() => {
@@ -57,11 +63,28 @@ describe('restore replay across both archives', () => {
     spyOn(indexedDB, 'open').and.callFake((name, version) =>
       open(name === DB_NAME ? databaseName : name, version),
     );
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: Store,
+          useValue: {
+            dispatch: (action: Action): void => {
+              activeState = reducer(activeState, action);
+            },
+          },
+        },
+        {
+          provide: CLIENT_ID_PROVIDER,
+          useValue: { loadClientId: () => Promise.resolve('local-client') },
+        },
+      ],
+    });
     archiveDb = TestBed.inject(ArchiveDbAdapter);
-    archiveHandler = TestBed.inject(ArchiveOperationHandler);
+    applier = TestBed.inject(OperationApplierService);
   });
 
   afterEach(async () => {
+    TestBed.inject(HydrationStateService).clearPostSyncCooldown();
     await deleteDB(databaseName);
   });
 
@@ -85,9 +108,12 @@ describe('restore replay across both archives', () => {
     };
     const action = convertOpToAction(operation);
     expect(action).toEqual(jasmine.objectContaining(actionPayload));
-    const restored = reducer(state, action);
-    await archiveHandler.handleOperation(convertOpToAction(operation));
-    return restored[TASK_FEATURE_NAME];
+    activeState = state;
+    const { appliedOps } = await applier.applyOperations([operation], {
+      skipDeferredLocalActions: true,
+    });
+    expect(appliedOps).toEqual([operation]);
+    return activeState[TASK_FEATURE_NAME];
   };
 
   const expectRestoredTree = (active: TaskArchive): void => {
