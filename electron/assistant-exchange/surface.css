@@ -49,3 +49,8 @@ button {
 details {
   margin-top: 0.75rem;
 }
+
+.dialogue-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

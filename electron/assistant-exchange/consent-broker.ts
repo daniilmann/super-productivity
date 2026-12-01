@@ -1,4 +1,21 @@
-import { randomUUID } from 'node:crypto';
+import {
+  createAssistantBinding,
+  getAssistantAvailability,
+  getPinnedAssistantRecipient,
+  isSameAssistantRecipient,
+  isSameAssistantSurface,
+  MAX_TURN_BYTES,
+  readAssistantCredential,
+  type PendingPreview,
+} from './assistant-binding';
+
+export {
+  assistantUnavailable,
+  getPinnedAssistantRecipient,
+  isSameAssistantRecipient,
+  isSameAssistantScope,
+} from './assistant-binding';
+export { createAssistantDialogue } from './assistant-dialogue';
 
 export interface AssistantScope {
   profileId: string;
@@ -48,54 +65,6 @@ export interface AssistantExchangePorts {
   ) => Promise<void>;
 }
 
-interface PendingPreview {
-  shown: AssistantPreview;
-  bytes: Uint8Array;
-}
-
-const MAX_TURN_BYTES = 256 * 1024;
-
-export const isSameAssistantScope = (a: AssistantScope, b: AssistantScope): boolean =>
-  a.profileId === b.profileId && a.generation === b.generation;
-
-export const isSameAssistantRecipient = (
-  a: AssistantRecipient,
-  b: AssistantRecipient,
-): boolean => a.providerId === b.providerId && a.model === b.model && a.url === b.url;
-
-export const getPinnedAssistantRecipient = (
-  getRecipient: AssistantExchangePorts['getRecipient'],
-): AssistantRecipient | undefined => {
-  try {
-    const recipient = getRecipient();
-    if (!recipient?.providerId || !recipient.model || recipient.method !== 'POST') {
-      return undefined;
-    }
-    const url = new URL(recipient.url);
-    if (
-      url.protocol === 'https:' &&
-      url.href === recipient.url &&
-      !url.username &&
-      !url.password &&
-      !url.hash
-    ) {
-      return {
-        providerId: recipient.providerId,
-        model: recipient.model,
-        url: recipient.url,
-        method: recipient.method,
-      };
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-};
-
-export const assistantUnavailable = (
-  reason: Extract<AssistantAvailability, { status: 'unavailable' }>['reason'],
-): AssistantAvailability => ({ status: 'unavailable', reason, manualAvailable: true });
-
 export interface AssistantConsentBroker {
   createPreview: (senderFrame: object, text: string) => AssistantPreview | undefined;
   revokePreview: (bindingId: string) => void;
@@ -114,13 +83,7 @@ export const createAssistantConsentBroker = (
 
   const getSession = (): AssistantSurface | undefined => {
     const live = ports.getLiveSurface();
-    if (
-      !live ||
-      !surface ||
-      live.senderFrame !== surface.senderFrame ||
-      live.documentSessionId !== surface.documentSessionId ||
-      !isSameAssistantScope(live, surface)
-    ) {
+    if (!live || !surface || !isSameAssistantSurface(live, surface)) {
       preview = undefined;
       outcomes.clear();
       surface = live && { ...live };
@@ -137,22 +100,6 @@ export const createAssistantConsentBroker = (
       outcomes.set(bindingId, 'denied');
     }
     preview = undefined;
-  };
-
-  const getCredential = async (
-    session: AssistantSurface,
-    recipient: AssistantRecipient,
-  ): Promise<string | undefined> => {
-    try {
-      return (
-        (await ports.readCredential(
-          { profileId: session.profileId, generation: session.generation },
-          { ...recipient },
-        )) || undefined
-      );
-    } catch {
-      return undefined;
-    }
   };
 
   const getStatus: AssistantConsentBroker['getStatus'] = (senderFrame, bindingId) => ({
@@ -173,17 +120,8 @@ export const createAssistantConsentBroker = (
         return undefined;
       }
       try {
-        const bytes = Buffer.from(ports.serializeTurn(text), 'utf8');
-        if (bytes.length === 0 || bytes.length > MAX_TURN_BYTES) {
-          return undefined;
-        }
-        const shown = {
-          bindingId: randomUUID(),
-          body: bytes.toString('utf8'),
-          recipient,
-        };
-        preview = { shown, bytes };
-        return { ...shown, recipient: { ...recipient } };
+        preview = createAssistantBinding(ports.serializeTurn(text), recipient);
+        return preview && { ...preview.shown, recipient: { ...recipient } };
       } catch {
         return undefined;
       }
@@ -194,28 +132,7 @@ export const createAssistantConsentBroker = (
       }
     },
     revokeCurrentPreview,
-    getAvailability: async () => {
-      const session = getSession();
-      if (!session) {
-        return assistantUnavailable('session-unavailable');
-      }
-      const recipient = getRecipient();
-      if (!recipient) {
-        return assistantUnavailable('adapter-unavailable');
-      }
-      const credential = await getCredential(session, recipient);
-      const currentRecipient = getRecipient();
-      if (
-        getSession() !== session ||
-        !currentRecipient ||
-        !isSameAssistantRecipient(recipient, currentRecipient)
-      ) {
-        return assistantUnavailable('session-unavailable');
-      }
-      return credential
-        ? { status: 'available' }
-        : assistantUnavailable('credential-unavailable');
-    },
+    getAvailability: () => getAssistantAvailability(getSession, ports),
     getStatus,
     send: async (senderFrame, bindingId) => {
       const session = getSession();
@@ -240,7 +157,11 @@ export const createAssistantConsentBroker = (
       }
       outcomes.set(bindingId, 'pending');
 
-      const credential = await getCredential(session, recipient);
+      const credential = await readAssistantCredential(
+        ports.readCredential,
+        session,
+        recipient,
+      );
       const recipientAfterRead = getRecipient();
       if (getSession() !== session) {
         return { status: 'denied' };

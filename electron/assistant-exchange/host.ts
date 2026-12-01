@@ -8,6 +8,7 @@ import { assertSecureWebPreferences } from '../web-preferences-guard';
 import {
   assistantUnavailable,
   createAssistantConsentBroker,
+  createAssistantDialogue,
   getPinnedAssistantRecipient,
   isSameAssistantRecipient,
   isSameAssistantScope,
@@ -18,8 +19,9 @@ import type {
   AssistantScope,
   AssistantSurface,
 } from './consent-broker';
+import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createMacAssistantRuntime } from './mac-keychain';
-import type { AssistantC1Availability } from './surface-api';
+import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
 
 interface AssistantCredentialSetup {
   confirmPresence: (
@@ -35,14 +37,27 @@ interface AssistantCredentialSetup {
   ) => void | Promise<void>;
 }
 
-export interface AssistantRuntime extends AssistantExchangePorts {
+export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntime) & {
   credentialSetup?: AssistantCredentialSetup;
+};
+
+interface AssistantDialogueContext {
+  krRef?: string;
+}
+
+interface AssistantWindowDraft {
+  parent: BrowserWindow;
+  parentFrame: WebFrameMain;
+  scope: AssistantScope;
+  krRef?: string;
+  text: string;
 }
 
 export interface AssistantExchange {
   open: (
     parent: BrowserWindow,
     getVerifiedScope: () => AssistantScope | undefined,
+    context?: Readonly<AssistantDialogueContext>,
   ) => Promise<boolean>;
   revoke: () => void;
 }
@@ -94,8 +109,9 @@ export const createAssistantExchange = (
   runtime?: AssistantRuntime,
 ): AssistantExchange => {
   let revokeCurrent: (() => void) | undefined;
+  let lastDraft: AssistantWindowDraft | undefined;
 
-  const open: AssistantExchange['open'] = async (parent, getVerifiedScope) => {
+  const open: AssistantExchange['open'] = async (parent, getVerifiedScope, context) => {
     const verifiedScope = getVerifiedScope();
     if (
       !verifiedScope ||
@@ -115,6 +131,18 @@ export const createAssistantExchange = (
     const window = createC1Window(parent);
     const contents = window.webContents;
     const parentContents = parent.webContents;
+    const parentFrame = parentContents.mainFrame;
+    const krRef = context?.krRef;
+    if (
+      lastDraft &&
+      (lastDraft.parent !== parent ||
+        lastDraft.parentFrame !== parentFrame ||
+        !isSameAssistantScope(lastDraft.scope, scope) ||
+        lastDraft.krRef !== krRef)
+    ) {
+      lastDraft = undefined;
+    }
+    let pendingRestore = lastDraft?.text;
     const documentSessionId = randomUUID();
     let frame: WebFrameMain | undefined;
     let starting = true;
@@ -125,6 +153,7 @@ export const createAssistantExchange = (
       revoked = true;
       frame = undefined;
       changingCredential?.abort();
+      dialogue?.revoke();
     };
 
     const revoke = (): void => {
@@ -154,12 +183,56 @@ export const createAssistantExchange = (
       return { senderFrame: frame, documentSessionId, ...scope };
     };
 
+    const getAvailableSurface = (): AssistantSurface | undefined =>
+      changingCredential ? undefined : getLiveSurface();
+    const dialogue =
+      runtime && 'readSource' in runtime
+        ? createAssistantDialogue({ ...runtime, getLiveSurface: getAvailableSurface })
+        : undefined;
     const broker =
-      runtime &&
-      createAssistantConsentBroker({
-        ...runtime,
-        getLiveSurface: () => (changingCredential ? undefined : getLiveSurface()),
+      runtime && !('readSource' in runtime)
+        ? createAssistantConsentBroker({
+            ...runtime,
+            getLiveSurface: getAvailableSurface,
+          })
+        : undefined;
+
+    const getDialogue = async (
+      sender: WebFrameMain,
+    ): Promise<Awaited<ReturnType<AssistantC1Api['dialogue']>>> => {
+      const restore = pendingRestore;
+      pendingRestore = undefined;
+      if (restore !== undefined) {
+        const restored = await dialogue?.updateDraft(sender, { text: restore, krRef });
+        if (
+          !restored &&
+          lastDraft?.text === restore &&
+          getAvailableSurface()?.senderFrame === sender
+        ) {
+          lastDraft = undefined;
+        }
+      }
+      return dialogue?.getDialogue(sender);
+    };
+
+    const previewDialogue = async (
+      sender: WebFrameMain,
+      text: string,
+    ): Promise<Awaited<ReturnType<AssistantC1Api['preview']>>> => {
+      pendingRestore = undefined;
+      const historyTurnIds = dialogue
+        ?.getDialogue(sender)
+        ?.turns.flatMap(({ response, turnId }) => (response ? [turnId] : []));
+      const preview = await dialogue?.updateDraft(sender, {
+        text,
+        krRef,
+        historyTurnIds,
       });
+      if (preview && getAvailableSurface()?.senderFrame === sender) {
+        lastDraft = { parent, parentFrame, scope, krRef, text };
+      }
+      return preview;
+    };
 
     const setCredential = async (credential: string): Promise<boolean> => {
       const setup = runtime?.credentialSetup;
@@ -170,6 +243,7 @@ export const createAssistantExchange = (
       const attempt = new AbortController();
       changingCredential = attempt;
       broker?.revokeCurrentPreview();
+      dialogue?.revoke();
       try {
         if (!(await setup.confirmPresence({ ...scope }, recipient, attempt.signal))) {
           return false;
@@ -194,7 +268,7 @@ export const createAssistantExchange = (
     };
 
     const getAvailability = async (): Promise<AssistantC1Availability> => ({
-      ...((await broker?.getAvailability()) ??
+      ...((await (dialogue ?? broker)?.getAvailability()) ??
         assistantUnavailable('adapter-unavailable')),
       canSetCredential:
         !!runtime?.credentialSetup && !!getPinnedAssistantRecipient(runtime.getRecipient),
@@ -215,17 +289,30 @@ export const createAssistantExchange = (
         switch (command) {
           case 'availability':
             return getAvailability();
+          case 'dialogue':
+            return getDialogue(sender);
           case 'preview':
-            return typeof value === 'string'
-              ? broker?.createPreview(sender, value)
-              : undefined;
+            if (typeof value !== 'string') {
+              return undefined;
+            }
+            return dialogue
+              ? previewDialogue(sender, value)
+              : broker?.createPreview(sender, value);
           case 'cancel':
-            return broker?.revokeCurrentPreview();
+            pendingRestore = undefined;
+            if (dialogue) {
+              dialogue.cancel(sender);
+            } else {
+              broker?.revokeCurrentPreview();
+            }
+            return undefined;
           case 'send':
-            return typeof value === 'string' ? broker?.send(sender, value) : undefined;
+            return typeof value === 'string'
+              ? (dialogue ?? broker)?.send(sender, value)
+              : undefined;
           case 'status':
             return typeof value === 'string'
-              ? broker?.getStatus(sender, value)
+              ? (dialogue ?? broker)?.getStatus(sender, value)
               : undefined;
           case 'set-credential':
             return extra.length === 0 && typeof value === 'string' && value.length <= 4096

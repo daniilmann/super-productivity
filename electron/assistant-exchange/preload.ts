@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { AssistantC1Api } from './surface-api';
 
 const api: AssistantC1Api = {
+  dialogue: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'dialogue') as ReturnType<
+      AssistantC1Api['dialogue']
+    >,
   availability: () =>
     ipcRenderer.invoke('assistant-exchange:c1', 'availability') as ReturnType<
       AssistantC1Api['availability']

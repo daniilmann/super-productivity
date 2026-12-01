@@ -12,6 +12,10 @@ const c1Api = (
 if (!c1Api) {
   throw new Error('Assistant preload unavailable');
 }
+type C1DialogueView = import('./assistant-dialogue').AssistantDialogueView;
+type C1SendStatus = import('./assistant-dialogue').AssistantDialogueStatus;
+
+const c1Dialogue = getC1Element('dialogue', HTMLElement);
 const c1Draft = getC1Element('draft', HTMLTextAreaElement);
 const c1Status = getC1Element('status', HTMLElement);
 const c1Preview = getC1Element('preview', HTMLElement);
@@ -37,9 +41,17 @@ const c1SendMessages = {
   unknown: 'Исход отправки пока неизвестен.',
   denied: 'Отправка отклонена. Подготовьте новое превью.',
 };
+const c1FailureMessages = new Map([
+  ['redirect', 'Провайдер запросил перенаправление.'],
+  ['provider-error', 'Провайдер не принял запрос.'],
+  ['invalid-response', 'Ответ не прошёл проверку.'],
+]);
+const C1_POLL_INTERVAL_MS = 250;
 let c1Version = 0;
 let c1Available = false;
 let c1Binding: string | undefined;
+let c1HasDialogue = false;
+let c1PollTimer: ReturnType<typeof setTimeout> | undefined;
 
 const showC1Error = (): void => {
   c1Send.disabled = true;
@@ -63,6 +75,8 @@ const refreshC1Availability = async (): Promise<void> => {
 };
 
 const clearC1Preview = (): void => {
+  clearTimeout(c1PollTimer);
+  delete c1Status.dataset.state;
   c1Binding = undefined;
   c1Send.disabled = true;
   c1Cancel.disabled = true;
@@ -95,22 +109,126 @@ const prepareC1Preview = async (): Promise<void> => {
   c1Send.disabled = !c1Available;
 };
 
-const showC1SendStatus = (
-  result: import('./consent-broker').AssistantSendResult | undefined,
-): void => {
+const showC1SendStatus = (result: C1SendStatus | undefined): void => {
   const status = result?.status ?? 'unknown';
-  c1Status.textContent = `${c1SendMessages[status]} ${c1Manual}`;
+  const message =
+    result?.status === 'failed'
+      ? (c1FailureMessages.get(result.reason) ?? c1SessionUnavailable)
+      : c1SendMessages[result?.status ?? 'unknown'];
+  c1Status.dataset.state = status;
+  c1Status.textContent = `${message} ${c1Manual}`;
   c1Check.hidden = status !== 'pending' && status !== 'unknown';
+};
+
+const renderC1Text = (tag: 'p' | 'li', text: string): HTMLElement => {
+  const element = document.createElement(tag);
+  element.className = 'dialogue-text';
+  element.textContent = text;
+  return element;
+};
+
+const renderC1Dialogue = ({ turns }: C1DialogueView): void => {
+  const articles = turns.map(({ turnId, input, response }) => {
+    const article = document.createElement('article');
+    article.dataset.testid = 'assistant-dialogue-turn';
+    article.append(renderC1Text('p', input));
+    if (!response) {
+      return article;
+    }
+    const observations = document.createElement('ul');
+    observations.dataset.testid = 'assistant-dialogue-observations';
+    observations.setAttribute('aria-label', 'Наблюдения');
+    for (const [index, { text, sourceRef }] of response.observations.entries()) {
+      const item = renderC1Text('li', text);
+      const citation = document.createElement('span');
+      citation.id = `source-${turnId}-${String(index)}`;
+      citation.hidden = true;
+      citation.textContent = ` ${sourceRef}`;
+      const link = document.createElement('a');
+      link.href = `#${citation.id}`;
+      link.textContent = 'Источник';
+      link.dataset.sourceRef = sourceRef;
+      link.setAttribute('aria-controls', citation.id);
+      link.setAttribute('aria-expanded', 'false');
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        citation.hidden = !citation.hidden;
+        link.setAttribute('aria-expanded', String(!citation.hidden));
+      });
+      item.append(' ', link, citation);
+      observations.append(item);
+    }
+    const assumptions = document.createElement('ul');
+    assumptions.dataset.testid = 'assistant-dialogue-assumptions';
+    assumptions.setAttribute('aria-label', 'Предположения');
+    for (const { text } of response.assumptions) {
+      assumptions.append(renderC1Text('li', text));
+    }
+    if (observations.childElementCount) {
+      article.append(observations);
+    }
+    if (assumptions.childElementCount) {
+      article.append(assumptions);
+    }
+    for (const { krRef, value } of response.proposals) {
+      const proposal = renderC1Text('p', `Предложенное измерение · ${String(value)}`);
+      proposal.dataset.testid = 'assistant-dialogue-proposal';
+      proposal.dataset.krRef = krRef;
+      article.append(proposal);
+    }
+    return article;
+  });
+  c1Dialogue.replaceChildren(...articles);
+  c1Dialogue.hidden = articles.length === 0;
+};
+
+const refreshC1Dialogue = async (version: number): Promise<void> => {
+  const view = await c1Api.dialogue();
+  if (view && version === c1Version) {
+    renderC1Dialogue(view);
+  }
+};
+
+const checkC1Status = async (bindingId: string, version: number): Promise<void> => {
+  clearTimeout(c1PollTimer);
+  if (version !== c1Version) {
+    return;
+  }
+  const status = await c1Api.status(bindingId).catch(() => undefined);
+  if (version !== c1Version) {
+    return;
+  }
+  showC1SendStatus(status);
+  if (c1HasDialogue && status?.status === 'pending') {
+    scheduleC1Status(bindingId, version);
+  } else if (c1HasDialogue) {
+    await refreshC1Dialogue(version);
+  }
+};
+
+const scheduleC1Status = (bindingId: string, version: number): void => {
+  clearTimeout(c1PollTimer);
+  c1PollTimer = setTimeout(() => {
+    void checkC1Status(bindingId, version).catch(showC1Error);
+  }, C1_POLL_INTERVAL_MS);
 };
 
 c1Draft.addEventListener('input', () => void prepareC1Preview().catch(showC1Error));
 c1Cancel.addEventListener('click', () => {
-  ++c1Version;
+  const version = ++c1Version;
   clearC1Preview();
   if (c1Available) {
     c1Status.textContent = 'Превью отменено.';
   }
-  void c1Api.cancel().catch(showC1Error);
+  void c1Api
+    .cancel()
+    .then(() => {
+      if (c1HasDialogue) {
+        return refreshC1Dialogue(version);
+      }
+      return undefined;
+    })
+    .catch(showC1Error);
 });
 c1Send.addEventListener('click', (event) => {
   const bindingId = c1Binding;
@@ -120,35 +238,20 @@ c1Send.addEventListener('click', (event) => {
   const version = c1Version;
   c1Send.disabled = true;
   showC1SendStatus({ status: 'pending' });
-  void c1Api.send(bindingId).then(
-    (result) => {
+  const receipt = c1Api.send(bindingId).catch(() => undefined);
+  if (c1HasDialogue) {
+    scheduleC1Status(bindingId, version);
+  } else {
+    void receipt.then((result) => {
       if (version === c1Version) {
         showC1SendStatus(result);
       }
-    },
-    () => {
-      if (version === c1Version) {
-        showC1SendStatus(undefined);
-      }
-    },
-  );
+    });
+  }
 });
 c1Check.addEventListener('click', () => {
-  const bindingId = c1Binding;
-  const version = c1Version;
-  if (bindingId) {
-    void c1Api.status(bindingId).then(
-      (result) => {
-        if (version === c1Version) {
-          showC1SendStatus(result);
-        }
-      },
-      () => {
-        if (version === c1Version) {
-          showC1SendStatus(undefined);
-        }
-      },
-    );
+  if (c1Binding) {
+    void checkC1Status(c1Binding, c1Version).catch(showC1Error);
   }
 });
 
@@ -179,4 +282,18 @@ c1SaveCredential.addEventListener('click', (event) => {
     void saveC1Credential().catch(showC1Error);
   }
 });
-void refreshC1Availability().catch(showC1Error);
+const initializeC1 = async (): Promise<void> => {
+  const version = c1Version;
+  const view = await c1Api.dialogue();
+  c1HasDialogue = view !== undefined;
+  if (view && version === c1Version) {
+    renderC1Dialogue(view);
+    if (view.draft) {
+      c1Draft.value = view.draft;
+      await prepareC1Preview();
+    }
+  }
+  await refreshC1Availability();
+};
+
+void initializeC1().catch(showC1Error);

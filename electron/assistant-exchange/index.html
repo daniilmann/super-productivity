@@ -12,7 +12,7 @@
   </head>
   <body>
     <h1>Ассистент Planner</h1>
-    <p id="status" role="status">Проверяем доступность…</p>
+    <p id="status" role="status" data-testid="assistant-dialogue-state">Проверяем доступность…</p>
     <label for="draft">Запрос о цели или ключевом результате</label>
     <textarea id="draft" data-testid="assistant-exchange-draft" rows="4" spellcheck="false"></textarea>
     <section id="preview" aria-label="Превью отправки" hidden>
@@ -24,6 +24,7 @@
       <button id="cancel" data-testid="assistant-exchange-cancel" type="button" disabled>Отменить</button>
       <button id="check-status" type="button" hidden>Проверить отправку</button>
     </div>
+    <section id="dialogue" aria-label="Диалог" hidden></section>
     <details id="setup" hidden>
       <summary>Ключ провайдера</summary>
       <label for="credential">Новый ключ</label>

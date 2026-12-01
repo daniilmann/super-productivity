@@ -1,0 +1,431 @@
+import {
+  createAssistantBinding,
+  getAssistantAvailability,
+  getPinnedAssistantRecipient,
+  isSameAssistantRecipient,
+  isSameAssistantSurface,
+  MAX_TURN_BYTES,
+  readAssistantCredential,
+  type PendingPreview,
+} from './assistant-binding';
+import type {
+  AssistantAvailability,
+  AssistantExchangePorts,
+  AssistantPreview,
+  AssistantRecipient,
+  AssistantSendResult,
+  AssistantSurface,
+} from './consent-broker';
+import {
+  matchesDialogueSources,
+  readDialogueSources,
+  readDraftInput,
+  type AssistantDraftInput,
+  type AssistantSource,
+  type ReadAssistantSource,
+} from './dialogue-provenance';
+import {
+  readDialogueReply,
+  type DialogueResponseFailure,
+  type AssistantDialogueResponse,
+  type AssistantQuoteRef,
+} from './dialogue-response';
+
+export type AssistantDialogueStatus = AssistantSendResult | DialogueResponseFailure;
+
+export interface AssistantDialogueTurn {
+  turnId: string;
+  input: string;
+  response?: AssistantDialogueResponse;
+}
+
+export interface AssistantDialogueView {
+  draft: string;
+  turns: AssistantDialogueTurn[];
+}
+
+export interface AssistantOfferedMeasurement {
+  turnId: string;
+  krRef: string;
+  quoteRef: AssistantQuoteRef;
+  value: number;
+  agent: Pick<AssistantRecipient, 'providerId' | 'model'>;
+  offeredAtUtc: string;
+}
+
+interface AssistantRawReply {
+  status: number;
+  body: Uint8Array;
+}
+
+export interface AssistantDialogueRuntime extends Pick<
+  AssistantExchangePorts,
+  'getRecipient' | 'readCredential'
+> {
+  readSource: ReadAssistantSource;
+  post: (
+    request: { recipient: Readonly<AssistantRecipient>; body: Uint8Array },
+    credential: string,
+  ) => Promise<AssistantRawReply>;
+  registerOffered: (offer: AssistantOfferedMeasurement) => Promise<void>;
+  turnTimeoutMs?: number;
+}
+
+export interface AssistantDialoguePorts extends AssistantDialogueRuntime {
+  getLiveSurface: () => AssistantSurface | undefined;
+}
+
+export interface AssistantDialogue {
+  updateDraft: (
+    senderFrame: object,
+    draft: AssistantDraftInput,
+  ) => Promise<AssistantPreview | undefined>;
+  getDialogue: (senderFrame: object) => AssistantDialogueView | undefined;
+  getAvailability: () => Promise<AssistantAvailability>;
+  getStatus: (senderFrame: object, bindingId: string) => AssistantDialogueStatus;
+  send: (senderFrame: object, bindingId: string) => Promise<AssistantDialogueStatus>;
+  cancel: (senderFrame: object, bindingId?: string) => void;
+  revoke: () => void;
+}
+
+interface PreparedTurn {
+  draft: AssistantDraftInput;
+  binding: PendingPreview;
+  sources: Map<string, AssistantSource>;
+  stop?: () => void;
+  dispatched: boolean;
+}
+
+interface SentTurn {
+  turn: AssistantDialogueTurn;
+  sources: Map<string, AssistantSource>;
+}
+
+interface DialogueSession {
+  surface: AssistantSurface;
+  draft: string;
+  revision: number;
+  current?: PreparedTurn;
+  turns: Map<string, SentTurn>;
+  outcomes: Map<string, AssistantDialogueStatus>;
+}
+
+const DEFAULT_TURN_TIMEOUT_MS = 120_000;
+const STOPPED = Symbol('assistant turn stopped');
+
+const revokeCurrent = (session: DialogueSession): void => {
+  session.revision++;
+  const current = session.current;
+  session.current = undefined;
+  if (!current) {
+    return;
+  }
+  current.stop?.();
+  session.outcomes.set(current.binding.shown.bindingId, {
+    status: current.dispatched ? 'unknown' : 'denied',
+  });
+};
+
+const getHistory = (
+  session: DialogueSession,
+  ids: readonly string[],
+): SentTurn[] | undefined => {
+  const history: SentTurn[] = [];
+  for (const id of new Set(ids)) {
+    const previous = session.turns.get(id);
+    if (!previous?.turn.response) {
+      return undefined;
+    }
+    history.push(previous);
+  }
+  return history;
+};
+
+export const createAssistantDialogue = (
+  ports: AssistantDialoguePorts,
+): AssistantDialogue => {
+  let session: DialogueSession | undefined;
+
+  const revoke = (): void => {
+    if (session) {
+      revokeCurrent(session);
+      session = undefined;
+    }
+  };
+
+  const getSession = (): DialogueSession | undefined => {
+    const liveSurface = ports.getLiveSurface();
+    if (!liveSurface) {
+      revoke();
+      return undefined;
+    }
+    if (!session || !isSameAssistantSurface(session.surface, liveSurface)) {
+      revoke();
+      session = {
+        surface: { ...liveSurface },
+        draft: '',
+        revision: 0,
+        turns: new Map(),
+        outcomes: new Map(),
+      };
+    }
+    return session;
+  };
+
+  const sessionFor = (senderFrame: object): DialogueSession | undefined => {
+    const active = getSession();
+    return active?.surface.senderFrame === senderFrame ? active : undefined;
+  };
+
+  const updateDraft: AssistantDialogue['updateDraft'] = async (senderFrame, input) => {
+    const active = sessionFor(senderFrame);
+    if (!active) {
+      return undefined;
+    }
+    revokeCurrent(active);
+    const revision = active.revision;
+    const isCurrent = (): boolean =>
+      getSession() === active && active.revision === revision;
+    const draft = readDraftInput(input);
+    const recipient = getPinnedAssistantRecipient(ports.getRecipient);
+    if (!draft || !recipient || Buffer.byteLength(draft.text) > MAX_TURN_BYTES) {
+      return undefined;
+    }
+    const history = getHistory(active, draft.historyTurnIds ?? []);
+    if (!history) {
+      return undefined;
+    }
+    const refs = new Set<string>();
+    for (const ref of [draft.krRef, draft.transferRef]) {
+      if (ref !== undefined) {
+        refs.add(ref);
+      }
+    }
+    for (const previous of history) {
+      for (const ref of previous.sources.keys()) {
+        refs.add(ref);
+      }
+    }
+    const sources = await readDialogueSources(
+      active.surface,
+      refs,
+      ports.readSource,
+      isCurrent,
+    );
+    if (
+      !sources ||
+      !isCurrent() ||
+      (draft.krRef !== undefined && sources.get(draft.krRef)?.kind !== 'key-result') ||
+      !history.every((previous) => matchesDialogueSources(previous.sources, sources))
+    ) {
+      return undefined;
+    }
+    const currentRecipient = getPinnedAssistantRecipient(ports.getRecipient);
+    if (!currentRecipient || !isSameAssistantRecipient(recipient, currentRecipient)) {
+      return undefined;
+    }
+
+    const context = [];
+    const keyResult = draft.krRef && sources.get(draft.krRef);
+    if (keyResult && draft.krRef) {
+      context.push({ ref: draft.krRef, text: keyResult.text });
+    }
+    const binding = createAssistantBinding(
+      JSON.stringify({
+        input: draft.text,
+        context,
+        history: history.map(({ turn }) => turn),
+      }),
+      recipient,
+    );
+    if (!binding) {
+      return undefined;
+    }
+    active.draft = draft.text;
+    active.current = {
+      draft,
+      binding,
+      sources,
+      dispatched: false,
+    };
+    return { ...binding.shown, recipient: { ...recipient } };
+  };
+
+  const validateSources = async (
+    active: DialogueSession,
+    request: PreparedTurn,
+    isCurrent: () => boolean,
+  ): Promise<boolean> => {
+    const sources = await readDialogueSources(
+      active.surface,
+      request.sources.keys(),
+      ports.readSource,
+      isCurrent,
+    );
+    return !!sources && matchesDialogueSources(request.sources, sources);
+  };
+
+  const admitResponse = async (
+    active: DialogueSession,
+    request: PreparedTurn,
+    response: AssistantDialogueResponse,
+    isCurrent: () => boolean,
+  ): Promise<AssistantDialogueStatus> => {
+    const { bindingId, recipient } = request.binding.shown;
+    // Each registration crosses the admission boundary separately. A revoke can
+    // let that call finish, but prevents the next call and removes the reply.
+    for (const proposal of response.proposals) {
+      const valid = await validateSources(active, request, isCurrent);
+      if (!isCurrent() || !valid) {
+        return { status: 'failed', reason: 'invalid-response' };
+      }
+      await ports.registerOffered({
+        turnId: bindingId,
+        krRef: proposal.krRef,
+        quoteRef: { ...proposal.quoteRef },
+        value: proposal.value,
+        agent: { providerId: recipient.providerId, model: recipient.model },
+        offeredAtUtc: new Date().toISOString(),
+      });
+    }
+    return { status: 'sent' };
+  };
+
+  const dispatch = async (
+    active: DialogueSession,
+    request: PreparedTurn,
+    credential: string,
+    isCurrent: () => boolean,
+  ): Promise<void> => {
+    const { bindingId, recipient } = request.binding.shown;
+    const turn = { turnId: bindingId, input: request.draft.text };
+    active.turns.set(bindingId, { turn, sources: request.sources });
+    request.dispatched = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopped = new Promise<typeof STOPPED>((resolve) => {
+      request.stop = () => {
+        resolve(STOPPED);
+      };
+      timer = setTimeout(() => {
+        if (isCurrent()) {
+          revokeCurrent(active);
+        }
+      }, ports.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS);
+    });
+
+    let outcome: AssistantDialogueStatus = { status: 'unknown' };
+    let response: AssistantDialogueResponse | undefined;
+    try {
+      const raw: unknown = await Promise.race([
+        stopped,
+        ports.post(
+          { recipient: { ...recipient }, body: request.binding.bytes },
+          credential,
+        ),
+      ]);
+      if (raw === STOPPED || !isCurrent()) {
+        return;
+      }
+      const reply = readDialogueReply(
+        raw,
+        request.draft.text,
+        request.draft.krRef,
+        request.draft.transferRef === undefined,
+      );
+      if ('failure' in reply) {
+        outcome = reply.failure;
+      } else {
+        response = reply.response;
+        outcome = response.proposals.length
+          ? await admitResponse(active, request, response, isCurrent)
+          : (await validateSources(active, request, isCurrent))
+            ? { status: 'sent' }
+            : { status: 'failed', reason: 'invalid-response' };
+      }
+    } catch {
+      // A transport or registration exception cannot prove that the effect failed.
+      outcome = { status: 'unknown' };
+    } finally {
+      clearTimeout(timer);
+      request.stop = undefined;
+    }
+
+    if (isCurrent()) {
+      if (response && outcome.status === 'sent') {
+        active.turns.set(bindingId, {
+          turn: { ...turn, response },
+          sources: request.sources,
+        });
+      }
+      active.outcomes.set(bindingId, outcome);
+      active.current = undefined;
+    }
+  };
+
+  const send: AssistantDialogue['send'] = async (senderFrame, bindingId) => {
+    const active = sessionFor(senderFrame);
+    const known = active?.outcomes.get(bindingId);
+    if (known) {
+      return { ...known };
+    }
+    const request = active?.current;
+    if (!active || !request || request.binding.shown.bindingId !== bindingId) {
+      return { status: 'denied' };
+    }
+
+    active.outcomes.set(bindingId, { status: 'pending' });
+    const recipient = request.binding.shown.recipient;
+    const isCurrent = (): boolean =>
+      getSession() === active && active.current === request;
+    const credential = await readAssistantCredential(
+      ports.readCredential,
+      active.surface,
+      recipient,
+    );
+    const valid = credential && (await validateSources(active, request, isCurrent));
+    const pinned = getPinnedAssistantRecipient(ports.getRecipient);
+    if (!isCurrent()) {
+      return { status: 'denied' };
+    }
+    if (
+      !credential ||
+      !valid ||
+      !pinned ||
+      !isSameAssistantRecipient(recipient, pinned)
+    ) {
+      revokeCurrent(active);
+      return { status: 'denied' };
+    }
+    void dispatch(active, request, credential, isCurrent);
+    return { status: 'pending' };
+  };
+
+  return {
+    updateDraft,
+    send,
+    getAvailability: () => getAssistantAvailability(() => getSession()?.surface, ports),
+    getStatus: (senderFrame, bindingId) => ({
+      ...(sessionFor(senderFrame)?.outcomes.get(bindingId) ?? { status: 'denied' }),
+    }),
+    getDialogue: (senderFrame) => {
+      const active = sessionFor(senderFrame);
+      if (!active) {
+        return undefined;
+      }
+      return {
+        draft: active.draft,
+        turns: Array.from(active.turns.values(), ({ turn }) => structuredClone(turn)),
+      };
+    },
+    cancel: (senderFrame, bindingId) => {
+      const active = sessionFor(senderFrame);
+      if (
+        active &&
+        (bindingId === undefined || active.current?.binding.shown.bindingId === bindingId)
+      ) {
+        revokeCurrent(active);
+      }
+    },
+    revoke,
+  };
+};

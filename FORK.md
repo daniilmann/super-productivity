@@ -120,6 +120,17 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 
 - `FORK.md`
 - `electron/assistant-exchange/` — isolated consent window, preview and single-send broker.
+- `electron/assistant-exchange/assistant-binding.ts` — shared live surface, recipient,
+  credential and preview-byte checks for both kinds of exchange.
+- `electron/assistant-exchange/assistant-dialogue.ts`, `dialogue-provenance.ts` and
+  `dialogue-response.ts` in the same directory — trusted dialogue, source lineage,
+  bounded response parsing and admission of typed measurements. The existing C1
+  shows the dialogue and retains the latest permitted draft in memory for the same
+  parent and scope. No upstream files are changed for this dialogue.
+- `electron/assistant-dialogue.fork.test.cjs`,
+  `e2e/electron/assistant-dialogue.fork.spec.ts` and
+  `e2e/electron/assistant-dialogue-test-app.cjs` — Main contract and native C1
+  scenario using a synthetic adapter and a test-only parent window.
 - `electron/assistant-exchange/mac-keychain.ts` and
   `electron/assistant-exchange/native/mac-keychain.mm` — optional macOS main-process
   Keychain port for the pinned C1 recipient, with system presence for credential setup.
