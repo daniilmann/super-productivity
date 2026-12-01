@@ -22,7 +22,15 @@ require('ts-node').register({
 const { createAssistantKrCoordinator } = require(
   resolve(telos, 'src/app/assistant-kr-proposals.ts'),
 );
-const { canonicalJson, decodeRecord } = require(resolve(telos, 'src/core/records.ts'));
+const {
+  canonicalJson,
+  decodeAssistantKrRecord,
+  decodeRecord,
+  MAX_RECORD_BYTES,
+  MODEL_VERSION,
+} = require(resolve(telos, 'src/core/records.ts'));
+const { DECISION_PREFIX } = require(resolve(telos, 'src/core/assistant-kr-records.ts'));
+const { createMeasurementPackage } = require('./measurement-package.ts');
 
 const SCOPE = Object.freeze({
   profileId: 'owner-profile',
@@ -131,7 +139,7 @@ const { createAssistantExchange } = loadWithElectron('./host.ts', {
   },
 });
 
-async function openC1(t) {
+async function openC1(t, newId = randomUUID) {
   const parent = new TestWindow();
   const lifetime = new AbortController();
   const ownerTurns = new Map();
@@ -155,7 +163,7 @@ async function openC1(t) {
       return true;
     },
     now: () => AT,
-    newId: randomUUID,
+    newId,
   });
   const exchange = createAssistantExchange({
     getRecipient: () => RECIPIENT,
@@ -175,6 +183,17 @@ async function openC1(t) {
       return delivery.promise;
     },
     registerOffered: (offer) => coordinator.registerOffered(state.scope, offer),
+    validateMeasurementChoice: async (candidate, proposalId, approvedValue) => {
+      if (typeof coordinator.canPrepareApproval === 'function') {
+        return coordinator.canPrepareApproval(candidate, proposalId, approvedValue);
+      }
+      const token = await coordinator.prepareApproval(
+        candidate,
+        proposalId,
+        approvedValue,
+      );
+      return typeof token === 'string' && token.length > 0;
+    },
     readMeasurementSnapshot: async () => {
       const current = structuredClone(state.snapshot);
       const gate = state.snapshotGate;
@@ -669,4 +688,196 @@ test('two verified turns share the list and an unknown handoff is read by its or
   f.state.scope = { ...SCOPE, generation: SCOPE.generation + 1 };
   assert.equal(await f.c1.measurementStatus(ids[1]), undefined);
   assert.equal(f.reads.length, readCount);
+});
+
+const fixtureId = (index) => `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+test('C1 preview rejects oversized canonical decisions and accepts a correction at the record limit', async (t) => {
+  let id = 0;
+  const f = await openC1(t, () => fixtureId(++id));
+  assert.deepEqual((await deliver(f)).result, { status: 'sent' });
+  const [proposal] = await measurementRows(f);
+  const { proposalId } = proposal;
+  const { offered } = (await f.coordinator.readHistory(SCOPE)).find(
+    (entry) => entry.proposalId === proposalId,
+  );
+  const decisionKey = DECISION_PREFIX + proposalId;
+  const decisionBytes = (approvedValue) =>
+    canonicalJson({
+      kind: 'decision',
+      v: MODEL_VERSION,
+      ver: fixtureId(0),
+      at: AT,
+      proposalId,
+      lineId: offered.lineId,
+      offeredVer: offered.ver,
+      status: 'approved',
+      approvedValue,
+    });
+  // All fixture IDs use the same JSON width and the coordinator clock is fixed.
+  const valueBudget = MAX_RECORD_BYTES - Buffer.byteLength(decisionBytes(''));
+  const escapes = '"\\\n';
+  const escapeBytes = Buffer.byteLength(JSON.stringify(escapes)) - 2;
+  const boundary =
+    escapes.repeat(Math.floor(valueBudget / escapeBytes)) +
+    'x'.repeat(valueBudget % escapeBytes);
+  assert.equal(Buffer.byteLength(decisionBytes(boundary)), MAX_RECORD_BYTES);
+  assert.equal(decodeAssistantKrRecord(decisionKey, decisionBytes(boundary)).ok, true);
+
+  const multibyte = 'é'.repeat(131072);
+  const escaped = boundary + 'x';
+  assert.equal(Buffer.byteLength(multibyte), MAX_RECORD_BYTES);
+  assert.ok(Buffer.byteLength(escaped) <= valueBudget);
+  assert.equal(Buffer.byteLength(decisionBytes(escaped)), MAX_RECORD_BYTES + 1);
+
+  const previewValue = (approvedValue) =>
+    f.c1.previewMeasurements([{ proposalId, approvedValue }]);
+  const rejected = {};
+  let corrected;
+  for (const [label, value] of Object.entries({ multibyte, escaped })) {
+    assert.deepEqual(decodeAssistantKrRecord(decisionKey, decisionBytes(value)), {
+      ok: false,
+      reason: 'size',
+    });
+    rejected[label] = (await previewValue(value)) === undefined;
+    assert.deepEqual(f.attempts, []);
+    assert.deepEqual((await f.c1.dialogue()).measurementState.attempts, []);
+    corrected = await previewValue(boundary);
+    assert.ok(corrected?.bindingId, `No corrected preview after ${label} input`);
+    assert.equal(corrected.rows.length, 1);
+    assert.equal(corrected.rows[0].proposalId, proposalId);
+    assert.ok(corrected.rows[0].approvedValue === boundary);
+  }
+
+  // Only consent to the corrected, exactly maximal record.
+  const receipts = await f.c1.applyMeasurements(corrected);
+  assert.deepEqual(
+    receipts.map(({ proposalId, status }) => ({ proposalId, status })),
+    [{ proposalId, status: 'pending' }],
+  );
+  assert.equal(f.attempts.length, 1);
+  const stored = f.journal.get(SCOPE.lineId).get(decisionKey);
+  assert.equal(Buffer.byteLength(stored), MAX_RECORD_BYTES);
+  assert.ok(JSON.parse(stored).approvedValue === boundary);
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(rejected, { multibyte: true, escaped: true });
+});
+
+test('a line wipe observed during staggered snapshot reads blocks every package handoff', async () => {
+  const secondKr = `kr:${fixtureId(1)}`;
+  const offers = [KR, secondKr].map((krRef, index) => {
+    const value = VALUES[index];
+    const text = String(value);
+    const start = INPUT.indexOf(text);
+    return {
+      proposalId: fixtureId(index + 2),
+      turnId: fixtureId(4),
+      krRef,
+      quoteRef: { start, end: start + text.length },
+      value,
+    };
+  });
+  const offered = new Map(offers.map((offer) => [offer.proposalId, offer]));
+  const rows = offers.map(({ proposalId, krRef, value }) => ({
+    proposalId,
+    krRef,
+    approvedValue: String(value),
+  }));
+  const choices = rows.map(({ proposalId, approvedValue }) => ({
+    proposalId,
+    approvedValue,
+  }));
+  const secondRecord = { ...KR_RECORD, ver: fixtureId(5), statement: 'Measure quality' };
+  const secondSnapshot = { ...SNAPSHOT, bytes: canonicalJson(secondRecord) };
+  const changedKr = {
+    ...secondSnapshot,
+    bytes: canonicalJson({ ...secondRecord, ver: fixtureId(6) }),
+  };
+  const changedWipe = { ...secondSnapshot, wipeBytes: 'new-wipe' };
+
+  for (const { fresh, expectedRows, lineChanged } of [
+    { fresh: secondSnapshot, expectedRows: rows },
+    { fresh: changedKr, expectedRows: [rows[0]] },
+    { fresh: changedWipe, expectedRows: [], lineChanged: true },
+  ]) {
+    const calls = [];
+    let readSecond = async () => secondSnapshot;
+    const pack = createMeasurementPackage(
+      SCOPE,
+      {
+        validateMeasurementChoice: async (_scope, proposalId, approvedValue) =>
+          offered.has(proposalId) && !!approvedValue.trim(),
+        readMeasurementSnapshot: async (_scope, krRef) =>
+          krRef === KR ? SNAPSHOT : krRef === secondKr ? readSecond() : undefined,
+        applyMeasurement: async (request) => {
+          calls.push(request);
+          const { proposalId, attemptId } = request;
+          return { proposalId, attemptId, status: 'pending' };
+        },
+        readMeasurementAttempt: async () => undefined,
+      },
+      offered,
+      () => true,
+    );
+    let inconsistentPreview;
+    if (lineChanged) {
+      readSecond = async () => changedWipe;
+      inconsistentPreview = await pack.preview(choices);
+      readSecond = async () => secondSnapshot;
+    }
+    const preview = await pack.preview(choices);
+    assert.ok(preview?.bindingId);
+    assert.deepEqual(preview.rows, rows);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    readSecond = async () => {
+      entered.resolve();
+      await release.promise;
+      return fresh;
+    };
+    const applying = pack.apply(preview);
+    try {
+      assert.equal(
+        await Promise.race([
+          entered.promise.then(() => true),
+          applying.then(() => false),
+        ]),
+        true,
+        'Apply must recheck the second KR before handoff',
+      );
+      assert.deepEqual(calls, [], 'Both snapshot reads must settle before handoff');
+    } finally {
+      release.resolve();
+    }
+    const result = await applying;
+    if (lineChanged) {
+      assert.deepEqual(
+        {
+          previewIssued: inconsistentPreview !== undefined,
+          handedOff: calls.map(({ krRef }) => krRef),
+          attemptsIssued: pack.listAttempts().length,
+          receiptsIssued: result?.length ?? 0,
+        },
+        { previewIssued: false, handedOff: [], attemptsIssued: 0, receiptsIssued: 0 },
+      );
+    } else {
+      assert.deepEqual(
+        calls.map(({ proposalId, krRef, approvedValue }) => ({
+          proposalId,
+          krRef,
+          approvedValue,
+        })),
+        expectedRows,
+      );
+      assert.deepEqual(
+        result,
+        calls.map(({ proposalId, attemptId }) => ({
+          proposalId,
+          attemptId,
+          status: 'pending',
+        })),
+      );
+      assert.deepEqual(pack.listAttempts(), result);
+    }
+  }
 });

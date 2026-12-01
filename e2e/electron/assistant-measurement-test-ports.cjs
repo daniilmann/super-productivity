@@ -90,6 +90,17 @@ const createMeasurementTestPorts = (worktree) => {
         offered.push({ ...offer, proposalId });
         return proposalId;
       },
+      validateMeasurementChoice: async (candidate, proposalId, approvedValue) => {
+        if (typeof coordinator.canPrepareApproval === 'function') {
+          return coordinator.canPrepareApproval(candidate, proposalId, approvedValue);
+        }
+        const token = await coordinator.prepareApproval(
+          candidate,
+          proposalId,
+          approvedValue,
+        );
+        return typeof token === 'string' && token.length > 0;
+      },
       readMeasurementSnapshot: async (candidate, ref) =>
         inScope(candidate) && ref === krRef ? snapshot() : undefined,
       applyMeasurement: async (request) => {
