@@ -87,10 +87,28 @@ const getIndexHtmlWhenLoaded = async (
   pluginId: string,
 ): Promise<string | null> => {
   const indexHtml = service.getPluginIndexHtml(pluginId);
-  if (indexHtml || service.pluginStates().get(pluginId)?.status !== 'loading') {
+  if (indexHtml) return indexHtml;
+
+  const state = service.pluginStates().get(pluginId);
+  if (state?.status === 'loading') {
+    PluginLog.log(`Plugin ${pluginId} is still loading, waiting before opening index`);
+  } else if (
+    pluginId === JOURNAL_PLUGIN_ID &&
+    state?.isEnabled &&
+    state.status === 'not-loaded'
+  ) {
+    // Let startup reach `loading` if it has already entered activatePlugin.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const current = service.pluginStates().get(pluginId);
+    if (
+      current?.status !== 'loading' &&
+      !(current?.isEnabled && current.status === 'not-loaded')
+    ) {
+      return service.getPluginIndexHtml(pluginId);
+    }
+  } else {
     return indexHtml;
   }
-  PluginLog.log(`Plugin ${pluginId} is still loading, waiting before opening index`);
   await service.activatePlugin(pluginId);
   return service.getPluginIndexHtml(pluginId);
 };
