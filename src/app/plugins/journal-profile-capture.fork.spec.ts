@@ -89,7 +89,7 @@ const setup = ({
 } = {}): CaptureFixture => {
   const registeredBindings = new Set([BINDING]);
   const committed = new Map([[ADDRESS.key, current]]);
-  const appendStarted = deferred<void>();
+  const appendStarted = deferred<undefined>();
   let committedRequest: JournalCaptureRequestV1 | undefined;
   let delivered: DeliveryReceipt = NO_RECEIPT;
 
@@ -105,7 +105,7 @@ const setup = ({
     .createSpy<JournalCapturePorts['append']>('append')
     .and.callFake(async (binding, request) => {
       if (!isCaptureReady(binding)) return 'rejected';
-      appendStarted.resolve();
+      appendStarted.resolve(undefined);
       const result = await appendResult;
       if (result === 'committed') {
         committed.set(request.key, {

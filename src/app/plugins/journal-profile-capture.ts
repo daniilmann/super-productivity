@@ -15,7 +15,7 @@ type AppendResult = 'committed' | 'rejected' | 'unknown';
 export type JournalDeliveryEvidence = Pick<JournalReceiptV1, 'sync' | 'receipt'>;
 type CommittedSnapshot = { current: JournalCommittedValueV1; wipe: string | null };
 type JournalValue = NonNullable<ReturnType<typeof parseJournalValue>>;
-type ProvenOutcome = 'committed' | 'foreign' | 'unknown';
+type ProvenOutcome = 'committed' | 'rejected' | 'foreign' | 'unknown';
 type ReceiptResponder = (receipt: JournalReceiptV1) => void;
 
 export interface JournalCapturePorts {
@@ -194,7 +194,10 @@ export const createJournalCaptureV1 = (ports: JournalCapturePorts): JournalCaptu
     if (proof === 'committed' && attempt.appendStarted) {
       attempt.appendAddress = Object.freeze(copyAddress(request));
       attempt.outcome = REPLAYED;
-    } else if (proof === 'foreign' && exact) {
+    } else if (
+      (proof === 'rejected' && attempt.appendStarted) ||
+      (proof === 'foreign' && exact)
+    ) {
       attempt.outcome = REJECTED;
     }
   };
@@ -357,9 +360,16 @@ export const createJournalCaptureV1 = (ports: JournalCapturePorts): JournalCaptu
 
       const attempt = attempts.get(binding)?.get(address.requestId);
       if (attempt?.request.key === address.key && attempt.request.ver === address.ver) {
+        const before = attempt.outcome;
         await reconcile(binding, attempt, snapshot);
         if (!ports.isCaptureReady(binding)) return unavailable;
-        return { address, capture: attempt.outcome, current: snapshot.current };
+        const { current } =
+          attempt.outcome !== before
+            ? await readConfirmed(binding, address.key)
+            : snapshot;
+        return ports.isCaptureReady(binding)
+          ? { address, capture: attempt.outcome, current }
+          : unavailable;
       }
       return { address, capture: UNKNOWN, current: snapshot.current };
     },

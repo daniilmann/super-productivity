@@ -74,7 +74,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 11 | Keep web sync settings bound to an exclusively owned local area and confirm SuperSync credentials before admitting exchange | `src/main.ts`; `src/app/imex/sync/sync-config.service.ts`; `src/app/imex/sync/dialog-sync-cfg/dialog-sync-cfg.component.ts`; `src/app/imex/sync/super-sync-connect/super-sync-connect.service.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts` | permanent | `src/app/imex/sync/journal-profile-admission.fork.spec.ts`; `e2e/tests/sync/supersync-profile-binding.fork.spec.ts` |
 | 12 | Declare the optional journal profile V1 contract in `packages/plugin-api/src/journal-profile.ts` | `packages/plugin-api/src/types.ts`; `packages/plugin-api/src/index.ts` | permanent | Plugin API typecheck and local package declarations |
 | 13 | Stage verified web settings and preserve ordinary provider configuration | `src/app/imex/sync/sync-config.service.ts`; `src/app/op-log/sync-providers/{credential-store,provider-manager}.service.ts`; `packages/sync-providers/src/super-sync/super-sync.ts`; `src/assets/i18n/en.json`; generated `src/app/t.const.ts` | permanent | `src/app/imex/sync/web-journal-settings.service.fork.spec.ts` |
-| 14 | Bind journal capture to the durable append of its NgRx action | `src/app/op-log/capture/operation-log.effects.ts`; `src/app/plugins/plugin-user-persistence.service.ts` | permanent | `journal-profile-storage.fork.spec.ts`; `journal-profile-adapter.fork.spec.ts` |
+| 14 | Bind journal capture to the durable append of its NgRx action and settle old-area reservations before a web profile transition | `src/app/op-log/capture/operation-log.effects.ts`; `src/app/plugins/plugin-user-persistence.service.ts` | permanent | `journal-profile-storage.fork.spec.ts`; `journal-profile-adapter.fork.spec.ts`; `web-journal-append-reservations.fork.spec.ts` |
 | 15 | Acquire the singleton lock in the effective Electron profile and confirm the packaged renderer's persistent session | `electron/main.ts`; `electron/start-app.ts`; `electron/user-data-dir.ts`; `electron/main-window.ts`; `electron/preload.ts`; `electron/electronAPI.d.ts`; `electron/shared-with-frontend/ipc-events.const.ts` | permanent | `electron/journal-profile-binding.test.cjs`; `electron/user-data-dir.test.cjs` |
 
 ## Upstream change budget
@@ -148,6 +148,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 - `src/app/imex/sync/journal-profile-admission.ts` and `journal-profile-admission.fork.spec.ts`
 - `src/app/imex/sync/web-journal-profile.ts`, `web-journal-profile-store.ts`, and `web-journal-settings.service.ts`
+- `src/app/imex/sync/web-journal-append-reservations.fork.spec.ts`
 - `src/app/imex/sync/web-journal-config-projection.ts` and `src/app/op-log/sync-providers/journal-credential-transition.ts` — host-only commit and recovery for web sync settings.
 - `e2e/tests/sync/supersync-profile-binding.fork.spec.ts`
 

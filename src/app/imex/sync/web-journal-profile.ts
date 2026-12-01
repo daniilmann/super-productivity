@@ -39,6 +39,12 @@ interface SaveAttempt {
   restore: (backup: JournalSettingsBackup) => Promise<void>;
 }
 
+interface LocalAppendReservation {
+  areaId: string;
+  settled: Promise<boolean>;
+  reconcile: (stillOldArea: () => boolean) => Promise<boolean>;
+}
+
 export class WebJournalProfile {
   private readonly _owner = new BehaviorSubject(false);
   readonly ownership$ = this._owner.pipe(distinctUntilChanged());
@@ -58,7 +64,7 @@ export class WebJournalProfile {
   private _db?: Awaited<ReturnType<typeof openJournalAreaStore>>;
   private _attempt = 0;
   private _writes = Promise.resolve();
-  private readonly _localAppends = new Set<Promise<void>>();
+  private readonly _localAppends = new Set<LocalAppendReservation>();
 
   get canExchange(): boolean {
     return (
@@ -75,16 +81,37 @@ export class WebJournalProfile {
       : undefined;
   }
 
-  reserveLocalAppend(generation: string, outcome: Promise<unknown>): boolean {
-    if (!generation || this.captureGeneration !== generation) return false;
-    const settled = outcome
-      .then(
-        () => undefined,
-        () => undefined,
-      )
-      .finally(() => this._localAppends.delete(settled));
-    this._localAppends.add(settled);
+  reserveLocalAppend(
+    generation: string,
+    settled: Promise<boolean>,
+    reconcile: LocalAppendReservation['reconcile'],
+  ): boolean {
+    const areaId = this._area?.id;
+    if (!areaId || !generation || this.captureGeneration !== generation) return false;
+    const reservation = { areaId, settled: settled.catch(() => false), reconcile };
+    this._localAppends.add(reservation);
+    void reservation.settled.then((proven) => {
+      if (proven) this._localAppends.delete(reservation);
+    });
     return true;
+  }
+
+  private async _settleLocalAppends(attemptId: number): Promise<boolean> {
+    const reservations = [...this._localAppends];
+    // The effect needs OPERATION_LOG to finish. Only reconciliation takes it.
+    await Promise.all(reservations.map(({ settled }) => settled));
+    for (const reservation of reservations) {
+      if (!this._localAppends.has(reservation)) continue;
+      const stillOldArea = (): boolean =>
+        this._isCurrent(attemptId) &&
+        this._transitioning.value &&
+        this._area?.id === reservation.areaId;
+      if (!stillOldArea()) return false;
+      const proven = await reservation.reconcile(stillOldArea);
+      if (!stillOldArea()) return false;
+      if (proven) this._localAppends.delete(reservation);
+    }
+    return this._isCurrent(attemptId) && this._localAppends.size === 0;
   }
 
   get hasBoundSubject(): boolean {
@@ -167,7 +194,7 @@ export class WebJournalProfile {
     this._transitioning.next(true);
     this._admission.next(CLOSED);
     try {
-      if (this._localAppends.size) await Promise.all(this._localAppends);
+      if (this._localAppends.size && !(await this._settleLocalAppends(id))) return;
       const area = await this._serialize(async () => {
         const saved = this._area;
         if (!saved || !this._isCurrent(id)) return undefined;
@@ -207,7 +234,7 @@ export class WebJournalProfile {
     this._transitioning.next(true);
     this._admission.next(CLOSED);
     try {
-      if (this._localAppends.size) await Promise.all(this._localAppends);
+      if (this._localAppends.size && !(await this._settleLocalAppends(id))) return false;
       const area = await this._serialize(async () => {
         const current = this._area;
         if (!current || !this._isCurrent(id)) return undefined;

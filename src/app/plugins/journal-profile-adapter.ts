@@ -10,6 +10,7 @@ import { isReducerRejectedAction } from '../root-store/meta/reducer-failure-guar
 import {
   JournalAppendAddress,
   JournalAppendReservation,
+  JournalAppendResult,
   JournalAppendTracker,
 } from './journal-append-tracker';
 import {
@@ -19,7 +20,7 @@ import {
   JournalCaptureV1,
   JournalDeliveryEvidence,
 } from './journal-profile-capture';
-import { JOURNAL_WIPE_ID, JournalProfileStorage } from './journal-profile-storage';
+import { JournalProfileStorage, JournalSnapshotProof } from './journal-profile-storage';
 import { JOURNAL_PLUGIN_ID, parseJournalValue } from './journal-profile-value';
 import { MIN_PLUGIN_PERSIST_INTERVAL_MS } from './plugin-persistence.model';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
@@ -42,7 +43,10 @@ interface LocalAppend {
   request: Readonly<JournalCaptureRequestV1>;
   encoded: string;
   reservation: JournalAppendReservation;
+  previous: JournalSnapshotProof;
+  result?: JournalAppendResult;
   address?: JournalAppendAddress;
+  rejected?: boolean;
 }
 
 type CaptureAppends = Map<string, LocalAppend>;
@@ -63,7 +67,7 @@ export class JournalProfileAdapter {
   private readonly _turns = new Map<string, Promise<void>>();
   private readonly _lastDispatch = new Map<string, number>();
   // Keep the unresolved dispatches visible to other host registrations in this area.
-  private readonly _unresolved = new Map<string, Set<LocalAppend>>();
+  private readonly _unresolved = new Map<string, LocalAppend>();
 
   createCapture(origin: JournalCaptureOrigin): JournalCaptureV1 {
     const { binding, generation } = origin;
@@ -134,8 +138,7 @@ export class JournalProfileAdapter {
         snapshot.current.state === 'unread' ||
         snapshot.wipe === null ||
         !snapshot.isCurrent() ||
-        this._persistence.hasPendingWrite(id) ||
-        this._persistence.hasPendingWrite(JOURNAL_WIPE_ID)
+        this._unresolved.has(id)
       )
         return 'unknown';
       const { current, wipe } = snapshot;
@@ -157,16 +160,42 @@ export class JournalProfileAdapter {
 
       const action = upsertPluginUserData({ pluginUserData: { id, data: encoded } });
       const reservation = this._tracker.reserve(action);
-      if (!this._profile?.reserveLocalAppend(generation, reservation.result))
+      const previousSnapshot = {
+        seq: snapshot.seq,
+        encoded: snapshot.encoded,
+        wipeEncoded: snapshot.wipeEncoded,
+      };
+      const append: LocalAppend = {
+        request,
+        encoded,
+        reservation,
+        previous: previousSnapshot,
+      };
+      const settled = reservation.result.then((result) =>
+        this._observeResult(id, append, result),
+      );
+      if (
+        !this._profile?.reserveLocalAppend(generation, settled, (stillOldArea) =>
+          this._storage.locked(
+            async () =>
+              (await this._reconcileAppendLocked(id, append, stillOldArea)) !== 'unknown',
+          ),
+        )
+      ) {
+        this._tracker.release(action);
         return 'rejected';
-      const append: LocalAppend = { request, encoded, reservation };
+      }
       appends.set(request.requestId, append);
-      this._trackResult(id, append);
+      this._unresolved.set(id, append);
       this._lastDispatch.set(id, performance.now());
       this._persistence.dispatchJournalWrite(action);
       if (isReducerRejectedAction(action)) {
         this._tracker.release(action, { state: 'failed' });
-        return snapshot.isCurrent() ? 'rejected' : 'unknown';
+        if (snapshot.isCurrent()) {
+          append.rejected = true;
+          this._forgetUnresolved(id, append);
+          return 'rejected';
+        }
       }
       return append;
     });
@@ -177,20 +206,35 @@ export class JournalProfileAdapter {
     return result.state === 'committed' ? 'committed' : 'unknown';
   }
 
-  private _trackResult(id: string, append: LocalAppend): void {
-    const unresolved = this._unresolved.get(id) ?? new Set();
-    unresolved.add(append);
-    this._unresolved.set(id, unresolved);
-    void append.reservation.result.then((result) => {
-      if (result.state === 'committed') append.address = result;
-      if (result.state !== 'unknown') this._forgetUnresolved(id, append);
+  private _observeResult(
+    id: string,
+    append: LocalAppend,
+    result: JournalAppendResult,
+  ): boolean {
+    append.result = result;
+    if (result.state === 'committed') {
+      this._recordCommit(id, append, result);
+      return true;
+    }
+    return append.rejected === true;
+  }
+
+  private _recordCommit(
+    id: string,
+    append: LocalAppend,
+    address: JournalAppendAddress,
+  ): void {
+    append.address = address;
+    this._storage.rememberProof(id, {
+      ...append.previous,
+      encoded: append.encoded,
+      append: address,
     });
+    this._forgetUnresolved(id, append);
   }
 
   private _forgetUnresolved(id: string, append: LocalAppend): void {
-    const unresolved = this._unresolved.get(id);
-    unresolved?.delete(append);
-    if (!unresolved?.size) this._unresolved.delete(id);
+    if (this._unresolved.get(id) === append) this._unresolved.delete(id);
   }
 
   private _proveOutcome(
@@ -202,20 +246,7 @@ export class JournalProfileAdapter {
       if (!isCurrent()) return 'unknown';
       const id = journalId(request.key);
       const append = appends.get(request.requestId);
-      if (append) {
-        if (append.address) return 'committed';
-        const attempted = append.reservation.attempted;
-        if (!attempted) return 'unknown';
-        const entry = await this._storage.findOwnAppendLocked(
-          id,
-          append.encoded,
-          attempted,
-        );
-        if (!entry || !isCurrent()) return 'unknown';
-        append.address = { ...attempted, seq: entry.seq };
-        this._forgetUnresolved(id, append);
-        return 'committed';
-      }
+      if (append) return this._reconcileAppendLocked(id, append, isCurrent);
       const snapshot = await this._storage.readLocked(id);
       const current = snapshot?.current;
       if (
@@ -224,9 +255,7 @@ export class JournalProfileAdapter {
         current?.state !== 'value' ||
         current.ver !== request.ver ||
         current.value !== request.value ||
-        [...(this._unresolved.get(id) ?? [])].some(
-          ({ request: prior }) => prior.value === request.value,
-        )
+        this._unresolved.get(id)?.request.value === request.value
       )
         return 'unknown';
       const clientId = await this._client.loadCommittedClientId();
@@ -235,6 +264,45 @@ export class JournalProfileAdapter {
         (await this._storage.findOtherAppendLocked(id, snapshot.encoded, clientId));
       return other && snapshot.isCurrent() && isCurrent() ? 'foreign' : 'unknown';
     });
+  }
+
+  private async _reconcileAppendLocked(
+    id: string,
+    append: LocalAppend,
+    isCurrent: StillCurrent,
+  ): Promise<'committed' | 'rejected' | 'unknown'> {
+    if (!isCurrent() || !append.result) return 'unknown';
+    if (append.address) return 'committed';
+    if (append.rejected) return 'rejected';
+
+    const attempted = append.reservation.attempted;
+    const observed = attempted
+      ? await this._storage.observeOwnAppendLocked(id, append.encoded, attempted)
+      : 'absent';
+    const failed = observed === 'absent' && append.result.state === 'failed';
+    if (typeof observed === 'string' && !failed) return 'unknown';
+    const proof =
+      typeof observed === 'string'
+        ? append.previous
+        : { ...append.previous, encoded: append.encoded, append: observed };
+    const snapshot = await this._storage.readLocked(id, proof);
+    if (
+      !snapshot ||
+      snapshot.current.state === 'unread' ||
+      snapshot.wipe !== append.request.expectedWipe ||
+      !snapshot.isCurrent() ||
+      !isCurrent()
+    )
+      return 'unknown';
+
+    if (typeof observed !== 'string') {
+      this._recordCommit(id, append, observed);
+      return 'committed';
+    }
+    append.rejected = true;
+    this._storage.rememberProof(id, proof);
+    this._forgetUnresolved(id, append);
+    return 'rejected';
   }
 
   private async _publishReceipt<T>(
