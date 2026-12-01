@@ -145,6 +145,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/plugins/journal-{append-tracker,profile-adapter,profile-capture,profile-storage,profile-value}.ts`
 - `src/app/plugins/journal-profile-{adapter,capture,reconciliation,storage}.fork.spec.ts`
+- `src/app/plugins/journal-plugin-{runtime,legacy}.fork.spec.ts` and
+  `src/app/plugins/testing/journal-editor.fixtures.fork.spec.ts` — installed editor messaging, receipts and draft recovery.
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
