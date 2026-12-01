@@ -23,6 +23,9 @@ import {
   IDB_OPEN_RETRY_BASE_DELAY_MS,
 } from '../core/operation-log.const';
 import { IndexedDBOpenError } from '../core/errors/indexed-db-open.error';
+import { WeeklyRestoreReplayError } from '../../features/tasks/weekly-planning/weekly-restore-action';
+import { applyWeeklyRestoreArchives } from './weekly-restore-archive-transaction';
+import type { RestoreArchiveReplay } from './weekly-restore-evidence';
 
 /**
  * Minimal schema for archive-only database access.
@@ -248,6 +251,15 @@ export class ArchiveStoreService {
 
   async saveArchiveOld(data: ArchiveModel): Promise<void> {
     return this._saveToStore(STORE_NAMES.ARCHIVE_OLD, data);
+  }
+
+  async applyWeeklyRestore(replay: RestoreArchiveReplay): Promise<void> {
+    try {
+      await this._ensureInit();
+    } catch {
+      throw new WeeklyRestoreReplayError('weeklyRestoreArchiveUnavailable');
+    }
+    await applyWeeklyRestoreArchives(this._adapter, replay);
   }
 
   async hasArchiveYoung(): Promise<boolean> {

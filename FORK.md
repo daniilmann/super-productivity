@@ -77,6 +77,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 14 | Apply one accepted restore result to active tasks and both archives, checking both archive parts before deleting by ID | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/bulk-hydration.meta-reducer.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts`; `src/app/features/archive/task-archive.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `restore-task-conflict.integration.spec.ts` |
 | 15 | Measure the round trip around each sync download for the UTC interval | `src/app/op-log/sync/operation-log-download.service.ts` | permanent | `weekly-clock.fork.spec.ts`; `operation-log-download.service.spec.ts`; `save-state.service.fork.spec.ts` |
 | 16 | Validate public project batches, capture outcomes for surviving weekly tasks in the project, and check the captured branch before replay | `src/app/plugins/plugin-bridge.service.ts`; `src/app/root-store/meta/task-shared.actions.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-batch-update.reducer.ts`; `src/app/op-log/capture/operation-log.effects.ts`; `src/app/op-log/apply/operation-converter.util.ts`; `src/app/op-log/validation/validate-operation-payload.ts` | permanent | `weekly-task-plugin-bridge.fork.spec.ts`; `weekly-project-batch-replay.fork.spec.ts`; batch reducer, operation capture, converter and validator specs |
+| 17 | Persist the accepted weekly restore result with the reducer checkpoint and commit each archive part together with its completion marker | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/features/archive/task-archive.service.ts`; `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/op-log/persistence/archive-store.service.ts`; `src/app/op-log/persistence/operation-log-store.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `operation-log-hydrator.retry.integration.spec.ts`; `archive-duplicate-replay.integration.spec.ts` |
 
 ## Upstream change budget
 
@@ -148,7 +149,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.
 - `src/app/op-log/apply/bulk-weekly-restore.ts` — archive projection and results scoped to the successful reducer pass.
 - `src/app/root-store/meta/task-shared-meta-reducers/weekly-restore-active.ts` — exact active changes from the accepted restore result.
-- `src/app/features/archive/weekly-restore-archive.ts` — archive preflight and exact per-part removal by ID.
+- `src/app/features/archive/weekly-restore-archive.ts` — archive projections and exact per-part removal by ID.
+- `src/app/op-log/persistence/weekly-restore-evidence.ts` — binds the bulk result to the persisted operation and its SHA-256 digest.
+- `src/app/op-log/persistence/weekly-restore-archive-transaction.ts` — checks unfinished archive parts and commits each part with its completion marker.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
 - `src/app/op-log/validation/weekly-planning-validation.ts` — stored weekly field validation for task slices and whole snapshots.

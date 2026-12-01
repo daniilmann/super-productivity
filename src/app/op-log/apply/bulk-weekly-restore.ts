@@ -11,6 +11,7 @@ import {
   requireRestoreApplication,
   WeeklyRestoreReplayError,
   withRestoreApplication,
+  withRestoreArchiveReplay,
 } from '../../features/tasks/weekly-planning/weekly-restore-action';
 import {
   applyAcceptedRestore,
@@ -24,6 +25,8 @@ import {
   extractActionPayload,
   type Operation,
 } from '../core/operation.types';
+import type { ApplyOperationsOptions } from '../core/types/apply.types';
+import { withStagedRestores } from '../persistence/weekly-restore-evidence';
 import { convertOpToAction } from './operation-converter.util';
 
 type AffectsArchive = (action: Action) => boolean;
@@ -134,13 +137,27 @@ interface PreparedWeeklyRestore {
   window: RemoteApplyWindowPort;
   dispatch: (bulkAction: Action, run: () => void) => void;
   operationToAction: typeof convertOpToAction;
+  onReducersCommitted?: ApplyOperationsOptions['onReducersCommitted'];
 }
 
 export const prepareWeeklyRestoreReplay = async (
   window: RemoteApplyWindowPort,
   readArchives: () => Promise<RestoreArchives>,
-  affectsArchive: AffectsArchive,
+  {
+    options,
+    affectsArchive,
+  }: { options: ApplyOperationsOptions; affectsArchive: AffectsArchive },
 ): Promise<PreparedWeeklyRestore> => {
+  const { skipReducerDispatch, onReducersCommitted } = options;
+  if (skipReducerDispatch) {
+    return {
+      window,
+      dispatch: (_action, run) => {
+        run();
+      },
+      operationToAction: (op) => archiveReplayAction(op, true),
+    };
+  }
   window.startApplyingRemoteOps();
   let archives: RestoreArchives | undefined;
   try {
@@ -173,10 +190,24 @@ export const prepareWeeklyRestoreReplay = async (
         createPass = previous;
       }
     },
-    operationToAction: (op: Operation): ReturnType<typeof convertOpToAction> => {
-      const action = convertOpToAction(op);
-      const result = committed.get(op.id);
-      return result ? withRestoreApplication(action, result) : action;
-    },
+    operationToAction: (op) =>
+      archiveReplayAction(op, !!onReducersCommitted, committed.get(op.id)),
+    onReducersCommitted:
+      onReducersCommitted &&
+      ((ops, failures) =>
+        withStagedRestores(ops, committed, () => onReducersCommitted(ops, failures))),
   };
+};
+
+const archiveReplayAction = (
+  op: Operation,
+  checkpointed: boolean,
+  application?: RestoreApplication,
+): ReturnType<typeof convertOpToAction> => {
+  const action = convertOpToAction(op);
+  if (!isAcceptedRestoreAction(action)) return action;
+  if (checkpointed) return withRestoreArchiveReplay(action, { op, mode: 'checkpoint' });
+  return application
+    ? withRestoreArchiveReplay(action, { op, mode: 'direct', application })
+    : action;
 };

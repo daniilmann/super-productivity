@@ -88,6 +88,7 @@ import {
 } from './rebase-pending-local-ops.util';
 import { acknowledgeOperations } from './acknowledge-operations.util';
 import { ReceiptStore } from '../../plugins/save-confirmation/receipt-store';
+import { persistStagedRestore } from './weekly-restore-evidence';
 
 export interface MixedSourceOperationBatch {
   ops: readonly Operation[];
@@ -1338,12 +1339,8 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
     this._invalidateUnsyncedCache();
   }
 
-  /**
-   * Atomically records reducer completion and merges the corresponding clocks.
-   * A committed reducer must never be durable without its clock: that would let
-   * the next local operation be causally older than state already visible in
-   * NgRx. The in-memory cache is updated only after the transaction commits.
-   */
+  // Commit reducer status, restore evidence and clocks together. Updating the
+  // clock cache after commit keeps the next local operation causally ordered.
   async markReducersCommittedAndMergeClocks(
     seqs: number[],
     ops: Operation[],
@@ -1377,13 +1374,15 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           SINGLETON_KEY,
         );
 
-        for (const seq of seqs) {
+        for (const [index, seq] of seqs.entries()) {
           const entry = await tx.get<StoredOperationLogEntry>(STORE_NAMES.OPS, seq);
           if (entry?.applicationStatus !== 'pending') {
             throw new Error(
               `Reducer checkpoint requires pending remote operation at seq ${seq}.`,
             );
           }
+          const restore = persistStagedRestore(tx, ops[index], entry);
+          if (restore) await restore;
           entry.applicationStatus = 'archive_pending';
           await tx.put(STORE_NAMES.OPS, entry);
         }

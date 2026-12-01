@@ -1,10 +1,6 @@
 import type { ArchiveDbAdapter } from '../../core/persistence/archive-db-adapter.service';
 import type { TaskArchive } from '../tasks/task.model';
-import { WeeklyRestoreReplayError } from '../tasks/weekly-planning/weekly-restore-action';
-import {
-  archiveMatchesRestoreInput,
-  type RestoreApplication,
-} from '../tasks/weekly-planning/weekly-restore-plan';
+import type { RestoreApplication } from '../tasks/weekly-planning/weekly-restore-plan';
 import type { ArchiveModel } from './archive.model';
 
 export interface RestoreArchives {
@@ -13,6 +9,9 @@ export interface RestoreArchives {
 }
 
 const emptyTasks: TaskArchive = { ids: [], entities: {} };
+
+export const archiveTasks = (archive: ArchiveModel | undefined): TaskArchive =>
+  archive?.task ?? emptyTasks;
 
 const loadArchivePair = (
   archive: ArchiveDbAdapter,
@@ -23,10 +22,10 @@ export const readRestoreArchives = async (
   archive: ArchiveDbAdapter,
 ): Promise<RestoreArchives> => {
   const [young, old] = await loadArchivePair(archive);
-  return { young: young?.task ?? emptyTasks, old: old?.task ?? emptyTasks };
+  return { young: archiveTasks(young), old: archiveTasks(old) };
 };
 
-const removeRestoreIds = (
+export const removeRestoreIds = (
   tasks: TaskArchive,
   application: RestoreApplication,
   part: keyof RestoreArchives,
@@ -51,31 +50,3 @@ export const projectRestoreArchives = (
   young: removeRestoreIds(young, application, 'young'),
   old: removeRestoreIds(old, application, 'old'),
 });
-
-// The caller holds TASK_ARCHIVE for this complete read/check/write sequence.
-export const writeRestoreArchives = async (
-  archive: ArchiveDbAdapter,
-  application: RestoreApplication,
-): Promise<void> => {
-  try {
-    const [young, old] = await loadArchivePair(archive);
-    const before = { young: young?.task ?? emptyTasks, old: old?.task ?? emptyTasks };
-    if (
-      !archiveMatchesRestoreInput(before.young, application, 'young') ||
-      !archiveMatchesRestoreInput(before.old, application, 'old')
-    ) {
-      throw new WeeklyRestoreReplayError('weeklyRestoreArchiveChanged');
-    }
-
-    const after = projectRestoreArchives(before, application);
-    if (young && after.young !== before.young) {
-      await archive.saveArchiveYoung({ ...young, task: after.young });
-    }
-    if (old && after.old !== before.old) {
-      await archive.saveArchiveOld({ ...old, task: after.old });
-    }
-  } catch (error) {
-    if (error instanceof WeeklyRestoreReplayError) throw error;
-    throw new WeeklyRestoreReplayError('weeklyRestoreArchiveUnavailable');
-  }
-};

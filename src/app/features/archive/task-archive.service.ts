@@ -19,8 +19,8 @@ import { plannerFeatureKey } from '../planner/store/planner.reducer';
 import { TODAY_TAG } from '../tag/tag.const';
 import { LockService } from '../../op-log/sync/lock.service';
 import { LOCK_NAMES } from '../../op-log/core/operation-log.const';
-import type { RestoreApplication } from '../tasks/weekly-planning/weekly-restore-plan';
-import { readRestoreArchives, writeRestoreArchives } from './weekly-restore-archive';
+import type { RestoreArchiveReplay } from '../../op-log/persistence/weekly-restore-evidence';
+import { readRestoreArchives } from './weekly-restore-archive';
 
 // Normalize timeSpentOnDay at the data boundary so all consumers can trust the
 // invariant: timeSpentOnDay is always a valid object, never undefined. This mirrors
@@ -134,9 +134,9 @@ export class TaskArchiveService {
     );
   }
 
-  applyRestoreArchives(application: RestoreApplication): Promise<void> {
+  applyRestoreArchives(replay: RestoreArchiveReplay): Promise<void> {
     return this._runTaskArchiveMutation(() =>
-      writeRestoreArchives(this.archiveDbAdapter, application),
+      this.archiveDbAdapter.applyWeeklyRestore(replay),
     );
   }
 

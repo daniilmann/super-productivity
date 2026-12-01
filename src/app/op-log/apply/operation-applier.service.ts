@@ -130,11 +130,11 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
       ? CALLER_MANAGED_REMOTE_APPLY_WINDOW
       : this.hydrationState;
     const weeklyRestore =
-      !isLocalHydration && !options.skipReducerDispatch && hasAcceptedRestoreOps(ops)
+      !isLocalHydration && hasAcceptedRestoreOps(ops)
         ? await prepareWeeklyRestoreReplay(
             remoteApplyWindow,
             () => this.injector.get(TaskArchiveService).readRestoreArchives(),
-            isArchiveAffectingAction,
+            { options, affectsArchive: isArchiveAffectingAction },
           )
         : undefined;
     const result = await replayOperationBatch({
@@ -180,7 +180,7 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
       },
       onReducersCommitted: async (committedOps, failures) => {
         onRemoteReducersCommitted?.(committedOps);
-        await options.onReducersCommitted?.(committedOps, failures);
+        await (weeklyRestore ?? options).onReducersCommitted?.(committedOps, failures);
       },
       onArchiveSideEffectError: ({ op, processedCount, error }) => {
         OpLog.err(

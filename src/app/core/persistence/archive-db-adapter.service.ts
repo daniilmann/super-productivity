@@ -76,6 +76,12 @@ export class ArchiveDbAdapter {
     return this._archiveStore.saveArchiveOld(data);
   }
 
+  applyWeeklyRestore(
+    replay: Parameters<ArchiveStoreService['applyWeeklyRestore']>[0],
+  ): Promise<void> {
+    return this._archiveStore.applyWeeklyRestore(replay);
+  }
+
   /**
    * Atomically saves both archiveYoung and archiveOld in a single transaction.
    *

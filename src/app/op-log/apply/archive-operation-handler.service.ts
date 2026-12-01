@@ -29,7 +29,7 @@ import { selectAllTagIds } from '../../features/tag/store/tag.reducer';
 import { dropDeletedTagsFromArchivedTasks } from './drop-deleted-tags-from-archived-tasks';
 import {
   isAcceptedRestoreAction,
-  requireRestoreApplication,
+  requireRestoreArchiveReplay,
 } from '../../features/tasks/weekly-planning/weekly-restore-action';
 
 /**
@@ -276,7 +276,7 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
   private async _handleRestoreTask(action: PersistentAction): Promise<void> {
     if (isAcceptedRestoreAction(action)) {
       await this._getTaskArchiveService().applyRestoreArchives(
-        requireRestoreApplication(action),
+        requireRestoreArchiveReplay(action),
       );
       return;
     }
