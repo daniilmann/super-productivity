@@ -7,6 +7,7 @@ import {
 import type {
   JournalDraftGrantV1,
   JournalDraftOperationV1,
+  JournalDraftReportV1,
   JournalProfileBindingV1,
 } from '../../../packages/plugin-api/src/journal-profile';
 import { uuidv7 } from '../util/uuid-v7';
@@ -84,26 +85,21 @@ const reserveDraft = async (
   };
 };
 
-const waitForCommit = (tx: IDBTransaction): Promise<void> =>
-  new Promise((resolve, reject) => {
-    tx.addEventListener(
-      'complete',
-      () => {
-        resolve();
-      },
-      { once: true },
-    );
-    tx.addEventListener(
-      'abort',
-      () => {
-        reject(tx.error ?? new Error('Draft transaction aborted'));
-      },
-      { once: true },
-    );
+const waitForOutcome = (tx: IDBTransaction): Promise<JournalDraftReportV1> =>
+  new Promise((resolve) => {
+    for (const outcome of ['complete', 'abort'] as const) {
+      tx.addEventListener(
+        outcome,
+        () => {
+          resolve(outcome);
+        },
+        { once: true },
+      );
+    }
   });
 
 describe('journal drafts in a paused local area', () => {
-  it('writes before sync, settles through an ordinary pause and reopens the draft', async () => {
+  const checkDraftAcrossPause = async (outcome: 'complete' | 'abort'): Promise<void> => {
     const profile = new WebJournalProfile();
     const db = await openJournalAreaStore();
     const previous = await db.get('profile', 'area');
@@ -153,20 +149,20 @@ describe('journal drafts in a paused local area', () => {
       expect(original.forward()).toBeUndefined();
       const write = await reserveDraft(original, { kind: 'write', key });
       const tx = write.consume();
-      let completed = false;
-      tx.addEventListener(
-        'complete',
-        () => {
-          completed = true;
-        },
-        { once: true },
-      );
-      const committed = waitForCommit(tx);
+      let observed: JournalDraftReportV1 | undefined;
+      const finished = waitForOutcome(tx).then((result) => {
+        observed = result;
+        return result;
+      });
       tx.objectStore('drafts').put(draft, key);
 
+      let resumeSave!: (idle: boolean) => void;
+      const barrier = new Promise<boolean>((resolve) => {
+        resumeSave = resolve;
+      });
       const drain = jasmine.createSpy('ordinary settings save').and.callFake(() => {
-        expect(completed).toBeTrue();
-        return Promise.resolve(true);
+        expect(observed).toBe(outcome);
+        return barrier;
       });
       const paused = profile.save({
         drain,
@@ -182,25 +178,29 @@ describe('journal drafts in a paused local area', () => {
       });
       expect(drain).not.toHaveBeenCalled();
 
-      await committed;
+      const { api } = original;
+      const { binding, grant } = write;
+      expect(await api.releaseJournalDraftGrant(binding, grant)).toBe('pending');
+      expect(await api.reportJournalDraftGrant(binding, grant, outcome)).toBe('pending');
+      if (outcome === 'abort') tx.abort();
+      expect(await finished).toBe(outcome);
+      expect(await api.releaseJournalDraftGrant(binding, grant)).toBe('settled');
+      expect(await api.reportJournalDraftGrant(binding, grant, outcome)).toBe('settled');
+
+      resumeSave(true);
       expect(await paused).toBeTrue();
       expect(drain).toHaveBeenCalledTimes(1);
       expect(profile.canExchange).toBeFalse();
-      expect(
-        await original.api.reportJournalDraftGrant(
-          write.binding,
-          write.grant,
-          'complete',
-        ),
-      ).toBe('unknown');
+      expect(await api.releaseJournalDraftGrant(binding, grant)).toBe('unknown');
+      expect(await api.reportJournalDraftGrant(binding, grant, outcome)).toBe('unknown');
       original.close();
       reopened = openEditor();
       const read = await reserveDraft(reopened, { kind: 'read', key });
       expect(read.binding).not.toBe(write.binding);
       const readTx = read.consume();
       const result: IDBRequest<unknown> = readTx.objectStore('drafts').get(key);
-      await waitForCommit(readTx);
-      expect(result.result).toEqual(draft);
+      expect(await waitForOutcome(readTx)).toBe('complete');
+      expect(result.result).toEqual(outcome === 'complete' ? draft : undefined);
       expect(
         await reopened.api.reportJournalDraftGrant(read.binding, read.grant, 'complete'),
       ).toBe('settled');
@@ -212,5 +212,11 @@ describe('journal drafts in a paused local area', () => {
       else await db.delete('profile', 'area');
       db.close();
     }
-  });
+  };
+
+  it('settles a completed draft during an ordinary pause and reopens its value', () =>
+    checkDraftAcrossPause('complete'));
+
+  it('settles an aborted draft during an ordinary pause without restoring its value', () =>
+    checkDraftAcrossPause('abort'));
 });

@@ -78,6 +78,9 @@ export class JournalDraftGrants {
       generation: string,
       settled: Promise<boolean>,
     ) => boolean,
+    private readonly _canSettleDuringTransition: (
+      binding: JournalProfileBindingV1,
+    ) => boolean,
   ) {}
 
   async open(binding: JournalProfileBindingV1): Promise<JournalDraftConnectionV1 | null> {
@@ -161,7 +164,7 @@ export class JournalDraftGrants {
     binding: JournalProfileBindingV1,
     token: JournalDraftGrantV1,
   ): Promise<JournalDraftSettlementV1> {
-    const grant = this._generation(binding) ? this._getGrant(binding, token) : undefined;
+    const grant = this._getSettlementGrant(binding, token);
     if (!grant) return Promise.resolve('unknown');
     if (grant.state === 'started') return Promise.resolve('pending');
     if (grant.state === 'available') grant.state = 'released';
@@ -173,7 +176,7 @@ export class JournalDraftGrants {
     token: JournalDraftGrantV1,
     outcome: JournalDraftReportV1,
   ): Promise<JournalDraftSettlementV1> {
-    const grant = this._generation(binding) ? this._getGrant(binding, token) : undefined;
+    const grant = this._getSettlementGrant(binding, token);
     if (grant?.state === 'started') return Promise.resolve('pending');
     if (!grant || grant.state === 'available' || grant.state === 'released')
       return Promise.resolve('unknown');
@@ -201,6 +204,20 @@ export class JournalDraftGrants {
   ): Grant | undefined {
     const grant = this._grants.get(token);
     return grant?.connection.binding === binding ? grant : undefined;
+  }
+
+  private _getSettlementGrant(
+    binding: JournalProfileBindingV1,
+    token: JournalDraftGrantV1,
+  ): Grant | undefined {
+    const grant = this._getGrant(binding, token);
+    if (!grant) return undefined;
+    if (this._generation(binding)) return grant;
+    return grant.state !== 'available' &&
+      grant.state !== 'released' &&
+      this._canSettleDuringTransition(binding)
+      ? grant
+      : undefined;
   }
 
   private _reserve(generation: string): (() => void) | undefined {

@@ -9,10 +9,7 @@ import type {
   JournalReceiptV1,
   JournalViewApiV1,
 } from '../../../packages/plugin-api/src/journal-profile';
-import {
-  NATIVE_JOURNAL_PROFILE,
-  WEB_JOURNAL_PROFILE,
-} from '../imex/sync/web-journal-profile';
+import { WEB_JOURNAL_PROFILE } from '../imex/sync/web-journal-profile';
 import type { PluginInstance } from './plugin-api.model';
 import { JournalDraftGrants } from './journal-draft-grants';
 import { JournalProfileAdapter } from './journal-profile-adapter';
@@ -60,9 +57,7 @@ const REJECTED: JournalCaptureOutcomeV1 = {
 
 @Injectable({ providedIn: 'root' })
 export class JournalPluginRuntime {
-  private readonly _profile =
-    inject(WEB_JOURNAL_PROFILE, { optional: true }) ??
-    inject(NATIVE_JOURNAL_PROFILE, { optional: true });
+  private readonly _profile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private readonly _adapter = inject(JournalProfileAdapter);
   private readonly _documents = new WeakMap<Document, JournalDocumentRegistration>();
   private readonly _messages = new Map<
@@ -95,10 +90,13 @@ export class JournalPluginRuntime {
     };
     const findView = (binding: JournalProfileBindingV1): ViewBinding | undefined =>
       view?.token === binding && view.isCurrent() ? view : undefined;
+    const canSettleDrafts = (): boolean =>
+      !!view && isCurrent() && this._profile?.settlingDraftGeneration === view.generation;
     const drafts = new JournalDraftGrants(
       (binding) => findView(binding)?.generation,
       (generation, settled) =>
         this._profile?.reserveLocalAppend(generation, settled, () => settled) === true,
+      (binding) => view?.token === binding && canSettleDrafts(),
     );
     const registration: JournalDocumentRegistration = {
       api: {
@@ -106,7 +104,7 @@ export class JournalPluginRuntime {
           const captureGeneration = this._profile?.captureGeneration;
           const generation = captureGeneration ?? this._profile?.pausedDraftGeneration;
           if (!isCurrent() || !generation) {
-            revokeView();
+            if (!canSettleDrafts()) revokeView();
             return Promise.resolve({ version: 1, state: 'closed', reason: 'scope' });
           }
           const current = getView(generation);

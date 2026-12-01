@@ -161,7 +161,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 - `src/app/imex/sync/journal-profile-admission.ts` and `journal-profile-admission.fork.spec.ts`
 - `src/app/imex/sync/web-journal-profile.ts`, `web-journal-profile-store.ts`, `web-journal-settings.service.ts`, and `web-journal-settings.token.ts`
-- `src/app/imex/sync/native-journal-profile.setup.ts` — lazy setup for the Electron draft area using the packaged renderer’s ownership confirmation.
+- `src/app/imex/sync/native-journal-profile.setup.ts` — lazy setup of the shared journal settings and profile providers after the packaged Electron renderer confirms ownership.
 - `src/app/imex/sync/web-journal-append-reservations.fork.spec.ts`
 - `src/app/imex/sync/web-journal-config-projection.ts` and `src/app/op-log/sync-providers/journal-credential-transition.ts` — host-only commit and recovery for web sync settings.
 - `e2e/tests/sync/supersync-profile-binding.fork.spec.ts`

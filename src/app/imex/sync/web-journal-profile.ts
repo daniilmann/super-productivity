@@ -64,6 +64,7 @@ export class WebJournalProfile {
   private _db?: Awaited<ReturnType<typeof openJournalAreaStore>>;
   private _attempt = 0;
   private _pausedGeneration?: string;
+  private _settlingDraftGeneration?: string;
   private _writes = Promise.resolve();
   private readonly _localAppends = new Set<LocalAppendReservation>();
 
@@ -88,6 +89,11 @@ export class WebJournalProfile {
     return this._owner.value && !this._transitioning.value && proven
       ? this._pausedGeneration
       : undefined;
+  }
+
+  get settlingDraftGeneration(): string | undefined {
+    // Only the outcomes of existing draft transactions cross the pause.
+    return this._settlingDraftGeneration;
   }
 
   reserveLocalAppend(
@@ -202,8 +208,7 @@ export class WebJournalProfile {
   ): Promise<void> {
     if (!this._owner.value) return;
     const id = ++this._attempt;
-    this._transitioning.next(true);
-    this._admission.next(CLOSED);
+    this._beginTransition();
     let settled = false;
     try {
       if (this._localAppends.size && !(await this._settleLocalAppends(id))) return;
@@ -246,8 +251,7 @@ export class WebJournalProfile {
     const assertCurrent = (): void => {
       this._assertCurrent(id);
     };
-    this._transitioning.next(true);
-    this._admission.next(CLOSED);
+    this._beginTransition();
     let settled = false;
     try {
       if (this._localAppends.size && !(await this._settleLocalAppends(id))) return false;
@@ -311,9 +315,19 @@ export class WebJournalProfile {
     }
   }
 
+  private _beginTransition(): void {
+    if (!this._transitioning.value) {
+      this._settlingDraftGeneration =
+        this.captureGeneration ?? this.pausedDraftGeneration;
+    }
+    this._transitioning.next(true);
+    this._admission.next(CLOSED);
+  }
+
   private _finishTransition(id: number, settled: boolean): void {
     if (!this._isCurrent(id)) return;
     this._pausedGeneration = settled ? crypto.randomUUID() : undefined;
+    this._settlingDraftGeneration = undefined;
     this._transitioning.next(false);
   }
 
@@ -425,15 +439,3 @@ export class WebJournalProfile {
 export const WEB_JOURNAL_PROFILE = new InjectionToken<WebJournalProfile>(
   'web journal profile',
 );
-export const NATIVE_JOURNAL_PROFILE = new InjectionToken<WebJournalProfile>(
-  'native journal profile',
-);
-
-export const startWebJournalProfile = async (
-  isWeb: boolean,
-): Promise<WebJournalProfile | null> => {
-  if (!isWeb) return null;
-  const profile = new WebJournalProfile();
-  await profile.start().catch(() => undefined);
-  return profile;
-};

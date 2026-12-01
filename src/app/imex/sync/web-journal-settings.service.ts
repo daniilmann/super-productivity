@@ -32,8 +32,8 @@ import { SyncWrapperService } from './sync-wrapper.service';
 import { WEB_JOURNAL_SETTINGS } from './web-journal-settings.token';
 import {
   JournalCredential,
-  startWebJournalProfile,
   WEB_JOURNAL_PROFILE,
+  WebJournalProfile,
 } from './web-journal-profile';
 import {
   JournalPublicSettings,
@@ -343,18 +343,23 @@ class WebJournalSyncCycleGuard extends SyncCycleGuardService {
 export const webJournalSettingsProviders = async (
   isWeb: boolean,
 ): Promise<ApplicationConfig['providers']> => {
-  const profile = await startWebJournalProfile(isWeb);
-  if (!profile) return [];
-  return [
-    { provide: WEB_JOURNAL_PROFILE, useValue: profile },
-    WebJournalSettingsService,
-    { provide: WEB_JOURNAL_SETTINGS, useExisting: WebJournalSettingsService },
-    WebJournalConfigProjection,
-    { provide: META_REDUCERS, useValue: journalConfigProjection, multi: true },
-    { provide: StateSnapshotService, useClass: WebJournalStateSnapshot },
-    { provide: SyncCycleGuardService, useClass: WebJournalSyncCycleGuard },
-    provideAppInitializer(() => {
-      inject(WebJournalSettingsService);
-    }),
-  ];
+  if (!isWeb) return [];
+  const profile = new WebJournalProfile();
+  await profile.start().catch(() => undefined);
+  return journalSettingsProviders(profile);
 };
+
+export const journalSettingsProviders = (
+  profile: WebJournalProfile,
+): ApplicationConfig['providers'] => [
+  { provide: WEB_JOURNAL_PROFILE, useValue: profile },
+  WebJournalSettingsService,
+  { provide: WEB_JOURNAL_SETTINGS, useExisting: WebJournalSettingsService },
+  WebJournalConfigProjection,
+  { provide: META_REDUCERS, useValue: journalConfigProjection, multi: true },
+  { provide: StateSnapshotService, useClass: WebJournalStateSnapshot },
+  { provide: SyncCycleGuardService, useClass: WebJournalSyncCycleGuard },
+  provideAppInitializer(() => {
+    inject(WebJournalSettingsService);
+  }),
+];
