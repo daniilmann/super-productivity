@@ -60,14 +60,17 @@ export const createC1Drafts = ({
   let attemptedRead = false;
   let reading: Promise<AssistantC1Draft> | undefined;
   let replacementPending = false;
-  let warning: Exclude<AssistantC1DraftWarning, 'replace-required'> | undefined =
+  let failedSaveVersion: number | undefined;
+  let warning: 'read-failed' | 'unavailable' | undefined =
     store || memory ? undefined : 'unavailable';
   const excludedHistory = new Set<string>();
 
-  const getWarning = (): AssistantC1DraftWarning | undefined =>
-    replacementPending && admitted?.version === inputVersion
-      ? 'replace-required'
-      : warning;
+  const getWarning = (): AssistantC1DraftWarning | undefined => {
+    if (replacementPending && admitted?.version === inputVersion) {
+      return 'replace-required';
+    }
+    return warning ?? (failedSaveVersion === inputVersion ? 'save-failed' : undefined);
+  };
 
   const restore = async (sender: WebFrameMain): Promise<AssistantC1Draft> => {
     const cancellation = cancelVersion;
@@ -157,7 +160,7 @@ export const createC1Drafts = ({
       saved = false;
     }
     if (isCurrent()) {
-      warning = saved ? undefined : 'save-failed';
+      failedSaveVersion = saved ? undefined : draft.version;
     }
   };
 
