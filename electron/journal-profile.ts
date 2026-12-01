@@ -1,13 +1,36 @@
-import type { App, Session } from 'electron';
+import type { App, Session, WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { isAppOriginUrl } from './navigation-guard';
+import { IPC } from './shared-with-frontend/ipc-events.const';
 import { resolveExplicitUserDataDir } from './user-data-dir';
 
 type JournalSession = Pick<Session, 'getStoragePath' | 'isPersistent'>;
 export type GetJournalProfileOwnership = (
   session: JournalSession | undefined,
 ) => string | null;
+
+export const registerJournalProfileOwnershipHandler = (
+  contents: WebContents,
+  packagedEntryUrl: string | null,
+  getRendererOwnership: GetJournalProfileOwnership,
+): void => {
+  contents.ipc.handle(IPC.GET_JOURNAL_PROFILE_OWNERSHIP, (event, ...args: unknown[]) => {
+    const frame = event.senderFrame;
+    if (!packagedEntryUrl || args.length || !frame || frame !== contents.mainFrame) {
+      return null;
+    }
+    // Angular's hash routing normalizes index.html to the packaged entry directory.
+    if (
+      !isAppOriginUrl(frame.url, packagedEntryUrl) &&
+      !isAppOriginUrl(frame.url, new URL('.', packagedEntryUrl).href)
+    ) {
+      return null;
+    }
+    return getRendererOwnership(contents.session);
+  });
+};
 
 export const prepareJournalProfile = ({
   app,
