@@ -25,6 +25,8 @@ import {
   runWithBulkReplayFailureCollector,
 } from './bulk-replay-failure-collector';
 import { REMOTE_APPLY_LISTENER } from './remote-apply-listener.token';
+import { TaskArchiveService } from '../../features/archive/task-archive.service';
+import { hasAcceptedRestoreOps, prepareWeeklyRestoreReplay } from './bulk-weekly-restore';
 
 // Re-export for consumers that import from this service
 export type {
@@ -124,6 +126,17 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
         : this._beforeRemoteApply(ops);
 
     const reducerFailures: BulkReplayReducerFailure[] = [];
+    const remoteApplyWindow = options.remoteApplyWindowAlreadyOpen
+      ? CALLER_MANAGED_REMOTE_APPLY_WINDOW
+      : this.hydrationState;
+    const weeklyRestore =
+      !isLocalHydration && !options.skipReducerDispatch && hasAcceptedRestoreOps(ops)
+        ? await prepareWeeklyRestoreReplay(
+            remoteApplyWindow,
+            () => this.injector.get(TaskArchiveService).readRestoreArchives(),
+            isArchiveAffectingAction,
+          )
+        : undefined;
     const result = await replayOperationBatch({
       ops,
       applyOptions: {
@@ -134,7 +147,10 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
         dispatch: (action) =>
           runWithBulkReplayFailureCollector(
             (failure) => reducerFailures.push(failure),
-            () => this.store.dispatch(action),
+            () =>
+              weeklyRestore
+                ? weeklyRestore.dispatch(action, () => this.store.dispatch(action))
+                : this.store.dispatch(action),
           ),
       },
       createBulkApplyAction: (operations) =>
@@ -146,9 +162,7 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
             : {}),
         }),
       getReducerFailures: () => reducerFailures,
-      remoteApplyWindow: options.remoteApplyWindowAlreadyOpen
-        ? CALLER_MANAGED_REMOTE_APPLY_WINDOW
-        : this.hydrationState,
+      remoteApplyWindow: weeklyRestore?.window ?? remoteApplyWindow,
       deferredLocalActions: {
         processDeferredActions: () =>
           options.skipDeferredLocalActions
@@ -156,7 +170,7 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
             : this.injector.get(OperationLogEffects).processDeferredActions(),
       },
       archiveSideEffects: this.archiveOperationHandler,
-      operationToAction: convertOpToAction,
+      operationToAction: weeklyRestore?.operationToAction ?? convertOpToAction,
       isArchiveAffectingAction,
       onRemoteArchiveDataApplied: () => {
         // Dispatch action to signal archive data was applied (for potential future use)

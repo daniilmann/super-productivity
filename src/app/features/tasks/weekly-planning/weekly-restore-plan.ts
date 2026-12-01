@@ -20,7 +20,7 @@ interface Participant {
   expected: Fingerprints;
 }
 
-interface RestorePlan {
+export interface RestorePlan {
   rootId: string;
   participants: readonly Participant[];
   token: string;
@@ -36,8 +36,13 @@ interface ParticipantApplication {
   old: ArchiveChange;
 }
 
-interface RestoreApplication {
+type ArchivePart = 'young' | 'old';
+type ArchiveInput = { listed: boolean; fingerprint: string | null };
+
+export interface RestoreApplication {
+  rootId: string;
   byId: Record<string, ParticipantApplication>;
+  archiveInputs: Record<string, Record<ArchivePart, ArchiveInput>>;
 }
 
 type RestoreError =
@@ -97,6 +102,29 @@ const fingerprint = (task: Task | undefined): string | null =>
         );
       })
     : null;
+
+const archiveInput = (part: Snapshots[Location], id: string): ArchiveInput => ({
+  listed: part.ids.has(id),
+  fingerprint: fingerprint(entity(part, id)),
+});
+
+export const archiveMatchesRestoreInput = (
+  tasks: TaskArchive,
+  application: RestoreApplication,
+  part: ArchivePart,
+): boolean => {
+  const layer = index(tasks);
+  return Object.entries(application.archiveInputs).every(([id, inputs]) => {
+    const observed = archiveInput(layer, id);
+    const expected = inputs[part];
+    const change = application.byId[id][part];
+    const expectedFingerprint =
+      change.kind === 'remove' ? change.expectedFingerprint : expected.fingerprint;
+    return (
+      observed.listed === expected.listed && observed.fingerprint === expectedFingerprint
+    );
+  });
+};
 
 const sameTask = (left: Task | undefined, right: Task | undefined): boolean =>
   deepEqual(left, right) || fingerprint(left) === fingerprint(right);
@@ -316,5 +344,11 @@ export const applyAcceptedRestore = (
       }
     }
   }
-  return { byId: Object.fromEntries(byId) };
+  const archiveInputs = Object.fromEntries(
+    [...byId.keys()].map((id) => [
+      id,
+      { young: archiveInput(all.young, id), old: archiveInput(all.old, id) },
+    ]),
+  );
+  return { rootId: plan.rootId, byId: Object.fromEntries(byId), archiveInputs };
 };

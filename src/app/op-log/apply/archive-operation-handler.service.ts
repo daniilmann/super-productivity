@@ -27,6 +27,10 @@ import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { selectAllTagIds } from '../../features/tag/store/tag.reducer';
 import { dropDeletedTagsFromArchivedTasks } from './drop-deleted-tags-from-archived-tasks';
+import {
+  isAcceptedRestoreAction,
+  requireRestoreApplication,
+} from '../../features/tasks/weekly-planning/weekly-restore-action';
 
 /**
  * Creates an empty ArchiveModel with default values.
@@ -270,6 +274,12 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
    * @remoteBehavior Executes under the TASK_ARCHIVE mutex
    */
   private async _handleRestoreTask(action: PersistentAction): Promise<void> {
+    if (isAcceptedRestoreAction(action)) {
+      await this._getTaskArchiveService().applyRestoreArchives(
+        requireRestoreApplication(action),
+      );
+      return;
+    }
     const task = (action as ReturnType<typeof TaskSharedActions.restoreTask>).task;
     const taskIds = [task.id, ...task.subTaskIds];
     const isRemote = !!action.meta?.isRemote;

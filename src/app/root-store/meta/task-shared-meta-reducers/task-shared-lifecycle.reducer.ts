@@ -16,6 +16,7 @@ import { TODAY_TAG } from '../../../features/tag/tag.const';
 import { INBOX_PROJECT } from '../../../features/project/project.const';
 import { TASK_REPEAT_CFG_FEATURE_NAME } from '../../../features/task-repeat-cfg/store/task-repeat-cfg.selectors';
 import { unique } from '../../../util/unique';
+import { applyWeeklyRestoreActive } from './weekly-restore-active';
 import {
   ActionHandlerMap,
   collectTaskAndSubTaskIds,
@@ -171,10 +172,19 @@ const handleRestoreTask = (
       updatedState[TASK_FEATURE_NAME],
     ),
   };
+  return indexRestoredTasks(state, updatedState, restoredTask, restoredTaskIds);
+};
+
+const indexRestoredTasks = (
+  state: RootState,
+  updatedState: RootState,
+  restoredTask: Pick<Task, 'id' | 'projectId'> | undefined,
+  restoredTaskIds: string[],
+): RootState => {
   updatedState = removeTasksFromAllProjects(updatedState, restoredTaskIds);
 
   // Update project
-  if (restoredTask.projectId) {
+  if (restoredTask?.projectId) {
     const project = getProjectOrUndefined(updatedState, restoredTask.projectId);
     if (project) {
       updatedState = {
@@ -229,6 +239,8 @@ const createActionHandlers = (state: RootState, action: Action): ActionHandlerMa
     return handleMoveToArchive(state, tasks);
   },
   [TaskSharedActions.restoreTask.type]: () => {
+    const weekly = applyWeeklyRestoreActive(state, action, indexRestoredTasks);
+    if (weekly) return weekly;
     const { task, subTasks } = action as ReturnType<typeof TaskSharedActions.restoreTask>;
     return handleRestoreTask(state, task, subTasks);
   },

@@ -13,6 +13,7 @@ import { OpLog } from '../../core/log';
 import { runWithBulkReplayLoggingSuppressed } from '../../util/bulk-replay-log-guard';
 import { reportBulkReplayReducerFailure } from './bulk-replay-failure-collector';
 import { isFullStateOpType, isGenesisEntityType } from '../core/operation.types';
+import { beginWeeklyRestorePass } from './bulk-weekly-restore';
 
 /**
  * Meta-reducer that applies multiple operations in a single reducer pass.
@@ -101,6 +102,7 @@ export const bulkOperationsMetaReducer = <T>(
         // from the original state without the failed archive intent. Reducers
         // are pure, and retries occur only on the exceptional failure path.
         while (true) {
+          const restorePass = beginWeeklyRestorePass(action);
           const candidateOps = operations.filter((op) => !failedOpIds.has(op.id));
           let archivingOrDeletingEntityIds: Set<string>;
           let archivingEntityIds: Set<string>;
@@ -245,7 +247,11 @@ export const bulkOperationsMetaReducer = <T>(
                     meta: { ...opAction.meta, isApplyingFromOtherClient: true },
                   }
                 : opAction;
-              currentState = reducer(currentState, finalAction);
+              const actionForReducer =
+                restorePass?.prepare(currentState, finalAction) ?? finalAction;
+              const nextState = reducer(currentState, actionForReducer);
+              restorePass?.record(op.id, actionForReducer);
+              currentState = nextState;
             } catch (error) {
               const isNewFailure = reportFailure(op, error);
               if (isFullStateOpType(op.opType) || isLeadingOwnGenesisOp) {
@@ -267,6 +273,7 @@ export const bulkOperationsMetaReducer = <T>(
             }
           }
           if (!shouldReplayWithoutFailedOperations) {
+            restorePass?.commit();
             return currentState;
           }
         }

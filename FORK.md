@@ -74,6 +74,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 11 | Add optional internal task fields, copy cancelled children as open, and preserve legacy task snapshot coverage and clears | `src/app/features/tasks/task.model.ts`; `src/app/features/tasks/task-duplicate.service.ts`; `src/app/op-log/sync/time-preserving-task-snapshot.util.ts` | permanent | `weekly-task-state.fork.spec.ts`; `task-duplicate.service.spec.ts`; `time-preserving-task-snapshot.util.spec.ts` |
 | 12 | Reconcile captured weekly task fields before LWW patch or replace and guard native updates on unsupported formats | `src/app/root-store/meta/task-shared-meta-reducers/lww-update.meta-reducer.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-crud.reducer.ts` | permanent | `weekly-task-compatibility.fork.spec.ts` |
 | 13 | Validate known and opaque weekly task formats and check weekly planning in present archive slices during full snapshot validation | `src/app/features/tasks/task.model.ts`; `src/app/op-log/validation/validation-fn.ts` | permanent | `weekly-task-validation.fork.spec.ts` |
+| 14 | Apply one accepted restore result to active tasks and both archives, checking both archive parts before deleting by ID | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/bulk-hydration.meta-reducer.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts`; `src/app/features/archive/task-archive.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `restore-task-conflict.integration.spec.ts` |
 
 ## Upstream change budget
 
@@ -137,6 +138,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-task-state.ts` — task state projection, transition preparation and optional analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
+- `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.
+- `src/app/op-log/apply/bulk-weekly-restore.ts` — archive projection and results scoped to the successful reducer pass.
+- `src/app/root-store/meta/task-shared-meta-reducers/weekly-restore-active.ts` — exact active changes from the accepted restore result.
+- `src/app/features/archive/weekly-restore-archive.ts` — archive preflight and exact per-part removal by ID.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
 - `src/app/op-log/validation/weekly-planning-validation.ts` — stored weekly field validation for task slices and whole snapshots.
