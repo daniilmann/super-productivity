@@ -129,6 +129,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/core/update-check/update-check.service.fork.spec.ts`
 - `src/app/features/tasks/app-uri-actions/app-uri-task-actions.service.fork.spec.ts`
 - `src/app/features/tasks/util/parse-app-uri-task-action.fork.spec.ts`
+- `src/app/features/tasks/weekly-planning/week-calendar.ts` — zoned week boundaries and cutoff classification.
+- `src/app/features/tasks/weekly-planning/week-calendar.fork.spec.ts`
 - `src/app/pages/config-page/config-page.component.fork.spec.ts`
 - `src/app/plugins/ui/plugin-management/plugin-management.component.fork.spec.ts`
 - `electron/protocol-handler.fork.test.cjs`
