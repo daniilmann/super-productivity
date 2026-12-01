@@ -10,7 +10,7 @@ const isValidWeeklyPlanning = createIs<Task['weeklyPlanning']>();
 type ArchivePart = (typeof archiveParts)[number];
 
 // Typia reads properties structurally, including inherited ones and named array properties.
-const isWeeklyPlanningEnvelope = (planning: Task['weeklyPlanning']): boolean => {
+const isWeeklyPlanningEnvelope = (planning: unknown): boolean => {
   if (planning === undefined || planning === null || typeof planning !== 'object') {
     return false;
   }
@@ -61,8 +61,9 @@ export const validateSnapshot = (
   if (!active.success) return active;
 
   // Whole-snapshot Typia validation skips the archive schemas.
+  const archives: Partial<Pick<AppDataComplete, ArchivePart>> = data;
   for (const part of archiveParts) {
-    const archive = validateWeeklyPlanningFields(data, data[part]?.task, part, true);
+    const archive = validateWeeklyPlanningFields(data, archives[part]?.task, part, true);
     if (!archive.success) return archive;
   }
   return active;
