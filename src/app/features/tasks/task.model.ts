@@ -1,6 +1,11 @@
 import { IssueProviderKey } from '../issue/issue.model';
 import { EntityState } from '@ngrx/entity';
 import { TaskAttachment } from './task-attachment/task-attachment.model';
+import type {
+  WeeklyFieldOrigins,
+  WeeklyPlanning,
+  WeeklyReturnNotes,
+} from './weekly-planning/weekly-task-state';
 // Import the unified Task type from plugin-api
 import { Task as PluginTask } from '@super-productivity/plugin-api';
 
@@ -168,6 +173,9 @@ export interface TaskCopy
    * won't do again.
    */
   wontDoOn?: number;
+  weeklyPlanning?: WeeklyPlanning;
+  weeklyReturnNotes?: WeeklyReturnNotes;
+  weeklyFieldOrigins?: WeeklyFieldOrigins;
   parentId?: string;
   remindAt?: number;
   repeatCfgId?: string;
