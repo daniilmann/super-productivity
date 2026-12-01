@@ -11,18 +11,14 @@ import {
   getLastReturn,
   getWeeklyState,
   prepareWeeklyTransition,
-  type WeeklyPlanning,
 } from './weekly-task-state';
+import { readFormatOnePlanningForTest } from './weekly-task-test-fixtures';
 
 type Operation = { clientId: string; opId: string };
 type Rank = { m: number; idM: Operation | null; a: number; idA: Operation | null };
 type Cutoff = 'before' | 'atOrAfter' | 'none';
 type Revision = { rank: Rank; origin: Operation; acceptedAtUtc: number; cutoff: Cutoff };
 type Assignment = WeekBounds & { assignmentId: string };
-type WeeklyTask = Task & {
-  weeklyPlanning?: WeeklyPlanning;
-  weeklyReturnNotes?: Record<string, typeof notes.x>;
-};
 type Intent =
   | { kind: 'plan'; week: WeekBounds }
   | { kind: 'cancel' | 'unplan'; reason: string }
@@ -66,7 +62,7 @@ const notes = {
 };
 const previous = { ...t0, reason: notes.t0.reason };
 const returned = { ...returnX, reason: notes.x.reason };
-const task = (fields: Partial<WeeklyTask> = {}): WeeklyTask => ({
+const task = (fields: Partial<Task> = {}): Task => ({
   ...DEFAULT_TASK,
   id: 'task',
   projectId: 'project',
@@ -74,7 +70,7 @@ const task = (fields: Partial<WeeklyTask> = {}): WeeklyTask => ({
   ...fields,
 });
 const planning = { format: 1, revision: initial, assignment: x, lastReturn: t0 } as const;
-const planned = (fields: Partial<WeeklyTask> = {}): WeeklyTask =>
+const planned = (fields: Partial<Task> = {}): Task =>
   task(
     structuredClone({ weeklyPlanning: planning, weeklyReturnNotes: notes, ...fields }),
   );
@@ -86,25 +82,28 @@ const before = at(cutoff - 1);
 const boundary = at(cutoff);
 const after = at(cutoff + 1);
 const origin = (
-  source: WeeklyTask,
+  source: Task,
   id: string,
   time: Time,
   kind: 'manual' | 'auto' = 'manual',
-): Origin => ({
-  operation: op(id),
-  requestId: `request-${id}`,
-  kind,
-  time,
-  expectedToken: {
-    taskId: source.id,
-    location: 'active',
-    native: [source.isDone, source.doneOn ?? null, source.wontDoOn ?? null] as const,
-    revision: source.weeklyPlanning?.revision ?? null,
-    assignmentId: source.weeklyPlanning?.assignment?.assignmentId ?? null,
-  },
-});
+): Origin => {
+  const sourcePlanning = readFormatOnePlanningForTest(source.weeklyPlanning);
+  return {
+    operation: op(id),
+    requestId: `request-${id}`,
+    kind,
+    time,
+    expectedToken: {
+      taskId: source.id,
+      location: 'active',
+      native: [source.isDone, source.doneOn ?? null, source.wontDoOn ?? null] as const,
+      revision: sourcePlanning?.revision ?? null,
+      assignmentId: sourcePlanning?.assignment?.assignmentId ?? null,
+    },
+  };
+};
 // Null native dates clear those fields. weeklyPlanning replaces the whole group.
-const stored = (source: WeeklyTask, change: Accepted): WeeklyTask => {
+const stored = (source: Task, change: Accepted): Task => {
   const { doneOn, wontDoOn } = change.fields;
   return {
     ...source,
@@ -113,12 +112,7 @@ const stored = (source: WeeklyTask, change: Accepted): WeeklyTask => {
     wontDoOn: wontDoOn ?? undefined,
   };
 };
-const transition = (
-  source: WeeklyTask,
-  intent: Intent,
-  id: string,
-  time = before,
-): WeeklyTask => {
+const transition = (source: Task, intent: Intent, id: string, time = before): Task => {
   const change = prepareWeeklyTransition(source, intent, origin(source, id, time));
   return stored(source, value<Accepted>(change));
 };
@@ -205,11 +199,11 @@ describe('prepareWeeklyTransition', () => {
     const open = transition(source, unplan, 'adjust');
     const chosen = transition(open, { kind: 'plan', week }, 'second-assignment');
     const closed = transition(chosen, close, 'close');
-    expect(chosen.weeklyPlanning?.assignment).toEqual({
+    expect(readFormatOnePlanningForTest(chosen.weeklyPlanning)?.assignment).toEqual({
       ...week,
       assignmentId: 'second-assignment',
     });
-    expect(closed.weeklyPlanning?.lastAdjustment).toEqual({
+    expect(readFormatOnePlanningForTest(closed.weeklyPlanning)?.lastAdjustment).toEqual({
       transitionId: 'adjust',
       reason: unplan.reason,
     });
@@ -224,14 +218,16 @@ describe('prepareWeeklyTransition', () => {
     expect(getWeeklyState(reopened, before)).toBe('backlog');
     expect(getLastReturn(reopened, after)).toEqual(previous);
     expect(second.doneOn).toBe(first.doneOn);
-    expect(second.weeklyPlanning?.cancellation).toEqual({
+    expect(readFormatOnePlanningForTest(second.weeklyPlanning)?.cancellation).toEqual({
       transitionId: 'cancel-2',
       reason: 'New reason',
     });
     expect(isCompletedTask(second)).toBeFalse();
     const closed = transition(reopened, close, 'close');
     expect(isCompletedTask(closed)).toBeTrue();
-    expect(closed.weeklyPlanning?.cancellation).toBeUndefined();
+    expect(
+      readFormatOnePlanningForTest(closed.weeklyPlanning)?.cancellation,
+    ).toBeUndefined();
   });
 
   for (const intent of [close, cancel]) {
@@ -255,7 +251,7 @@ describe('prepareWeeklyTransition', () => {
       a: 1,
       idA: op('z-auto'),
     });
-    expect(manual.weeklyPlanning?.revision.rank).toEqual({
+    expect(readFormatOnePlanningForTest(manual.weeklyPlanning)?.revision.rank).toEqual({
       m: 3,
       idM: op('a-manual'),
       a: 0,
@@ -291,12 +287,12 @@ describe('prepareWeeklyTransition', () => {
 });
 
 // The restore token is opaque. Each per-ID application describes all three parts.
-const layer = (...tasks: WeeklyTask[]): TaskArchive => ({
+const layer = (...tasks: Task[]): TaskArchive => ({
   ids: tasks.map(({ id }) => id),
   entities: Object.fromEntries(tasks.map((entity) => [entity.id, entity])),
 });
 const child = task({ id: 'child', parentId: 'root' });
-const root = (): WeeklyTask => planned({ id: 'root', subTaskIds: ['child'] });
+const root = (): Task => planned({ id: 'root', subTaskIds: ['child'] });
 const keep = { kind: 'keep' } as const;
 const remove = { kind: 'remove', expectedFingerprint: jasmine.any(String) } as const;
 const unchanged = { active: keep, young: keep, old: keep };
@@ -326,8 +322,9 @@ describe('weekly restore plan', () => {
     const change = byId.root.active;
     if (change.kind !== 'set') throw new Error('Expected restored root');
     expect(change.task.subTaskIds).toEqual(['child']);
-    expect(change.task.weeklyPlanning?.assignment).toBeUndefined();
-    expect(change.task.weeklyPlanning?.lastReturn).toEqual(returnX);
+    const restoredPlanning = readFormatOnePlanningForTest(change.task.weeklyPlanning);
+    expect(restoredPlanning?.assignment).toBeUndefined();
+    expect(restoredPlanning?.lastReturn).toEqual(returnX);
     const restored = layer(change.task, child);
     expect(applyAcceptedRestore(fresh, restored, layer(), old).byId.child.old).toEqual(
       remove,
@@ -388,7 +385,7 @@ describe('weekly restore plan', () => {
 });
 
 it('copies a completed child as closed and a cancelled child as open without weekly facts', () => {
-  const finishedChild = (id: string, intent: Intent): WeeklyTask =>
+  const finishedChild = (id: string, intent: Intent): Task =>
     transition(planned({ id, title: id, parentId: 'root' }), intent, id);
   const subTasks = [finishedChild('closed', close), finishedChild('cancelled', cancel)];
   const source = { ...root(), subTaskIds: ['closed', 'cancelled'], subTasks };

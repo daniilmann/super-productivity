@@ -88,7 +88,7 @@ const planning: WeeklyPlanning = {
   assignment: x,
   lastReturn: t0,
 };
-const base: Task = {
+const base: Task & { weeklyPlanning: WeeklyPlanning } = {
   ...legacy,
   id: 'weekly-task',
   title: 'Original title',
@@ -106,7 +106,7 @@ const capture = (
   intent: Parameters<typeof prepareWeeklyTransition>[1],
   operation: WeeklyOperation,
   nowUtc: number,
-): Task => {
+): Task & { weeklyPlanning?: WeeklyPlanning } => {
   const { fields } = accepted(
     prepareWeeklyTransition(base, intent, {
       operation,
@@ -123,9 +123,9 @@ const capture = (
     wontDoOn: fields.wontDoOn ?? undefined,
   };
 };
-const cancel = (op: WeeklyOperation): Task =>
+const cancel = (op: WeeklyOperation): ReturnType<typeof capture> =>
   capture({ kind: 'cancel', reason: cancellationReason }, op, cutoff - 1);
-const planY = (operation: WeeklyOperation): Task =>
+const planY = (operation: WeeklyOperation): ReturnType<typeof capture> =>
   capture({ kind: 'plan', week: getWeekBounds(cutoff, calendar) }, operation, cutoff);
 
 type WireTask = Omit<Task, 'weeklyPlanning'> & { weeklyPlanning?: unknown };

@@ -10,6 +10,7 @@ import {
   type WeeklyOperation,
   type WeeklyPlanning,
 } from './weekly-task-state';
+import { readFormatOnePlanningForTest } from './weekly-task-test-fixtures';
 
 type DatePair = Readonly<{ doneOn: number | null; wontDoOn: number | null }>;
 
@@ -207,11 +208,10 @@ describe('LWW reconciliation of a captured analytics date edit', () => {
             const row = deliver(current, incoming, mode);
             expectOutcome(row, correction);
             expect(row.weeklyPlanning).toEqual(terminal.weeklyPlanning);
-            expect(row.weeklyPlanning?.revision.cutoff).toBe('before');
-            expect(row.weeklyPlanning?.revision.acceptedAtUtc).toBe(terminalAt);
-            expect(row.weeklyPlanning?.cancellation).toEqual(
-              terminal.weeklyPlanning.cancellation,
-            );
+            const planning = readFormatOnePlanningForTest(row.weeklyPlanning);
+            expect(planning?.revision.cutoff).toBe('before');
+            expect(planning?.revision.acceptedAtUtc).toBe(terminalAt);
+            expect(planning?.cancellation).toEqual(terminal.weeklyPlanning.cancellation);
             expect(getWeeklyState(row, at(deliveredAt))).toBe(state);
             expect(getLastReturn(row, at(deliveredAt))).toEqual({
               ...t0,
@@ -348,7 +348,9 @@ describe('LWW reconciliation of a captured analytics date edit', () => {
             order === 'terminal first' ? [correction, plannedY] : [plannedY, correction];
           const row = deliver(current, incoming, mode);
           expectOutcome(row, plannedY);
-          expect(row.weeklyPlanning?.cancellation).toBeUndefined();
+          expect(
+            readFormatOnePlanningForTest(row.weeklyPlanning)?.cancellation,
+          ).toBeUndefined();
           expect(getWeeklyState(row, at(deliveredAt))).toBe('planned');
           expect(getLastReturn(row, at(deliveredAt))).toEqual({
             assignmentId: x.assignmentId,
