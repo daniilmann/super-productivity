@@ -28,7 +28,6 @@ import {
 } from './util/plugin-persistence-key.util';
 
 import {
-  BatchTaskCreate,
   BatchUpdateRequest,
   BatchUpdateResult,
   OAuthFlowConfig,
@@ -53,7 +52,6 @@ import { parsePluginSubTaskTitle } from './util/parse-plugin-sub-task-title';
 import { GlobalConfigService } from '../features/config/global-config.service';
 import { selectConfigFeatureState } from '../features/config/store/global-config.reducer';
 import { TaskSharedActions } from '../root-store/meta/task-shared.actions';
-import { nanoid } from 'nanoid';
 import { WorkContextService } from '../features/work-context/work-context.service';
 import { ProjectService } from '../features/project/project.service';
 import { INBOX_PROJECT } from '../features/project/project.const';
@@ -81,6 +79,7 @@ import { TaskCopy } from '../features/tasks/task.model';
 import { ProjectCopy } from '../features/project/project.model';
 import { TagCopy } from '../features/tag/tag.model';
 import { MAX_BATCH_OPERATIONS_SIZE } from '../op-log/core/operation-log.const';
+import * as projectBatch from './batch-dispatcher';
 import { PluginIssueProviderRegistryService } from './issue-provider/plugin-issue-provider-registry.service';
 import { IssueProviderPluginDefinition } from './issue-provider/plugin-issue-provider.model';
 import { GlobalThemeService } from '../core/theme/global-theme.service';
@@ -1300,23 +1299,15 @@ export class PluginBridgeService implements OnDestroy {
   }
 
   /**
-   * Batch update tasks for a project
-   * Only generate IDs here - let the reducer handle all validation
-   * Large batches are automatically chunked to prevent oversized operation payloads
+   * Batch update tasks in chunks to prevent oversized operation payloads.
    */
   async batchUpdateForProject(request: BatchUpdateRequest): Promise<BatchUpdateResult> {
-    pluginAssert.batchUpdateRequest(request);
+    request = projectBatch.readPublicBatchRequest(request);
+    const sendChunk = projectBatch.batchDispatcher(this._injector, this._store);
 
     // Generate IDs for all create operations upfront
     // We need consistent IDs across all chunks
-    const createdTaskIds: { [tempId: string]: string } = {};
-    request.operations.forEach((op) => {
-      if (op.type === 'create') {
-        const createOp = op as BatchTaskCreate;
-        createdTaskIds[createOp.tempId] = nanoid();
-      }
-    });
-
+    const createdTaskIds = projectBatch.generateBatchTaskIds(request.operations);
     // Chunk large operations to prevent oversized payloads
     const chunks = this._chunkOperations(request.operations);
     const createdTaskTimestamp = Date.now();
@@ -1330,8 +1321,8 @@ export class PluginBridgeService implements OnDestroy {
     }
 
     // Dispatch each chunk as a separate action
-    chunks.forEach((chunk) => {
-      this._store.dispatch(
+    for (const chunk of chunks) {
+      const writing = sendChunk(
         TaskSharedActions.batchUpdateForProject({
           projectId: request.projectId,
           operations: chunk,
@@ -1339,10 +1330,9 @@ export class PluginBridgeService implements OnDestroy {
           createdTaskTimestamp,
         }),
       );
-    });
+      if (writing) await writing;
+    }
 
-    // Return the generated IDs immediately
-    // The reducer will validate everything including project existence
     return {
       success: true,
       createdTaskIds,

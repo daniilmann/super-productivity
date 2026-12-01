@@ -16,6 +16,7 @@ import {
 } from '@super-productivity/plugin-api';
 import { Log } from '../../../core/log';
 import { validateAndFixDataConsistencyAfterBatchUpdate } from './validate-and-fix-data-consistency-after-batch-update';
+import { applyWeeklyBatchChange } from '../../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 /**
  * Temp ID prefixes used by plugins to reference not-yet-created tasks.
@@ -42,8 +43,8 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
 ): ActionReducer<T> => {
   return (state: T | undefined, action: Action) => {
     if (action.type === TaskSharedActions.batchUpdateForProject.type) {
-      const { projectId, operations, createdTaskIds, createdTaskTimestamp } =
-        action as ReturnType<typeof TaskSharedActions.batchUpdateForProject>;
+      const batch = action as ReturnType<typeof TaskSharedActions.batchUpdateForProject>;
+      const { projectId, operations, createdTaskIds, createdTaskTimestamp } = batch;
 
       // Ensure state has required properties
       const rootState = state as unknown as RootState;
@@ -179,7 +180,8 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
             const updateOp = op as BatchTaskUpdate;
 
             // Skip if task doesn't exist
-            if (!newState[TASK_FEATURE_NAME].entities[updateOp.taskId]) {
+            const task = newState[TASK_FEATURE_NAME].entities[updateOp.taskId];
+            if (!task) {
               Log.warn(`Skipping update for non-existent task: ${updateOp.taskId}`);
               break;
             }
@@ -194,6 +196,8 @@ export const taskBatchUpdateMetaReducer = <T extends Partial<RootState> = RootSt
                 }
               },
             );
+
+            applyWeeklyBatchChange(task, updates, batch.weeklyOutcome);
 
             // Resolve temp IDs in subTaskIds — plugins may reference newly-created
             // tasks by their temp IDs in parent subTaskIds update operations

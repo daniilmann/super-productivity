@@ -8,6 +8,7 @@ import { BatchOperation } from '@super-productivity/plugin-api';
 import { PersistentActionMeta } from '../../op-log/core/persistent-action.interface';
 import { OpType } from '../../op-log/core/operation.types';
 import { shouldClearDueTimeForToday } from '../../util/is-today.util';
+import type { WeeklyBatchOutcome } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 /**
  * Payload marker stamped on every new `deleteProject` operation so the LWW
@@ -528,6 +529,7 @@ export const TaskSharedActions = createActionGroup({
       createdTaskIds: { [tempId: string]: string };
       /** Captured before dispatch so replay creates identical task state. */
       createdTaskTimestamp?: number;
+      weeklyOutcome?: WeeklyBatchOutcome;
     }) => ({
       ...taskProps,
       meta: {

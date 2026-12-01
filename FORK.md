@@ -76,6 +76,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 13 | Validate known and opaque weekly task formats and check weekly planning in present archive slices during full snapshot validation | `src/app/features/tasks/task.model.ts`; `src/app/op-log/validation/validation-fn.ts` | permanent | `weekly-task-validation.fork.spec.ts` |
 | 14 | Apply one accepted restore result to active tasks and both archives, checking both archive parts before deleting by ID | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/bulk-hydration.meta-reducer.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts`; `src/app/features/archive/task-archive.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `restore-task-conflict.integration.spec.ts` |
 | 15 | Measure the round trip around each sync download for the UTC interval | `src/app/op-log/sync/operation-log-download.service.ts` | permanent | `weekly-clock.fork.spec.ts`; `operation-log-download.service.spec.ts`; `save-state.service.fork.spec.ts` |
+| 16 | Validate the entire public project batch, admit weekly transitions before dispatch, and persist and replay the captured outcome under the reserved operation identity | `src/app/plugins/plugin-bridge.service.ts`; `src/app/root-store/meta/task-shared.actions.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-batch-update.reducer.ts`; `src/app/op-log/capture/operation-log.effects.ts`; `src/app/op-log/apply/operation-converter.util.ts`; `src/app/op-log/validation/validate-operation-payload.ts` | permanent | `weekly-task-plugin-bridge.fork.spec.ts`; batch reducer, operation capture, converter and validator specs |
 
 ## Upstream change budget
 
@@ -139,6 +140,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-clock.ts` — fresh UTC intervals from server stamps and elapsed time.
 - `src/app/features/tasks/weekly-planning/weekly-clock.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-task-state.ts` — task state projection, transition preparation and optional analytics date evidence.
+- `src/app/features/tasks/weekly-planning/{prepare-weekly-batch,weekly-batch-outcome,weekly-batch-capture,weekly-task.service}.ts` — source admission, ordered preparation, payload validation and durable capture of weekly batch outcomes.
+- `src/app/plugins/batch-dispatcher.ts` — public batch validation, create IDs and dispatch with the caller's write admission.
 - `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
 - `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.

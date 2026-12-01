@@ -15,6 +15,7 @@ import {
 import { SyncLog } from '../../core/log';
 import { isValidDBDateStr } from '../../util/get-db-date-str';
 import { applyClearedFields } from '../../util/cleared-update-fields';
+import { assertWeeklyBatchOperation } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -331,6 +332,11 @@ export const convertOpToAction = (
     op,
   );
   assertValidTaskTimeSyncPayload(actionType, actionPayload, op);
+  assertWeeklyBatchOperation(
+    actionType,
+    isRecord(actionPayload) ? actionPayload : undefined,
+    op,
+  );
 
   // Affected #7330 clients injected conflict keys as `id` into singleton LWW
   // payloads. Singleton models have no top-level id, so remove it based on the
