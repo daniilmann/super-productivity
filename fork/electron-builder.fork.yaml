@@ -6,6 +6,14 @@ afterPack: ./fork/after-pack.mjs
 files:
   # This runtime dependency publishes its AVA test alongside index.js.
   - '!**/electron-is-accelerator/test.js'
+  # Main needs the locked dev dependency. Keep the fflate/ prefix so the fork
+  # LICENSE in extraResources does not exclude the dependency's LICENSE.
+  - from: node_modules
+    to: node_modules
+    filter:
+      - fflate/package.json
+      - fflate/LICENSE
+      - fflate/lib/node.cjs
 
 appId: io.github.daniilmann.sptelos
 # Display name only; the data folder follows extraMetadata.name.

@@ -114,6 +114,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `LICENSE` ships in every artifact without changing upstream files: in the DMG app as
   `Contents/Resources/LICENSE` (`extraResources` in the overlay), in the APK as `assets/public/LICENSE`
   (copied into the web build before Capacitor sync), and in the web build zip. The build checks each copy.
+- Electron Main loads `fflate` to read assistant plugin assets. The fork overlay includes the installed,
+  lockfile-pinned package's `package.json`, MIT `LICENSE`, and Node CommonJS entry `lib/node.cjs`
+  in `app.asar`. The FileSet keeps the `fflate/` prefix to distinguish the dependency's license
+  from the fork's `extraResources` entry.
 - Release assets: `superProductivityTelos-arm64.dmg`, `superProductivityTelos-fdroid.apk`,
   `super-productivity-plugin-api-<version>.tgz`, `superProductivityTelos-web.zip`.
 
