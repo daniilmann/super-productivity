@@ -15,6 +15,15 @@ const hasUuidKey = (value: unknown, prefix: string): value is string =>
 export const isJournalKey = (value: unknown): value is string =>
   hasUuidKey(value, 'journal-entry:');
 
+export const assertOrdinaryPluginWrite = (
+  pluginId: string,
+  key: string | undefined,
+): void => {
+  if (pluginId === JOURNAL_PLUGIN_ID && isJournalKey(key)) {
+    throw new Error('Journal entries require the journal capture API');
+  }
+};
+
 const isJournalLink = (value: unknown): value is string =>
   hasUuidKey(value, 'annual-goal:') ||
   hasUuidKey(value, 'objective:') ||

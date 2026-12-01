@@ -10,6 +10,7 @@ import {
   PLUGIN_API_TYPES_URL,
   unknownPluginApiMemberMessage,
 } from './unknown-plugin-api-member.util';
+import * as journalBridge from './journal-iframe-bridge';
 
 /**
  * Simplified plugin iframe utilities following KISS principles.
@@ -24,6 +25,7 @@ export interface PluginIframeConfig {
   pluginBridge: PluginBridgeService;
   bridgeToken: string;
   bridgeGeneration: number;
+  journal?: journalBridge.JournalIframeBridge;
   boundMethods?: ReturnType<typeof PluginBridgeService.prototype.createBoundMethods>;
 }
 
@@ -248,6 +250,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
         const bridgeGeneration = ${JSON.stringify(config.bridgeGeneration)};
         const documentBinding = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
         document.documentElement.setAttribute('data-sp-save-document', documentBinding);
+        ${config.journal ? journalBridge.journalIframeConnectionScript() : ''}
         const pendingCalls = new Map();
         const dialogButtonHandlers = new Map();
         const hookHandlers = new Map(); // Store hook handlers by hook type
@@ -264,13 +267,13 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
           const data = event.data;
           if (data?.type === '${PluginIframeMessageType.API_RESPONSE}' && data.callId) {
             const resolver = pendingCalls.get(data.callId);
-            if (resolver) {
+            if (resolver && ${journalBridge.journalIframeResponseGuard(!!config.journal)}) {
               pendingCalls.delete(data.callId);
               resolver.resolve(data.result);
             }
           } else if (data?.type === '${PluginIframeMessageType.API_ERROR}' && data.callId) {
             const resolver = pendingCalls.get(data.callId);
-            if (resolver) {
+            if (resolver && ${journalBridge.journalIframeResponseGuard(!!config.journal)}) {
               pendingCalls.delete(data.callId);
               resolver.reject(new Error(data.error));
             }
@@ -329,10 +332,10 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
         });
 
         // Simple API call function
-        function callApi(method, args) {
+        function callApi(method, args, documentBound = false) {
           return new Promise((resolve, reject) => {
             const id = ++callId;
-            pendingCalls.set(id, { resolve, reject });
+            pendingCalls.set(id, { resolve, reject, documentBound });
 
             // Special handling for openDialog to store button handlers
             let processedArgs = args;
@@ -376,7 +379,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
               bridgeToken: bridgeToken,
               bridgeGeneration: bridgeGeneration,
               method: method,
-              ...(method === 'getSyncedDataSaveState' ? { documentBinding } : {}),
+              ...(documentBound || method === 'getSyncedDataSaveState' ? { documentBinding } : {}),
               args: processedArgs || [],
               callId: id
             }, '*');
@@ -399,6 +402,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
 
         // Create the PluginAPI object with all methods
         const pluginApi = {
+          ${config.journal ? journalBridge.journalIframeMethodsScript() : ''}
           cfg: ${JSON.stringify(config.baseCfg)},
 
           // Add Hooks enum (kept in sync with PluginHooks via JSON.stringify
@@ -657,22 +661,12 @@ export const handlePluginMessage = async (
   // Handle API calls
   if (data.type === PluginIframeMessageType.API_CALL && data.callId) {
     const { method, args = [], callId } = data;
+    if (journalBridge.isPersistenceCall(method))
+      return journalBridge.handleIframePersistenceCall(event, config, isCurrent);
 
     try {
       if (!ALLOWED_IFRAME_API_METHODS.has(method)) {
         throw new Error(`Unknown API method: ${method}`);
-      }
-
-      if (method === 'getSyncedDataSaveState') {
-        if (!isCurrent()) return;
-        await config.boundMethods.getSyncedDataSaveState(args[0], (result) => {
-          if (!isCurrent()) return;
-          (event.source as Window)?.postMessage(
-            { type: PluginIframeMessageType.API_RESPONSE, callId, result },
-            '*',
-          );
-        });
-        return;
       }
 
       // For iframe plugins, we need to handle API calls differently
@@ -879,32 +873,7 @@ export const handlePluginMessage = async (
 
   // Handle plugin message forwarding
   if (data.type === PluginIframeMessageType.MESSAGE && data.messageId) {
-    try {
-      // Forward the message to the plugin using the bridge
-      const result = await config.pluginBridge.sendMessageToPlugin(
-        config.pluginId,
-        data.message,
-      );
-
-      // Send the response back to the iframe
-      (event.source as Window)?.postMessage(
-        {
-          type: PluginIframeMessageType.MESSAGE_RESPONSE,
-          messageId: data.messageId,
-          result,
-        },
-        '*',
-      );
-    } catch (error) {
-      (event.source as Window)?.postMessage(
-        {
-          type: PluginIframeMessageType.MESSAGE_ERROR,
-          messageId: data.messageId,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        },
-        '*',
-      );
-    }
+    await journalBridge.forwardPluginIframeMessage(event, config);
   }
 
   // Handle plugin ready

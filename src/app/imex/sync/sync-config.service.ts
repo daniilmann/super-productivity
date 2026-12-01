@@ -14,7 +14,7 @@ import { SyncLog } from '../../core/log';
 import { clearSessionKeyCache } from '@sp/sync-core';
 import { SyncWrapperService } from './sync-wrapper.service';
 import { HAS_OFFICIAL_ONEDRIVE_CLIENT_ID } from './onedrive-auth-mode.const';
-import { WebJournalSettingsService } from './web-journal-settings.service';
+import { WEB_JOURNAL_SETTINGS } from './web-journal-settings.token';
 import type { PersistJournalSettings } from './web-journal-settings.service';
 
 // Optional free-text fields where '' is a deliberate "cleared, use the
@@ -136,7 +136,7 @@ export class SyncConfigService {
   private _globalConfigService = inject(GlobalConfigService);
   private _syncWrapper = inject(SyncWrapperService);
 
-  private _webJournalSettings = inject(WebJournalSettingsService, { optional: true });
+  private _webJournalSettings = inject(WEB_JOURNAL_SETTINGS, { optional: true });
 
   private _lastSettings: SyncConfig | null = null;
 

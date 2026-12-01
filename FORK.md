@@ -77,6 +77,8 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 14 | Bind journal capture to the durable append of its NgRx action and settle old-area reservations before a web profile transition | `src/app/op-log/capture/operation-log.effects.ts`; `src/app/plugins/plugin-user-persistence.service.ts` | permanent | `journal-profile-storage.fork.spec.ts`; `journal-profile-adapter.fork.spec.ts`; `web-journal-append-reservations.fork.spec.ts` |
 | 15 | Acquire the singleton lock in the effective Electron profile and confirm the packaged renderer's persistent session at the entry file or its Angular hash route directory | `electron/main.ts`; `electron/start-app.ts`; `electron/user-data-dir.ts`; `electron/main-window.ts`; `electron/preload.ts`; `electron/electronAPI.d.ts`; `electron/shared-with-frontend/ipc-events.const.ts` | permanent | `electron/journal-profile-binding.test.cjs`; `electron/user-data-dir.test.cjs`; packaged app launch check |
 | 16 | Hide the main window on macOS window close and retain the profile until explicit Quit | `electron/main-window.ts` | permanent | packaged app close and reopen check |
+| 17 | Register each live Telos editor document and forward its journal context separately from the existing plugin message | `src/app/plugins/{plugin-api,plugin-bridge.service,plugin-runner}.ts`; `src/app/plugins/ui/plugin-index/plugin-index.component.ts`; `src/app/plugins/util/plugin-iframe.util.ts` | permanent | `journal-plugin-runtime.fork.spec.ts`; `journal-plugin-legacy.fork.spec.ts` |
+| 18 | Load web profile settings outside the initial bundle and keep the settings save provider available to the sync form | `src/main.ts`; `src/app/imex/sync/sync-config.service.ts` | permanent | production and productionWeb bundle budgets; `web-journal-settings.setup.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -144,6 +146,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   cache, committed client and value checks, and server clock correction.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/plugins/journal-{append-tracker,profile-adapter,profile-capture,profile-storage,profile-value}.ts`
+- `src/app/plugins/journal-plugin-{executor,runtime}.ts`, `src/app/plugins/journal-draft-grants.ts`, and
+  `src/app/plugins/util/{journal-iframe-bridge,setup-plugin-iframe}.ts` cover editor registration,
+  journal messages, capture and receipt routing, and draft transactions.
 - `src/app/plugins/journal-profile-{adapter,capture,reconciliation,storage}.fork.spec.ts`
 - `src/app/plugins/journal-plugin-{runtime,legacy}.fork.spec.ts` and
   `src/app/plugins/testing/journal-editor.fixtures.fork.spec.ts` — installed editor messaging, receipts and draft recovery.
@@ -151,7 +156,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 - `src/app/imex/sync/journal-profile-admission.ts` and `journal-profile-admission.fork.spec.ts`
-- `src/app/imex/sync/web-journal-profile.ts`, `web-journal-profile-store.ts`, and `web-journal-settings.service.ts`
+- `src/app/imex/sync/web-journal-profile.ts`, `web-journal-profile-store.ts`, `web-journal-settings.service.ts`, and `web-journal-settings.token.ts`
 - `src/app/imex/sync/web-journal-append-reservations.fork.spec.ts`
 - `src/app/imex/sync/web-journal-config-projection.ts` and `src/app/op-log/sync-providers/journal-credential-transition.ts` — host-only commit and recovery for web sync settings.
 - `e2e/tests/sync/supersync-profile-binding.fork.spec.ts`

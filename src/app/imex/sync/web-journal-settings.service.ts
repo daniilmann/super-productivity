@@ -29,6 +29,7 @@ import { SyncProviderId } from '../../op-log/sync-providers/provider.const';
 import { OperationWriteFlushService } from '../../op-log/sync/operation-write-flush.service';
 import { SyncCycleGuardService } from '../../op-log/sync/sync-cycle-guard.service';
 import { SyncWrapperService } from './sync-wrapper.service';
+import { WEB_JOURNAL_SETTINGS } from './web-journal-settings.token';
 import {
   JournalCredential,
   startWebJournalProfile,
@@ -347,6 +348,7 @@ export const webJournalSettingsProviders = async (
   return [
     { provide: WEB_JOURNAL_PROFILE, useValue: profile },
     WebJournalSettingsService,
+    { provide: WEB_JOURNAL_SETTINGS, useExisting: WebJournalSettingsService },
     WebJournalConfigProjection,
     { provide: META_REDUCERS, useValue: journalConfigProjection, multi: true },
     { provide: StateSnapshotService, useClass: WebJournalStateSnapshot },

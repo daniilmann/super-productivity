@@ -113,7 +113,6 @@ import { routeCapacitorAppUrl } from './app/core/app-url-open-router';
 import { AppUriQuickActionsService } from './app/core-ui/app-uri-actions/app-uri-quick-actions.service';
 import { markBoot, reportBootTimingsOnFirstRender } from './app/core/startup/boot-timing';
 import { IdlePreloadingStrategy } from './app/core/startup/idle-preloading-strategy';
-import { webJournalSettingsProviders } from './app/imex/sync/web-journal-settings.service';
 
 markBoot('main-start');
 
@@ -434,11 +433,16 @@ const appConfig: ApplicationConfig = {
     // race condition where upload attempts happen before sync config is loaded
   ],
 };
-const app = webJournalSettingsProviders(!IS_ELECTRON && !IS_NATIVE_PLATFORM).then(
-  (providers) =>
-    bootstrapApplication(AppComponent, {
-      providers: [...appConfig.providers, ...providers],
-    }),
+const journalProviders =
+  IS_ELECTRON || IS_NATIVE_PLATFORM
+    ? Promise.resolve([])
+    : import('./app/imex/sync/web-journal-settings.service').then(
+        ({ webJournalSettingsProviders }) => webJournalSettingsProviders(true),
+      );
+const app = journalProviders.then((providers) =>
+  bootstrapApplication(AppComponent, {
+    providers: [...appConfig.providers, ...providers],
+  }),
 );
 app.then((appRef) => {
   markBoot('bootstrapped');

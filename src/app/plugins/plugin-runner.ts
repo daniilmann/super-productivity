@@ -7,6 +7,8 @@ import { PluginI18nService } from './plugin-i18n.service';
 import { SnackService } from '../core/snack/snack.service';
 import { PluginCleanupService } from './plugin-cleanup.service';
 import { PluginLog } from '../core/log';
+import { unbindJournalExecutor } from './journal-plugin-executor';
+import type { JournalForwardedMessage } from './journal-plugin-runtime';
 import { withUnknownMemberWarning } from './util/unknown-plugin-api-member.util';
 
 /**
@@ -25,6 +27,7 @@ export class PluginRunner {
 
   private _loadedPlugins = new Map<string, PluginInstance>();
   private _pluginApis = new Map<string, PluginAPI>();
+  private _apiInstances = new WeakMap<PluginAPI, PluginInstance>();
   private _readyCallbacks = new Map<string, () => void | Promise<void>>();
   private _unloadCallbacks = new Map<string, () => void | Promise<void>>();
 
@@ -66,6 +69,7 @@ export class PluginRunner {
       // executeNodeScript is now automatically bound if permitted via createBoundMethods
 
       // Store API reference
+      unbindJournalExecutor(this._pluginApis.get(manifest.id));
       this._pluginApis.set(manifest.id, pluginAPI);
 
       // Create plugin instance
@@ -74,6 +78,8 @@ export class PluginRunner {
         loaded: false,
         isEnabled,
       };
+
+      this._apiInstances.set(pluginAPI, pluginInstance);
 
       // Analyze code for user awareness (not blocking)
       const analysis = this._securityService.analyzePluginCode(pluginCode, manifest);
@@ -254,6 +260,7 @@ export class PluginRunner {
     this._unloadCallbacks.delete(pluginId);
     // drop the API reference first so re-registration from inside the callback
     // (or any later stale call) is ignored by the registration guard
+    unbindJournalExecutor(this._pluginApis.get(pluginId));
     this._pluginApis.delete(pluginId);
     if (unloadFn) {
       void (async () => unloadFn())().catch((e) =>
@@ -293,16 +300,24 @@ export class PluginRunner {
   /**
    * Send a message to a plugin's message handler
    */
-  async sendMessageToPlugin(pluginId: string, message: unknown): Promise<unknown> {
+  async sendMessageToPlugin(
+    pluginId: string,
+    message: unknown,
+    ...journal: [] | [JournalForwardedMessage]
+  ): Promise<unknown> {
     const pluginApi = this._pluginApis.get(pluginId);
     if (!pluginApi) {
       throw new Error(`Plugin ${pluginId} not found or not loaded`);
     }
 
-    // Use the internal __sendMessage method on PluginAPI
-    return (
-      pluginApi as { __sendMessage: (message: unknown) => Promise<unknown> }
-    ).__sendMessage(message);
+    const context = journal[0];
+    if (
+      context &&
+      (this._apiInstances.get(pluginApi) !== context.instance || !context.isCurrent())
+    ) {
+      throw new Error('Journal message registration is no longer current');
+    }
+    return pluginApi.__sendMessage(message, ...journal);
   }
 
   // KISS: Hook execution is handled by PluginHooksService, not here
