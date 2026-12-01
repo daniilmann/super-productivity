@@ -11,12 +11,6 @@
     <div class="callout">
       <p>{{ labels.REVIEW_BACKUP | translate: { server: review.endpoint } }}</p>
     </div>
-    <mat-checkbox
-      [checked]="reviewedJournalProfile() === review"
-      (change)="reviewedJournalProfile.set($event.checked ? review : undefined)"
-    >
-      {{ labels.CONFIRM_BACKUP | translate }}
-    </mat-checkbox>
   }
   @if (_tmpUpdatedCfg) {
     <form [formGroup]="form">
@@ -40,8 +34,8 @@
       {{ T.G.CANCEL | translate }}
     </button>
     <button
-      [disabled]="!form.valid || (!!review && reviewedJournalProfile() !== review)"
-      (click)="save(reviewedJournalProfile() === review ? review : undefined)"
+      [disabled]="!form.valid"
+      (click)="save(review)"
       color="primary"
       mat-flat-button
     >

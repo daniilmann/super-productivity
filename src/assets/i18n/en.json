@@ -1322,10 +1322,9 @@
         "TITLE": "Initial Sync"
       },
       "D_INITIAL_CFG": {
-        "CONFIRM_BACKUP": "I've checked the backup and confirmed this is the original account for these data and any unsent changes.",
-        "REVIEW_BACKUP": "Sync is paused. Verify your backup by restoring it in a separate profile with sync turned off. Compare those data with this profile and check that they belong to the SuperSync account already saved for {{server}}.",
+        "REVIEW_BACKUP": "Sync is paused. Restore your backup in a separate profile with sync turned off and compare it with this profile. Confirm the backup only after checking that these data and any unsent changes belong to the SuperSync account saved for {{server}}.",
         "SAVE_AND_ENABLE": "Save & Enable Sync",
-        "SAVE_AND_RESUME": "Save and resume sync",
+        "SAVE_AND_RESUME": "Confirm backup and resume sync",
         "TITLE": "Configure Sync"
       },
       "D_LOCAL_DATA_REPLACE_CONFIRM": {

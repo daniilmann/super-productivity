@@ -18,7 +18,6 @@ import {
   MatDialogTitle,
 } from '@angular/material/dialog';
 import { MatButton } from '@angular/material/button';
-import { MatCheckbox } from '@angular/material/checkbox';
 import { MatIcon } from '@angular/material/icon';
 import { TranslatePipe } from '@ngx-translate/core';
 import { T } from '../../../t.const';
@@ -81,7 +80,6 @@ type SyncFormModel = SyncConfig & {
     MatDialogContent,
     MatDialogActions,
     MatButton,
-    MatCheckbox,
     MatIcon,
     TranslatePipe,
     ReactiveFormsModule,
@@ -102,7 +100,6 @@ export class DialogSyncCfgComponent implements AfterViewInit {
 
   T = T;
   readonly journalProfileReview = journalProfileReviewSignal();
-  readonly reviewedJournalProfile = signal<JournalProfileReview | undefined>(undefined);
   isWasEnabled = signal(false);
   // Single source of truth — buttons appear/disappear automatically when
   // edit mode flips, no manual fields.set() required.

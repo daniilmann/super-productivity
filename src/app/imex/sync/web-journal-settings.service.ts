@@ -160,13 +160,7 @@ export class WebJournalSettingsService {
           toJournalCredential(previous.privateConfig),
         ),
       stage: (credential, assertCurrent) =>
-        this._stageVerified(
-          settings,
-          credential,
-          persist,
-          assertCurrent,
-          review ? this._review.clearPriorSync : undefined,
-        ),
+        this._stageVerified(settings, credential, persist, assertCurrent, review),
       savePublicAndOrdinary: async (assertCurrent) => {
         await this._verifyLocalPersistence();
         const previousSeq = await this._ops.getLastSeq();
@@ -235,12 +229,14 @@ export class WebJournalSettingsService {
     credential: JournalCredential,
     persist: PersistJournalSettings,
     assertCurrent: () => void,
-    clearPriorSync?: () => void,
+    review?: JournalProfileReview,
   ): Promise<StagedJournalCredential> {
     const { store, invalidate } = await this._credentialStore();
     const previous = await store.load();
     const previousSeq = await this._ops.getLastSeq();
     assertCurrent();
+    // SuperSync keys the cursor by the saved URL, including any trailing slash.
+    const baseUrl = (review && previous?.baseUrl) || credential.endpoint;
     let staged: StagedJournalCredential | undefined;
     let expected: Partial<SyncConfig> | undefined;
     let project: (() => void) | undefined;
@@ -250,7 +246,7 @@ export class WebJournalSettingsService {
         ...settings,
         superSync: {
           ...settings.superSync,
-          baseUrl: credential.endpoint,
+          baseUrl,
           accessToken: credential.bearerToken,
         },
       },
@@ -259,8 +255,9 @@ export class WebJournalSettingsService {
           assertCurrent();
           const candidate = config as SuperSyncPrivateCfg;
           if (
-            candidate.baseUrl !== credential.endpoint ||
-            candidate.accessToken !== credential.bearerToken
+            candidate.baseUrl !== baseUrl ||
+            candidate.accessToken !== credential.bearerToken ||
+            (review && toJournalCredential(candidate)?.endpoint !== credential.endpoint)
           ) {
             throw new Error(
               'Verified sync credential differs from the saved configuration',
@@ -285,7 +282,7 @@ export class WebJournalSettingsService {
     return {
       install: () => credentials.install(),
       publish: () => {
-        clearPriorSync?.();
+        if (review) this._review.clearPriorSync();
         invalidate();
         if (encryptionChanged) clearSessionKeyCache();
         credentials.publish();
