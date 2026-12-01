@@ -56,8 +56,18 @@ export const readWeeklyBatchIdentity = (outcome: unknown): WeeklyBatchIdentity =
   return identity;
 };
 
+const matchesCutoff = ({
+  cutoff,
+  expectedToken,
+  fields: { weeklyPlanning },
+}: WeeklyBatchChange): boolean =>
+  weeklyPlanning.revision.cutoff === cutoff &&
+  (cutoff === 'none') ===
+    (expectedToken.native[0] || expectedToken.assignmentId === null) &&
+  (cutoff !== 'atOrAfter' || weeklyPlanning.lastReturn !== undefined);
+
 const validChange = (id: string, change: WeeklyBatchChange): boolean => {
-  const { fields, operation, acceptedAtUtc, cutoff, expectedToken } = change;
+  const { fields, operation, acceptedAtUtc, expectedToken } = change;
   const { revision, assignment, cancellation } = fields.weeklyPlanning;
   return (
     id.trim().length > 0 &&
@@ -77,9 +87,7 @@ const validChange = (id: string, change: WeeklyBatchChange): boolean => {
     revision.rank.a === 0 &&
     revision.rank.idA === null &&
     revision.acceptedAtUtc === acceptedAtUtc &&
-    revision.cutoff === cutoff &&
-    (cutoff === 'none') ===
-      (expectedToken.native[0] || expectedToken.assignmentId === null) &&
+    matchesCutoff(change) &&
     assignment === undefined &&
     cancellation === undefined &&
     expectedToken.native[0] !== fields.isDone &&
@@ -112,6 +120,7 @@ export const assertBatchCreation = (
   };
   for (const entry of operations) {
     switch (entry.type) {
+      // Create parents can be literal IDs even when they have a temp prefix.
       case 'create':
         if (
           !entry.tempId.trim() ||
@@ -121,7 +130,6 @@ export const assertBatchCreation = (
           throw new Error('Weekly batch: invalidCreation');
         }
         creates.add(entry.tempId);
-        assertReference(entry.data.parentId);
         break;
       case 'update':
         assertReference(entry.updates.parentId);

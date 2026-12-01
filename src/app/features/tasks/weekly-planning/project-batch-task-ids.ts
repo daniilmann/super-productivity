@@ -9,7 +9,8 @@ export const isTempId = (id: string): boolean =>
 export const resolveTempId = (
   id: string,
   createdTaskIds: Record<string, string>,
-): string => (isTempId(id) ? createdTaskIds[id] || id : id);
+): string =>
+  isTempId(id) && Object.hasOwn(createdTaskIds, id) ? createdTaskIds[id] || id : id;
 
 /** Match removeMany: direct targets and their listed children at chunk entry. */
 export const projectBatchDeletions = (
