@@ -7,29 +7,117 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     />
     <title>Ассистент Planner</title>
-    <link rel="stylesheet" href="./surface.css" />
-    <script defer src="./renderer.js"></script>
+    <link
+      rel="stylesheet"
+      href="./surface.css"
+    />
+    <script
+      defer
+      src="./renderer.js"
+    ></script>
   </head>
   <body>
     <h1>Ассистент Planner</h1>
-    <p id="status" role="status" data-testid="assistant-dialogue-state">Проверяем доступность…</p>
+    <p
+      id="status"
+      role="status"
+      data-testid="assistant-dialogue-state"
+    >
+      Проверяем доступность…
+    </p>
+    <div
+      id="key-result"
+      hidden
+    >
+      <span id="key-result-label"></span>
+      <button
+        id="remove-key-result"
+        type="button"
+      >
+        Снять
+      </button>
+    </div>
     <label for="draft">Запрос о цели или ключевом результате</label>
-    <textarea id="draft" data-testid="assistant-exchange-draft" rows="4" spellcheck="false"></textarea>
-    <section id="preview" aria-label="Превью отправки" hidden>
-      <p id="recipient" data-testid="assistant-exchange-preview-recipient"></p>
-      <pre id="body" data-testid="assistant-exchange-preview-body"></pre>
+    <textarea
+      id="draft"
+      data-testid="assistant-exchange-draft"
+      rows="4"
+      spellcheck="false"
+      disabled
+    ></textarea>
+    <div
+      id="draft-warning"
+      role="status"
+    ></div>
+    <button
+      id="draft-action"
+      type="button"
+      hidden
+    >
+      Повторить
+    </button>
+    <section
+      id="preview"
+      aria-label="Превью отправки"
+      hidden
+    >
+      <p
+        id="recipient"
+        data-testid="assistant-exchange-preview-recipient"
+      ></p>
+      <pre
+        id="body"
+        data-testid="assistant-exchange-preview-body"
+      ></pre>
     </section>
     <div class="actions">
-      <button id="send" data-testid="assistant-exchange-send" type="button" disabled>Отправить</button>
-      <button id="cancel" data-testid="assistant-exchange-cancel" type="button" disabled>Отменить</button>
-      <button id="check-status" type="button" hidden>Проверить отправку</button>
+      <button
+        id="send"
+        data-testid="assistant-exchange-send"
+        type="button"
+        disabled
+      >
+        Отправить
+      </button>
+      <button
+        id="cancel"
+        data-testid="assistant-exchange-cancel"
+        type="button"
+        disabled
+      >
+        Отменить
+      </button>
+      <button
+        id="check-status"
+        type="button"
+        hidden
+      >
+        Проверить отправку
+      </button>
     </div>
-    <section id="dialogue" aria-label="Диалог" hidden></section>
-    <details id="setup" hidden>
+    <section
+      id="dialogue"
+      aria-label="Диалог"
+      hidden
+    ></section>
+    <details
+      id="setup"
+      hidden
+    >
       <summary>Ключ провайдера</summary>
       <label for="credential">Новый ключ</label>
-      <input id="credential" type="password" maxlength="4096" autocomplete="off" />
-      <button id="save-credential" type="button">Сохранить ключ</button>
+      <input
+        id="credential"
+        type="password"
+        maxlength="4096"
+        autocomplete="off"
+      />
+      <button
+        id="save-credential"
+        type="button"
+      >
+        Сохранить ключ
+      </button>
     </details>
   </body>
 </html>

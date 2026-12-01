@@ -1,19 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { app, powerMonitor, protocol, session, WebContentsView } from 'electron';
-import type { BrowserWindow, WebContents, WebFrameMain, WebPreferences } from 'electron';
+import { app, powerMonitor, protocol, WebContentsView } from 'electron';
+import type {
+  BrowserWindow,
+  Session,
+  WebContents,
+  WebFrameMain,
+  WebPreferences,
+} from 'electron';
 import { getIsLocked, getIsQuiting } from '../shared-state';
 import { assertSecureWebPreferences } from '../web-preferences-guard';
 import { isSameAssistantScope } from './consent-broker';
 import type { AssistantScope } from './consent-broker';
+import { createAssistantDraftChannel, getAssistantDraftSession } from './draft-channel';
+import type { AssistantDraftStore } from './draft-channel';
+import { canOpenAssistant } from './host';
 import type { AssistantExchange } from './host';
 import { ASSISTANT_PLUGIN_PAGE, readAssistantPluginAssets } from './plugin-assets';
 
 const SCHEME = 'planner-assistant';
+const ORIGIN = `${SCHEME}://sp-telos`;
 const CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; " +
   "frame-ancestors 'none'; form-action 'none'";
 const installedEntries = new WeakSet<WebContents>();
+const activeDraftSessions = new WeakSet<Session>();
 
 export const registerAssistantPluginScheme = (): void => {
   protocol.registerSchemesAsPrivileged([
@@ -25,6 +36,8 @@ export interface AssistantProfilePort {
   getActiveScope: () => Readonly<AssistantScope> | undefined;
   // Notify synchronously on every change (including removal or reactivation).
   onScopeChanged: (invalidate: () => void) => () => void;
+  // The trusted profile supplies its durable, owner-confirmed wipe boundary.
+  getDraftWipeThroughGeneration?: (scope: Readonly<AssistantScope>) => number | undefined;
 }
 
 export interface AssistantPluginPorts {
@@ -37,6 +50,7 @@ export interface AssistantPluginPorts {
 interface AssistantPluginDocument {
   isLive: () => boolean;
   verify: () => Promise<boolean>;
+  getDraftStore: () => AssistantDraftStore | undefined;
   close: () => void;
 }
 
@@ -84,15 +98,7 @@ const createAssistantPluginLoader = (
     forget: () => void,
   ): Promise<boolean> => {
     const currentScope = profile.getActiveScope();
-    if (
-      !currentScope?.profileId ||
-      !Number.isSafeInteger(currentScope.generation) ||
-      !app.isReady() ||
-      app.commandLine.hasSwitch('no-sandbox') ||
-      parent.isDestroyed() ||
-      getIsLocked() ||
-      getIsQuiting()
-    ) {
+    if (!canOpenAssistant(parent, currentScope)) {
       forget();
       return false;
     }
@@ -151,7 +157,15 @@ const createAssistantPluginLoader = (
         return false;
       }
       const assets = readAssistantPluginAssets(zip);
-      const document = createAssistantPluginDocument(parent, assets, revoke);
+      const throughGeneration = profile.getDraftWipeThroughGeneration?.({ ...scope });
+      const document = createAssistantPluginDocument(
+        parent,
+        assets,
+        scope,
+        getScope,
+        revoke,
+        throughGeneration,
+      );
       closeDocument = document.close;
       const getLiveScope = (): AssistantScope | undefined =>
         document.isLive() ? getScope() : undefined;
@@ -159,7 +173,7 @@ const createAssistantPluginLoader = (
         const opened = await exchange.open(
           parent,
           getLiveScope,
-          { krRef },
+          { krRef, verifiedDocument: { drafts: document.getDraftStore() } },
           {
             signal: lifetime.signal,
             onClosed: revoke,
@@ -199,17 +213,19 @@ const createAssistantPluginLoader = (
 const createAssistantPluginDocument = (
   parent: BrowserWindow,
   assets: ReturnType<typeof readAssistantPluginAssets>,
+  scope: Readonly<AssistantScope>,
+  getScope: () => AssistantScope | undefined,
   revoke: () => void,
+  throughGeneration?: number,
 ): AssistantPluginDocument => {
-  const origin = `${SCHEME}://${randomUUID()}`;
-  const page = `${origin}/${ASSISTANT_PLUGIN_PAGE}`;
-  const routes = new Map(
-    Array.from(assets, ([name, asset]) => [`${origin}/${name}`, asset]),
-  );
-  const localSession = session.fromPartition(
-    `planner-assistant-plugin-${String(parent.id)}`,
-    { cache: false },
-  );
+  const page = `${ORIGIN}/${randomUUID()}/${ASSISTANT_PLUGIN_PAGE}`;
+  const assetUrl = (name: string): string =>
+    name === ASSISTANT_PLUGIN_PAGE ? page : `${ORIGIN}/${name}`;
+  const routes = new Map(Array.from(assets, ([name, asset]) => [assetUrl(name), asset]));
+  const localSession = getAssistantDraftSession(scope.profileId);
+  if (!getScope() || activeDraftSessions.has(localSession)) {
+    throw new Error('Assistant document session is unavailable');
+  }
   const webPreferences: WebPreferences = {
     session: localSession,
     preload: join(__dirname, 'plugin-preload.js'),
@@ -229,10 +245,6 @@ const createAssistantPluginDocument = (
   localSession.setPermissionRequestHandler((_contents, _permission, respond) => {
     respond(false);
   });
-  localSession.webRequest.onBeforeRequest(({ url, resourceType }, respond) => {
-    const allowed = resourceType === 'mainFrame' ? url === page : routes.has(url);
-    respond({ cancel: !allowed });
-  });
   localSession.protocol.handle(SCHEME, (request) => {
     const asset = routes.get(request.url);
     if (!asset || request.method !== 'GET') {
@@ -247,9 +259,14 @@ const createAssistantPluginDocument = (
       ],
     });
   });
+  activeDraftSessions.add(localSession);
   const removeRoutes = (): void => {
     routes.clear();
+    localSession.webRequest.onBeforeRequest((_details, respond) => {
+      respond({ cancel: true });
+    });
     localSession.protocol.unhandle(SCHEME);
+    activeDraftSessions.delete(localSession);
   };
 
   let view: WebContentsView;
@@ -264,9 +281,19 @@ const createAssistantPluginDocument = (
   }
 
   const contents = view.webContents;
+  const contentsId = contents.id;
+  localSession.webRequest.onBeforeRequest(
+    ({ url, resourceType, webContentsId }, respond) => {
+      const allowed = resourceType === 'mainFrame' ? url === page : routes.has(url);
+      respond({
+        cancel: !allowed || (webContentsId !== undefined && webContentsId !== contentsId),
+      });
+    },
+  );
   let frame: WebFrameMain | undefined;
   let started = false;
   let verified = false;
+  let hasDraftAdapter = false;
   let closed = false;
   let finishVerification: ((accepted: boolean) => void) | undefined;
 
@@ -282,6 +309,7 @@ const createAssistantPluginDocument = (
     closed = true;
     frame = undefined;
     finishVerification?.(false);
+    channel.close();
     removeRoutes();
     if (!parent.isDestroyed()) {
       parent.contentView.removeChildView(view);
@@ -321,24 +349,40 @@ const createAssistantPluginDocument = (
   const hasLiveFrame = (): boolean =>
     !!frame &&
     !closed &&
+    !!getScope() &&
     !contents.isDestroyed() &&
     contents.session === localSession &&
     !frame.detached &&
     contents.mainFrame === frame &&
     frame.url === page;
 
+  const isLive = (): boolean => verified && hasLiveFrame();
+  const channel = createAssistantDraftChannel(
+    contents,
+    scope,
+    () => (isLive() && hasDraftAdapter ? frame : undefined),
+    throughGeneration,
+  );
   return {
-    isLive: () => verified && hasLiveFrame(),
+    isLive,
+    getDraftStore: () => (isLive() && hasDraftAdapter ? channel.store : undefined),
     verify: () =>
       new Promise<boolean>((resolve) => {
         let target: WebFrameMain | undefined;
-        const onReady = (event: Electron.IpcMainEvent): void => {
+        const onReady = (
+          event: Electron.IpcMainEvent,
+          connected: unknown,
+          ...extra: unknown[]
+        ): void => {
           if (
             target &&
             event.sender === contents &&
             event.senderFrame === target &&
-            hasLiveFrame()
+            hasLiveFrame() &&
+            typeof connected === 'boolean' &&
+            extra.length === 0
           ) {
+            hasDraftAdapter = connected;
             finish(true);
           }
         };

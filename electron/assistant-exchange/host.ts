@@ -20,6 +20,8 @@ import type {
   AssistantSurface,
 } from './consent-broker';
 import type { AssistantDialogueRuntime } from './assistant-dialogue';
+import { createC1Drafts } from './c1-drafts';
+import type { AssistantDraftStore } from './draft-channel';
 import { createMacAssistantRuntime } from './mac-keychain';
 import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
 
@@ -43,6 +45,7 @@ export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntim
 
 interface AssistantDialogueContext {
   krRef?: string;
+  verifiedDocument?: { drafts?: AssistantDraftStore };
 }
 
 interface AssistantWindowLifetime {
@@ -75,6 +78,19 @@ const RESOURCE_URLS = new Set([
   pathToFileURL(join(__dirname, 'renderer.js')).href,
   pathToFileURL(join(__dirname, 'surface.css')).href,
 ]);
+
+export const canOpenAssistant = (
+  parent: BrowserWindow,
+  scope?: AssistantScope,
+): scope is AssistantScope =>
+  !!scope?.profileId &&
+  Number.isSafeInteger(scope.generation) &&
+  scope.generation >= 0 &&
+  app.isReady() &&
+  !app.commandLine.hasSwitch('no-sandbox') &&
+  !parent.isDestroyed() &&
+  !getIsLocked() &&
+  !getIsQuiting();
 
 const createC1Window = (parent: BrowserWindow): BrowserWindow => {
   const localSession = session.fromPartition('assistant-exchange', { cache: false });
@@ -124,17 +140,7 @@ export const createAssistantExchange = (
     lifetime,
   ) => {
     const verifiedScope = getVerifiedScope();
-    if (
-      !verifiedScope ||
-      !verifiedScope.profileId ||
-      !Number.isSafeInteger(verifiedScope.generation) ||
-      !app.isReady() ||
-      app.commandLine.hasSwitch('no-sandbox') ||
-      parent.isDestroyed() ||
-      lifetime?.signal.aborted ||
-      getIsLocked() ||
-      getIsQuiting()
-    ) {
+    if (!canOpenAssistant(parent, verifiedScope) || lifetime?.signal.aborted) {
       return false;
     }
 
@@ -147,14 +153,14 @@ export const createAssistantExchange = (
     const krRef = context?.krRef;
     if (
       lastDraft &&
-      (lastDraft.parent !== parent ||
+      (context?.verifiedDocument ||
+        lastDraft.parent !== parent ||
         lastDraft.parentFrame !== parentFrame ||
         !isSameAssistantScope(lastDraft.scope, scope) ||
         lastDraft.krRef !== krRef)
     ) {
       lastDraft = undefined;
     }
-    let pendingRestore = lastDraft?.text;
     const documentSessionId = randomUUID();
     let frame: WebFrameMain | undefined;
     let starting = true;
@@ -208,43 +214,44 @@ export const createAssistantExchange = (
             getLiveSurface: getAvailableSurface,
           })
         : undefined;
+    const drafts = createC1Drafts({
+      dialogue,
+      readSource: runtime && 'readSource' in runtime ? runtime.readSource : undefined,
+      scope,
+      krRef,
+      store: context?.verifiedDocument?.drafts,
+      memory: context?.verifiedDocument
+        ? undefined
+        : {
+            restore: lastDraft?.text,
+            save: (input) => {
+              lastDraft = { parent, parentFrame, scope, ...input };
+            },
+            forget: () => {
+              lastDraft = undefined;
+            },
+          },
+      isLive: (sender) => getAvailableSurface()?.senderFrame === sender,
+    });
 
-    const getDialogue = async (
-      sender: WebFrameMain,
-    ): Promise<Awaited<ReturnType<AssistantC1Api['dialogue']>>> => {
-      const restore = pendingRestore;
-      pendingRestore = undefined;
-      if (restore !== undefined) {
-        const restored = await dialogue?.updateDraft(sender, { text: restore, krRef });
-        if (
-          !restored &&
-          lastDraft?.text === restore &&
-          getAvailableSurface()?.senderFrame === sender
-        ) {
-          lastDraft = undefined;
-        }
-      }
-      return dialogue?.getDialogue(sender);
-    };
+    const draftCommands = new Map<string, (sender: WebFrameMain) => unknown>([
+      ['initialize-draft', drafts.initialize],
+      ['retry-draft-read', drafts.retryRead],
+      ['accept-draft-replacement', drafts.acceptReplacement],
+      ['remove-key-result', drafts.removeKeyResult],
+    ]);
 
-    const previewDialogue = async (
+    const preview = async (
       sender: WebFrameMain,
       text: string,
-    ): Promise<Awaited<ReturnType<AssistantC1Api['preview']>>> => {
-      pendingRestore = undefined;
-      const historyTurnIds = dialogue
-        ?.getDialogue(sender)
-        ?.turns.flatMap(({ response, turnId }) => (response ? [turnId] : []));
-      const preview = await dialogue?.updateDraft(sender, {
-        text,
-        krRef,
-        historyTurnIds,
-      });
-      if (preview && getAvailableSurface()?.senderFrame === sender) {
-        lastDraft = { parent, parentFrame, scope, krRef, text };
-      }
-      return preview;
-    };
+    ): ReturnType<AssistantC1Api['preview']> =>
+      dialogue
+        ? drafts.preview(sender, text)
+        : {
+            preview: drafts.hasKeyResult()
+              ? undefined
+              : broker?.createPreview(sender, text),
+          };
 
     const setCredential = async (credential: string): Promise<boolean> => {
       const setup = runtime?.credentialSetup;
@@ -298,25 +305,25 @@ export const createAssistantExchange = (
         ) {
           return undefined;
         }
+        const draftCommand = typeof command === 'string' && draftCommands.get(command);
+        if (draftCommand) {
+          return value === undefined && extra.length === 0
+            ? draftCommand(sender)
+            : undefined;
+        }
         switch (command) {
           case 'availability':
             return getAvailability();
           case 'dialogue':
-            return getDialogue(sender);
+            return dialogue?.getDialogue(sender);
           case 'preview':
             if (typeof value !== 'string') {
               return undefined;
             }
-            return dialogue
-              ? previewDialogue(sender, value)
-              : broker?.createPreview(sender, value);
+            return preview(sender, value);
           case 'cancel':
-            pendingRestore = undefined;
-            if (dialogue) {
-              dialogue.cancel(sender);
-            } else {
-              broker?.revokeCurrentPreview();
-            }
+            drafts.cancel(sender);
+            broker?.revokeCurrentPreview();
             return undefined;
           case 'send':
             return typeof value === 'string'

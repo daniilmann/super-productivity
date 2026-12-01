@@ -142,10 +142,16 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `electron/assistant-exchange/plugin-{assets,entry,loader,preload}.ts`,
   `electron/assistant-plugin-assets.fork.test.cjs`, and `e2e/electron/assistant-plugin-loader.cjs`
   — load `assistant.html` and its assets from `plugin-archive.zip` in a hidden
-  WebContentsView with a private Electron session. Main matches the private preload's
-  reply to the verified frame, opens C1 as the only child window, and ends the session
-  if either document loses its binding. The production entry needs a trusted profile
-  source and a pinned archive. C1 reports an unavailable adapter when its driver is absent.
+  WebContentsView with a persistent partition per verified profile and a fixed origin.
+  Main binds each opening to its own document URL and frame, opens C1 as the only
+  child window, and revokes both documents when either loses its binding. The production
+  entry needs a trusted profile source and a pinned archive.
+- `electron/assistant-exchange/draft-channel.ts`, `c1-drafts.ts`, `host.ts`, `surface-api.ts`,
+  `preload.ts`, `renderer.ts`, and `index.html` in the same directory connect C1 to the
+  verified Telos DraftStore. The private channel carries only admitted owner input and
+  its optional key-result reference. C1 can remove the selected key result in place.
+  The trusted profile can supply a confirmed wipe boundary for a previous generation.
+  `e2e/electron/assistant-draft.fork.spec.ts` checks durability across Electron processes.
 - `fork/release-route.mjs` and `fork/release-route.test.mjs` — tag validation, release routing,
   release notes, and fork Angular spec exclusion checks.
 - `fork/*` — gate policy, fork lint and coverage check, upstream line budget, pinned upstream packages check, lint probe, identity substitution, APK backup check, upstream lint chain, Android files tests, lint baseline and init script, electron-builder overlay, upstream base, `fork/tsconfig.json`, and their tests where present

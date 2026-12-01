@@ -14,9 +14,17 @@ if (!c1Api) {
 }
 type C1DialogueView = import('./assistant-dialogue').AssistantDialogueView;
 type C1SendStatus = import('./assistant-dialogue').AssistantDialogueStatus;
+type C1Draft = import('./surface-api').AssistantC1Draft;
+type C1DraftWarning = import('./surface-api').AssistantC1DraftWarning;
+type C1Preview = import('./consent-broker').AssistantPreview;
 
 const c1Dialogue = getC1Element('dialogue', HTMLElement);
 const c1Draft = getC1Element('draft', HTMLTextAreaElement);
+const c1DraftWarning = getC1Element('draft-warning', HTMLElement);
+const c1DraftAction = getC1Element('draft-action', HTMLButtonElement);
+const c1Selection = getC1Element('key-result', HTMLElement);
+const c1SelectionLabel = getC1Element('key-result-label', HTMLElement);
+const c1RemoveKeyResult = getC1Element('remove-key-result', HTMLButtonElement);
 const c1Status = getC1Element('status', HTMLElement);
 const c1Preview = getC1Element('preview', HTMLElement);
 const c1Recipient = getC1Element('recipient', HTMLElement);
@@ -46,11 +54,21 @@ const c1FailureMessages = new Map([
   ['provider-error', 'Провайдер не принял запрос.'],
   ['invalid-response', 'Ответ не прошёл проверку.'],
 ]);
+const c1DraftMessages = new Map<C1DraftWarning, string>([
+  ['unavailable', 'Локальное хранилище черновика недоступно.'],
+  ['read-failed', 'Не удалось прочитать черновик на этом устройстве.'],
+  ['save-failed', 'Черновик не сохранён на этом устройстве.'],
+  [
+    'replace-required',
+    'Найден предыдущий черновик. Текущий ввод сохранится по вашему выбору.',
+  ],
+]);
 const C1_POLL_INTERVAL_MS = 250;
 let c1Version = 0;
 let c1Available = false;
 let c1Binding: string | undefined;
 let c1HasDialogue = false;
+let c1Warning: C1DraftWarning | undefined;
 let c1PollTimer: ReturnType<typeof setTimeout> | undefined;
 
 const showC1Error = (): void => {
@@ -86,27 +104,78 @@ const clearC1Preview = (): void => {
   c1Body.textContent = '';
 };
 
-const prepareC1Preview = async (): Promise<void> => {
-  const version = ++c1Version;
-  clearC1Preview();
-  const draft = c1Draft.value;
-  c1Cancel.disabled = !draft;
-  const preview = await c1Api.preview(draft);
-  if (version !== c1Version) {
-    return;
-  }
-  if (!preview) {
-    if (draft.trim() && c1Available) {
-      c1Status.textContent = `Не удалось подготовить превью. ${c1Manual}`;
-    }
-    return;
-  }
+const showC1DraftWarning = (warning?: C1DraftWarning): void => {
+  c1Warning = warning;
+  c1DraftWarning.textContent = warning
+    ? `${c1DraftMessages.get(warning) ?? ''} ${c1Manual}`
+    : '';
+  c1DraftAction.hidden = !warning || warning === 'unavailable';
+  c1DraftAction.textContent =
+    warning === 'replace-required' ? 'Заменить черновик текущим вводом' : 'Повторить';
+};
+
+const showC1Preview = (preview: C1Preview): void => {
   c1Status.textContent = '';
   c1Binding = preview.bindingId;
   c1Recipient.textContent = `${preview.recipient.providerId} · ${preview.recipient.model} · ${preview.recipient.method} ${preview.recipient.url}`;
   c1Body.textContent = preview.body;
   c1Preview.hidden = false;
+  c1Cancel.disabled = false;
   c1Send.disabled = !c1Available;
+};
+
+const prepareC1Preview = async (): Promise<void> => {
+  const version = ++c1Version;
+  clearC1Preview();
+  const draft = c1Draft.value;
+  c1Cancel.disabled = !draft;
+  const result = await c1Api.preview(draft);
+  if (version !== c1Version) {
+    return;
+  }
+  if (!result) {
+    showC1Error();
+    return;
+  }
+  showC1DraftWarning(result.warning);
+  if (!result.preview) {
+    if (draft.trim() && c1Available) {
+      c1Status.textContent = `Не удалось подготовить превью. ${c1Manual}`;
+    }
+    return;
+  }
+  showC1Preview(result.preview);
+};
+
+const applyC1Restore = (result: C1Draft, version: number): void => {
+  showC1DraftWarning(result.warning);
+  if (result.restored && version === c1Version) {
+    c1Draft.value = result.restored.text;
+    showC1Preview(result.restored.preview);
+  }
+};
+
+const retryC1Draft = async (): Promise<void> => {
+  c1DraftAction.disabled = true;
+  const version = c1Version;
+  try {
+    if (c1Warning === 'read-failed') {
+      const result = await c1Api.retryDraftRead();
+      if (!result) {
+        showC1Error();
+        return;
+      }
+      applyC1Restore(result, version);
+      return;
+    } else if (c1Warning === 'replace-required') {
+      await c1Api.acceptDraftReplacement();
+    }
+    if (c1Draft.value.trim() && version === c1Version) {
+      await prepareC1Preview();
+    }
+  } finally {
+    c1DraftAction.disabled = false;
+  }
 };
 
 const showC1SendStatus = (result: C1SendStatus | undefined): void => {
@@ -214,6 +283,29 @@ const scheduleC1Status = (bindingId: string, version: number): void => {
 };
 
 c1Draft.addEventListener('input', () => void prepareC1Preview().catch(showC1Error));
+c1DraftAction.addEventListener('click', (event) => {
+  if (event.isTrusted) {
+    void retryC1Draft().catch(showC1Error);
+  }
+});
+c1RemoveKeyResult.addEventListener('click', (event) => {
+  if (!event.isTrusted) {
+    return;
+  }
+  const version = ++c1Version;
+  clearC1Preview();
+  c1Selection.hidden = true;
+  c1Draft.focus();
+  void c1Api
+    .removeKeyResult()
+    .then(() => {
+      if (version === c1Version) {
+        return prepareC1Preview();
+      }
+      return undefined;
+    })
+    .catch(showC1Error);
+});
 c1Cancel.addEventListener('click', () => {
   const version = ++c1Version;
   clearC1Preview();
@@ -284,16 +376,25 @@ c1SaveCredential.addEventListener('click', (event) => {
 });
 const initializeC1 = async (): Promise<void> => {
   const version = c1Version;
-  const view = await c1Api.dialogue();
-  c1HasDialogue = view !== undefined;
-  if (view && version === c1Version) {
-    renderC1Dialogue(view);
-    if (view.draft) {
-      c1Draft.value = view.draft;
-      await prepareC1Preview();
+  try {
+    const initial = await c1Api.initializeDraft();
+    if (!initial) {
+      showC1Error();
+      return;
     }
+    c1HasDialogue = initial.hasDialogue;
+    if (initial.selection) {
+      c1SelectionLabel.textContent =
+        initial.selection.label === undefined
+          ? 'Выбранный ключевой результат недоступен.'
+          : `Ключевой результат: ${initial.selection.label}`;
+      c1Selection.hidden = false;
+    }
+    applyC1Restore(initial, version);
+    await refreshC1Availability();
+  } finally {
+    c1Draft.disabled = false;
   }
-  await refreshC1Availability();
 };
 
 void initializeC1().catch(showC1Error);

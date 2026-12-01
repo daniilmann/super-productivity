@@ -8,10 +8,35 @@ export type AssistantC1Availability = AssistantAvailability & {
   canSetCredential: boolean;
 };
 
+export type AssistantC1DraftWarning =
+  | 'unavailable'
+  | 'read-failed'
+  | 'save-failed'
+  | 'replace-required';
+
+export interface AssistantC1Draft {
+  restored?: { text: string; preview: AssistantPreview };
+  warning?: AssistantC1DraftWarning;
+}
+
+export interface AssistantC1InitialDraft extends AssistantC1Draft {
+  hasDialogue: boolean;
+  selection?: { label?: string };
+}
+
+export interface AssistantC1Preview {
+  preview?: AssistantPreview;
+  warning?: AssistantC1DraftWarning;
+}
+
 export interface AssistantC1Api {
+  initializeDraft: () => Promise<AssistantC1InitialDraft | undefined>;
+  retryDraftRead: () => Promise<AssistantC1Draft | undefined>;
+  acceptDraftReplacement: () => Promise<void>;
+  removeKeyResult: () => Promise<void>;
   dialogue: () => Promise<AssistantDialogueView | undefined>;
   availability: () => Promise<AssistantC1Availability | undefined>;
-  preview: (text: string) => Promise<AssistantPreview | undefined>;
+  preview: (text: string) => Promise<AssistantC1Preview | undefined>;
   cancel: () => Promise<void>;
   send: (id: string) => Promise<AssistantDialogueStatus | undefined>;
   status: (id: string) => Promise<AssistantDialogueStatus | undefined>;
