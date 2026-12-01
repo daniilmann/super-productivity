@@ -5,6 +5,7 @@ export default defineConfig({
   testMatch: [
     'assistant-exchange.fork.spec.ts',
     'assistant-dialogue.fork.spec.ts',
+    'assistant-measurement.fork.spec.ts',
     ...(process.env.SP_ASSISTANT_DRAFT_E2E_ZIP ? ['assistant-draft.fork.spec.ts'] : []),
   ],
   workers: 1,
