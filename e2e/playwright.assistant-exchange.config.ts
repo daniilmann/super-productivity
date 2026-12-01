@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './electron',
-  testMatch: 'assistant-exchange.fork.spec.ts',
+  testMatch: ['assistant-exchange.fork.spec.ts', 'assistant-dialogue.fork.spec.ts'],
   workers: 1,
   retries: 0,
   forbidOnly: true,
