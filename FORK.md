@@ -73,6 +73,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 10 | Confirm acknowledged plugin data for the current client and exact value bytes, tracking pending commits by operation and binding iframe replies to the requesting document | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/acknowledge-operations.util.ts`; `src/app/op-log/sync/operation-log-download.service.ts`; `src/app/core/util/client-id.service.ts`; `packages/plugin-api/src/types.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/plugin-bridge.service.ts`; `src/app/plugins/plugin-user-persistence.service.ts`; `src/app/plugins/util/plugin-data-codec.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/ui/plugin-index/plugin-index.component.ts`; `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts`; `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.integration.spec.ts` | permanent | `operation-log-store.save-confirmation.fork.spec.ts`; `save-state.service.fork.spec.ts`; `plugin-iframe.save-confirmation.fork.spec.ts`; per-device clock correction in SyncFuzz; `supersync-save-confirmation.fork.spec.ts` |
 | 11 | Add optional internal task fields, copy cancelled children as open, and preserve legacy task snapshot coverage and clears | `src/app/features/tasks/task.model.ts`; `src/app/features/tasks/task-duplicate.service.ts`; `src/app/op-log/sync/time-preserving-task-snapshot.util.ts` | permanent | `weekly-task-state.fork.spec.ts`; `task-duplicate.service.spec.ts`; `time-preserving-task-snapshot.util.spec.ts` |
 | 12 | Reconcile captured weekly task fields before LWW patch or replace and guard native updates on unsupported formats | `src/app/root-store/meta/task-shared-meta-reducers/lww-update.meta-reducer.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-crud.reducer.ts` | permanent | `weekly-task-compatibility.fork.spec.ts` |
+| 13 | Validate known and opaque weekly task formats and check weekly planning in present archive slices during full snapshot validation | `src/app/features/tasks/task.model.ts`; `src/app/op-log/validation/validation-fn.ts` | permanent | `weekly-task-validation.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -138,6 +139,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
+- `src/app/op-log/validation/weekly-planning-validation.ts` — stored weekly field validation for task slices and whole snapshots.
+- `src/app/op-log/validation/weekly-task-validation.fork.spec.ts`
 - `src/app/pages/config-page/config-page.component.fork.spec.ts`
 - `src/app/plugins/ui/plugin-management/plugin-management.component.fork.spec.ts`
 - `electron/protocol-handler.fork.test.cjs`

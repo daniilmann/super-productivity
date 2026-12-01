@@ -1,6 +1,10 @@
 import { deepEqual } from '@sp/sync-core';
 import type { Task } from '../task.model';
-import type { WeeklyOperation, WeeklyPlanning } from './weekly-task-state';
+import {
+  isKnownWeeklyPlanning,
+  type WeeklyOperation,
+  type WeeklyPlanning,
+} from './weekly-task-state';
 
 type DatePair = Readonly<{ doneOn: number | null; wontDoOn: number | null }>;
 
@@ -22,7 +26,12 @@ const hasEditIdentity = (edit: WeeklyOperation | undefined): boolean =>
 export const getDoneDateOrigin = (task: Task): WeeklyDoneDateOrigin | undefined => {
   const proof = task.weeklyFieldOrigins?.doneDate;
   const planning = task.weeklyPlanning;
-  if (!proof || !planning?.revision || !task.isDone || proof.taskId !== task.id) {
+  if (
+    !proof ||
+    !isKnownWeeklyPlanning(planning) ||
+    !task.isDone ||
+    proof.taskId !== task.id
+  ) {
     return undefined;
   }
 

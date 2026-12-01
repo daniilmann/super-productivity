@@ -1,5 +1,6 @@
 import { IssueProviderKey } from '../issue/issue.model';
 import { EntityState } from '@ngrx/entity';
+import type { tags } from 'typia';
 import { TaskAttachment } from './task-attachment/task-attachment.model';
 import type {
   WeeklyFieldOrigins,
@@ -64,6 +65,16 @@ export interface TaskArchive extends EntityState<ArchiveTask> {
 }
 
 export type TimeSpentOnDay = Readonly<TimeSpentOnDayCopy>;
+
+interface UnknownWeeklyPlanning {
+  readonly format: number &
+    tags.Minimum<2> &
+    tags.Maximum<9007199254740991> &
+    tags.MultipleOf<1>;
+  // Keep Typia from selecting the format 1 branch just because a revision exists.
+  readonly revision?: unknown;
+  readonly [key: string]: unknown;
+}
 
 export interface IssueTaskTimeTracked {
   [key: string]: number;
@@ -173,7 +184,7 @@ export interface TaskCopy
    * won't do again.
    */
   wontDoOn?: number;
-  weeklyPlanning?: WeeklyPlanning;
+  weeklyPlanning?: WeeklyPlanning | UnknownWeeklyPlanning;
   weeklyReturnNotes?: WeeklyReturnNotes;
   weeklyFieldOrigins?: WeeklyFieldOrigins;
   parentId?: string;

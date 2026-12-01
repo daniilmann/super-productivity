@@ -32,6 +32,10 @@ export interface WeeklyPlanning {
   readonly lastAdjustment?: Reason;
 }
 
+export const isKnownWeeklyPlanning = (
+  planning: Task['weeklyPlanning'],
+): planning is WeeklyPlanning => planning?.format === 1 && !!planning.revision;
+
 export type WeeklyReturnNotes = Readonly<
   Record<string, Readonly<{ noteId: string; revision: WeeklyOperation; reason: string }>>
 >;
@@ -133,10 +137,10 @@ export const compareWeeklyRanks = (left: WeeklyRank, right: WeeklyRank): number 
 
 type PlanningField = Pick<Task, 'weeklyPlanning'>;
 const planningOf = (task: PlanningField): WeeklyPlanning | undefined =>
-  task.weeklyPlanning?.format === 1 ? task.weeklyPlanning : undefined;
+  isKnownWeeklyPlanning(task.weeklyPlanning) ? task.weeklyPlanning : undefined;
 
 export const hasUnsupportedWeeklyFormat = (task: PlanningField): boolean =>
-  task.weeklyPlanning !== undefined && !planningOf(task);
+  task.weeklyPlanning?.format !== 1 && task.weeklyPlanning !== undefined;
 
 const openAssignment = (task: Task): Assignment | undefined =>
   task.isDone ? undefined : planningOf(task)?.assignment;
@@ -340,17 +344,15 @@ const transitionFields = (
   origin: Origin,
   cutoff: Cutoff,
 ): WeeklyFields => {
-  const {
-    kind,
-    operation,
-    time: { nowUtc },
-  } = origin;
+  const { kind, operation } = origin;
+  const { nowUtc } = origin.time;
   if (intent.kind === 'editDoneOn') {
+    const planning = planningOf(task);
     return {
       isDone: true,
       doneOn: intent.doneOn,
       wontDoOn: isWontDoTask(task) ? intent.doneOn : null,
-      ...(task.weeklyPlanning && { weeklyPlanning: task.weeklyPlanning }),
+      ...(planning && { weeklyPlanning: planning }),
     };
   }
   const revision = nextRevision(task, operation, kind, nowUtc, cutoff);

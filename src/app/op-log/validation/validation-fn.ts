@@ -26,6 +26,7 @@ import { AppDataComplete } from '../model/model-config';
 import { ValidationResult } from '../core/types/sync.types';
 import { OP_LOG_SYNC_LOGGER } from '../core/sync-logger.adapter';
 import { getValidationFailureLogMeta } from './validation-log-meta';
+import * as weeklyPlanning from './weekly-planning-validation';
 import {
   PluginMetaDataState,
   PluginUserDataState,
@@ -139,7 +140,9 @@ export const validateAllData = <R>(
   d: AppDataComplete | R,
 ): ValidationResult<AppDataComplete> => {
   const r = _wrapValidate(_validateAllData(d), d, false, 'appData');
-  return r as ValidationResult<AppDataComplete>;
+  if (!r.success) return r;
+  const data = r.data as AppDataComplete;
+  return reportWeekly(weeklyPlanning.validateSnapshot(data), 'appData');
 
   // unfortunately that is quite a bit slower
   // let r;
@@ -161,7 +164,10 @@ export const appDataValidators: {
     data: AppDataComplete[K] | R,
   ) => ValidationResult<AppDataComplete[K] | R>;
 } = {
-  task: <R>(d: R | TaskState) => _wrapValidate(_validateTask(d), d, true, 'task'),
+  task: (d) => {
+    const r = _wrapValidate(_validateTask(d), d, true, 'task');
+    return r.success ? reportWeekly(weeklyPlanning.validateTask(r.data), 'task') : r;
+  },
   taskRepeatCfg: <R>(d: R | TaskRepeatCfgState) =>
     _wrapValidate(_validateTaskRepeatCfg(d), d, true, 'taskRepeatCfg'),
   archiveYoung: <R>(d: R | ArchiveModel) => validateArchiveModel(d, 'archiveYoung'),
@@ -207,6 +213,11 @@ const logValidationFailure = <R>(
   );
 };
 
+const reportWeekly = <R>(r: ValidationResult<R>, ctx: string): ValidationResult<R> => {
+  if (!r.success) logValidationFailure(ctx, r);
+  return r;
+};
+
 const validateArchiveModel = <R>(
   d: ArchiveModel | R,
   context: 'archiveYoung' | 'archiveOld',
@@ -222,7 +233,9 @@ const validateArchiveModel = <R>(
       errors: [{ expected: 'Valid Entity State', path: '.', value: d }],
     };
   }
-  return r;
+  return r.success
+    ? reportWeekly(weeklyPlanning.validateArchive(r.data, context), context)
+    : r;
 };
 
 export const validateAppDataProperty = <K extends keyof AppDataComplete>(

@@ -6,8 +6,8 @@ import {
   compareOperations,
   compareWeeklyRanks,
   hasUnsupportedWeeklyFormat,
+  isKnownWeeklyPlanning,
   type WeeklyOperation,
-  type WeeklyPlanning,
   type WeeklyRank,
   type WeeklyResult,
   type WeeklyReturnNotes,
@@ -61,8 +61,8 @@ export const blocksUnsupportedWeeklyUpdate = (
 type MergeError = 'unsupportedFormat' | 'incompleteLifecycle' | 'rankConflict';
 type MergeResult<T> = WeeklyResult<T, MergeError>;
 
-const rankOf = (planning: Partial<WeeklyPlanning> | undefined): WeeklyRank | undefined =>
-  planning?.revision?.rank;
+const rankOf = (planning: Task['weeklyPlanning']): WeeklyRank | undefined =>
+  isKnownWeeklyPlanning(planning) ? planning.revision.rank : undefined;
 
 const chooseLifecycle = (
   known: CapturedLifecycle,
