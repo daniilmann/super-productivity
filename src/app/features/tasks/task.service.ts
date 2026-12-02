@@ -126,7 +126,9 @@ export class TaskService {
   private readonly _timeBlockDeleteSidecar = inject(TimeBlockDeleteSidecarService);
   private readonly _archiveTaskPromisesById = new Map<string, Promise<void>>();
   private readonly _taskTimeSync = inject(TaskTimeSyncService);
-  private readonly _nativeLifecycle = nativeLifecycle.injectNativeTaskLifecycle();
+  private readonly _nativeLifecycle = nativeLifecycle.injectNativeTaskLifecycle(
+    (id) => this._taskEntities()[id],
+  );
 
   currentTaskId$: Observable<string | null> = this._store.pipe(
     select(selectCurrentTaskId),
@@ -512,7 +514,11 @@ export class TaskService {
     this._store.dispatch(TaskSharedActions.deleteTasks({ taskIds, tasks }));
   }
 
-  update(id: string, changedFields: Partial<Task>, isIgnoreShortSyntax = false): void {
+  update(
+    id: string,
+    changedFields: Partial<Task>,
+    isIgnoreShortSyntax = false,
+  ): Promise<boolean> | undefined {
     if (Object.prototype.hasOwnProperty.call(changedFields, 'timeSpentOnDay')) {
       this._taskTimeSync.flushOne(id);
     }
@@ -541,6 +547,7 @@ export class TaskService {
         ...(isIgnoreShortSyntax && { isIgnoreShortSyntax }),
       }),
     );
+    return undefined;
   }
 
   updateTags(task: Task, newTagIds: string[]): void {
@@ -1225,10 +1232,7 @@ export class TaskService {
     id: string,
     observe?: nativeLifecycle.ObserveNativeAutoClose,
   ): Promise<boolean> | undefined {
-    return (
-      this._nativeLifecycle(this._taskEntities()[id], true, observe) ??
-      nativeLifecycle.dispatchNativeTaskDone(this._store, id, true, observe)
-    );
+    return this._nativeLifecycle(id, true, observe);
   }
 
   markIssueUpdatesAsRead(id: string): void {
@@ -1236,10 +1240,7 @@ export class TaskService {
   }
 
   setUnDone(id: string): Promise<boolean> | undefined {
-    return (
-      this._nativeLifecycle(this._taskEntities()[id], false) ??
-      nativeLifecycle.dispatchNativeTaskDone(this._store, id, false)
-    );
+    return this._nativeLifecycle(id, false);
   }
 
   readonly toggleDoneWithAnimation = nativeLifecycle.createDoneAnimation((id, isDone) =>

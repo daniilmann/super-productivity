@@ -1,6 +1,6 @@
 import { inject, Injector } from '@angular/core';
 import { deepEqual } from '@sp/sync-core';
-import type { Store } from '@ngrx/store';
+import { Store } from '@ngrx/store';
 import { TaskSharedActions } from '../../../root-store/meta/task-shared.actions';
 import {
   dispatchObservingAutoClose,
@@ -39,20 +39,33 @@ const injectWeeklyTaskLifecycle = (): ((
       : undefined;
 };
 
-export const injectNativeTaskLifecycle = (): ((
-  task: Task | undefined,
+export const injectNativeTaskLifecycle = (
+  readTask: (id: string) => Task | undefined,
+): ((
+  id: string,
   isDone: boolean,
   observeAutoClose?: ObserveNativeAutoClose,
 ) => NativeTaskResult) => {
+  const store = inject(Store);
   const injector = inject(Injector);
   const apply = injectWeeklyTaskLifecycle();
-  return (task, isDone, observeAutoClose) => {
-    const pending = apply(task, isDone, observeAutoClose);
-    const result = pending?.then(
+  return (id, isDone, observeAutoClose) => {
+    const pending = apply(readTask(id), isDone, observeAutoClose);
+    if (!pending) {
+      const action = TaskSharedActions.updateTask({ task: { id, changes: { isDone } } });
+      dispatchObservingAutoClose(
+        action,
+        (value) => {
+          store.dispatch(value);
+        },
+        observeAutoClose,
+      );
+      return undefined;
+    }
+    const result = pending.then(
       () => true,
       (error: unknown) => {
-        if (result && error instanceof WeeklyCaptureRejected)
-          rejectedCaptures.add(result);
+        if (error instanceof WeeklyCaptureRejected) rejectedCaptures.add(result);
         injector.get(SnackService).open({
           type: 'ERROR',
           msg: T.GLOBAL_SNACK.ACTION_REJECTED,
@@ -62,23 +75,6 @@ export const injectNativeTaskLifecycle = (): ((
     );
     return result;
   };
-};
-
-export const dispatchNativeTaskDone = (
-  store: Pick<Store, 'dispatch'>,
-  id: string,
-  isDone: boolean,
-  observeAutoClose?: ObserveNativeAutoClose,
-): undefined => {
-  const action = TaskSharedActions.updateTask({ task: { id, changes: { isDone } } });
-  dispatchObservingAutoClose(
-    action,
-    (value) => {
-      store.dispatch(value);
-    },
-    observeAutoClose,
-  );
-  return undefined;
 };
 
 const sameLifecycle = (current: Task, shown: Task): boolean =>
