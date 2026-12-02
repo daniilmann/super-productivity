@@ -1,4 +1,4 @@
-import { inject, Injectable } from '@angular/core';
+import { inject, Injectable, type Injector } from '@angular/core';
 import { Store } from '@ngrx/store';
 import type { SaveState } from '@super-productivity/plugin-api';
 import { combineLatest, firstValueFrom } from 'rxjs';
@@ -19,6 +19,11 @@ import { Receipt, ReceiptStore, sha256 } from './receipt-store';
 
 type KeyState = SaveState['keys'][string];
 const MAX_CACHED_VALUES = 8;
+
+export const bindSaveState =
+  (injector: Injector, pluginId: string) =>
+  (keys: unknown, respond?: (state: SaveState) => void): Promise<SaveState> =>
+    injector.get(SaveStateService).getSyncedDataSaveState(pluginId, keys, respond);
 
 @Injectable({ providedIn: 'root' })
 export class SaveStateService {

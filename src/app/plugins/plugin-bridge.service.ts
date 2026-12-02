@@ -36,7 +36,6 @@ import {
   PluginManifest,
   PluginNote,
   PluginRequestOptions,
-  SaveState,
   PluginSimpleCounterFull,
   PluginTaskRepeatCfg,
   SnackCfg,
@@ -63,7 +62,7 @@ import { selectNoteFeatureState } from '../features/note/store/note.reducer';
 import { selectTagFeatureState } from '../features/tag/store/tag.reducer';
 import { selectTaskByIdWithSubTaskData } from '../features/tasks/store/task.selectors';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
-import { SaveStateService } from './save-confirmation/save-state.service';
+import { bindSaveState } from './save-confirmation/save-state.service';
 import { listPluginDataKeys, loadPluginPersistedData } from './plugin-data-reader';
 import { PluginConfigService } from './plugin-config.service';
 import { TaskArchiveService } from '../features/archive/task-archive.service';
@@ -80,6 +79,7 @@ import { ProjectCopy } from '../features/project/project.model';
 import { TagCopy } from '../features/tag/tag.model';
 import { MAX_BATCH_OPERATIONS_SIZE } from '../op-log/core/operation-log.const';
 import * as projectBatch from './batch-dispatcher';
+import * as legacyTask from './legacy-task-projection';
 import { PluginIssueProviderRegistryService } from './issue-provider/plugin-issue-provider-registry.service';
 import { IssueProviderPluginDefinition } from './issue-provider/plugin-issue-provider.model';
 import { GlobalThemeService } from '../core/theme/global-theme.service';
@@ -103,17 +103,7 @@ import { formatDateForPlugin } from './plugin-i18n-date.util';
 // `REJECTED_TASK_FIELDS` in the local REST API); `wontDoOn` isn't in the plugin API yet.
 const REJECTED_UPDATE_FIELDS = ['parentId', 'subTaskIds', 'wontDoOn'] as const;
 
-const toPluginTaskCopy = (
-  task: (TaskCopy & { subTasks?: unknown }) | null | undefined,
-): TaskCopy | null => {
-  if (!task) {
-    return null;
-  }
-
-  const taskCopy = { ...task };
-  delete taskCopy.subTasks;
-  return taskCopy;
-};
+const toPluginTaskCopy = legacyTask.projectNullableTask;
 
 // New imports for simple counters
 import { selectAllSimpleCounters } from '../features/simple-counter/store/simple-counter.reducer';
@@ -247,10 +237,7 @@ export class PluginBridgeService implements OnDestroy {
   ): PluginContextBoundMethods & {
     persistDataSynced: (dataStr: string, key?: string) => Promise<void>;
     loadPersistedData: (key?: string) => Promise<string | null>;
-    getSyncedDataSaveState: (
-      keys: unknown,
-      respond?: (state: SaveState) => void,
-    ) => Promise<SaveState>;
+    getSyncedDataSaveState: ReturnType<typeof bindSaveState>;
     listSyncedDataKeys: (prefix?: string) => Promise<string[]>;
     getConfig: () => Promise<unknown>;
     downloadFile: (filename: string, data: string) => Promise<void>;
@@ -312,10 +299,7 @@ export class PluginBridgeService implements OnDestroy {
         this._persistDataSynced(pluginId, dataStr, key),
       loadPersistedData: (key?: string) =>
         loadPluginPersistedData(this._pluginUserPersistenceService, pluginId, key),
-      getSyncedDataSaveState: (keys, respond) =>
-        this._injector
-          .get(SaveStateService)
-          .getSyncedDataSaveState(pluginId, keys, respond),
+      getSyncedDataSaveState: bindSaveState(this._injector, pluginId),
       listSyncedDataKeys: (prefix?: string) =>
         listPluginDataKeys(this._store, pluginId, prefix),
       getConfig: () => this._getConfig(pluginId),
@@ -746,7 +730,7 @@ export class PluginBridgeService implements OnDestroy {
    */
   async getTasks(): Promise<TaskCopy[]> {
     const tasks = await this._taskService.allTasks$.pipe(first()).toPromise();
-    return tasks || [];
+    return tasks?.map(legacyTask.projectPublicTask) ?? [];
   }
 
   /**
@@ -762,7 +746,7 @@ export class PluginBridgeService implements OnDestroy {
         if (!task) {
           throw new Error(`Archived task with id ${id} not found in entities`);
         }
-        return task as TaskCopy;
+        return legacyTask.projectPublicTask(task);
       });
 
       PluginLog.log('PluginBridge: Retrieved archived tasks', {
@@ -782,7 +766,7 @@ export class PluginBridgeService implements OnDestroy {
     const contextTasks = await this._workContextService.mainListTasks$
       .pipe(first())
       .toPromise();
-    return contextTasks || [];
+    return contextTasks?.map(legacyTask.projectPublicTask) ?? [];
   }
 
   /**
@@ -848,7 +832,7 @@ export class PluginBridgeService implements OnDestroy {
     }
 
     return {
-      tasks: (taskState?.entities ?? {}) as Record<string, Task>,
+      tasks: legacyTask.projectPublicTaskEntities(taskState?.entities ?? {}),
       projects,
       tags: (tagState?.entities ?? {}) as Record<string, TagCopy>,
       notes: (noteState?.entities ?? {}) as Record<string, PluginNote>,

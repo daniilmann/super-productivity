@@ -79,6 +79,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 16 | Validate public project batches, capture outcomes for surviving weekly tasks in the project, and check the captured branch before replay | `src/app/plugins/plugin-bridge.service.ts`; `src/app/root-store/meta/task-shared.actions.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-batch-update.reducer.ts`; `src/app/op-log/capture/operation-log.effects.ts`; `src/app/op-log/apply/operation-converter.util.ts`; `src/app/op-log/validation/validate-operation-payload.ts` | permanent | `weekly-task-plugin-bridge.fork.spec.ts`; `weekly-project-batch-replay.fork.spec.ts`; batch reducer, operation capture, converter and validator specs |
 | 17 | Persist the accepted weekly restore result with the reducer checkpoint, commit each archive part with its completion marker, and retire local restore progress on full log replacement | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/features/archive/task-archive.service.ts`; `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/op-log/persistence/archive-store.service.ts`; `src/app/op-log/persistence/operation-log-store.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `operation-log-hydrator.retry.integration.spec.ts`; `archive-duplicate-replay.integration.spec.ts` |
 | 18 | Re-export the weekly task overview types | `packages/plugin-api/src/index.ts` | permanent | `npm --prefix packages/plugin-api run typecheck` |
+| 19 | Project legacy task reads and task lifecycle hook payloads to their public fields, and bind the existing save-state method in its owning module | `src/app/plugins/plugin-bridge.service.ts`; `src/app/plugins/plugin-hooks.ts` | permanent | Scoped plugin bridge and hook regressions |
 
 ## Upstream change budget
 
@@ -148,6 +149,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   archive parts, restore preview, and versioned types with opaque tokens.
 - `src/app/features/tasks/weekly-planning/project-batch-task-ids.ts` — shared deletion projection, temporary ID resolution and project membership checks for project batches.
 - `src/app/plugins/batch-dispatcher.ts` — public batch validation, create IDs and dispatch with the caller's write admission.
+- `src/app/plugins/legacy-task-projection.ts` — shared task, patch and state projection for plugin reads and lifecycle hooks.
 - `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
 - `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.

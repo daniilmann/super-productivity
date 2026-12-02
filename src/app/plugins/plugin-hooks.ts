@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { Hooks, PluginHookHandler } from '@super-productivity/plugin-api';
 import { PluginLog } from '../core/log';
+import { projectLegacyHook } from './legacy-task-projection';
 
 /**
  * Simplified plugin hooks service following KISS principles.
@@ -57,9 +58,10 @@ export class PluginHooksService {
     if (!perPlugin || perPlugin.size === 0) {
       return;
     }
+    const projectedPayload = projectLegacyHook(hook, payload);
     for (const [pluginId, handlers] of perPlugin) {
       for (const handler of handlers) {
-        await this._invokeWithTimeout(pluginId, hook, handler, payload);
+        await this._invokeWithTimeout(pluginId, hook, handler, projectedPayload);
       }
     }
   }
