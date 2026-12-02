@@ -766,7 +766,7 @@ export class PluginBridgeService implements OnDestroy {
     const contextTasks = await this._workContextService.mainListTasks$
       .pipe(first())
       .toPromise();
-    return contextTasks?.map(legacyTask.projectPublicTask) ?? [];
+    return contextTasks?.map(legacyTask.projectPublicTaskTree) ?? [];
   }
 
   /**

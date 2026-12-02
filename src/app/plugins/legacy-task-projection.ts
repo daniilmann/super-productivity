@@ -5,6 +5,8 @@ import {
 } from '@super-productivity/plugin-api';
 import type { TaskAttachment } from '../features/tasks/task-attachment/task-attachment.model';
 import type { TaskCopy, TaskState } from '../features/tasks/task.model';
+import { projectLegacyAction } from './legacy-action-projection';
+import { asRecord } from './legacy-operation-projection';
 
 const TASK_FIELDS = [
   'id',
@@ -55,9 +57,13 @@ const TASK_STATE_FIELDS = [
 
 type PublicTask = Pick<TaskCopy, (typeof TASK_FIELDS)[number]>;
 type PublicTaskPatch = Partial<PublicTask>;
-type PublicTaskState = Pick<TaskState, (typeof TASK_STATE_FIELDS)[number] | 'ids'> & {
-  entities: Record<string, PublicTask>;
-};
+type TaskTree = TaskCopy & { subTasks?: readonly TaskCopy[] };
+type PublicTaskTree = PublicTask & { subTasks?: PublicTaskTree[] };
+type PublicTaskState = Partial<
+  Pick<TaskState, (typeof TASK_STATE_FIELDS)[number] | 'ids'> & {
+    entities: Record<string, PublicTask>;
+  }
+>;
 
 const pickOwn = <T extends object, K extends keyof T>(
   source: T,
@@ -90,6 +96,13 @@ const projectTaskFields = <T extends Partial<TaskCopy>>(
 
 export const projectPublicTask = (task: TaskCopy): PublicTask => projectTaskFields(task);
 
+export const projectPublicTaskTree = (task: TaskTree): PublicTaskTree => ({
+  ...projectPublicTask(task),
+  ...(Object.hasOwn(task, 'subTasks') && {
+    subTasks: task.subTasks?.map(projectPublicTaskTree),
+  }),
+});
+
 export const projectNullableTask = (
   task: TaskCopy | null | undefined,
 ): PublicTask | null => (task == null ? null : projectPublicTask(task));
@@ -106,11 +119,29 @@ export const projectPublicTaskEntities = (
     ),
   );
 
-export const projectPublicTaskState = (state: TaskState): PublicTaskState => ({
+export const projectPublicTaskState = (state: Partial<TaskState>): PublicTaskState => ({
   ...pickOwn(state, TASK_STATE_FIELDS),
-  ids: [...state.ids],
-  entities: projectPublicTaskEntities(state.entities),
+  ...(Object.hasOwn(state, 'ids') && { ids: state.ids && [...state.ids] }),
+  ...(Object.hasOwn(state, 'entities') && {
+    entities: state.entities && projectPublicTaskEntities(state.entities),
+  }),
 });
+
+const projectors = {
+  tree: (value: unknown) =>
+    asRecord(value) ? projectPublicTaskTree(value as TaskTree) : undefined,
+  patch: (value: unknown) =>
+    asRecord(value) ? projectPublicTaskPatch(value as Partial<TaskCopy>) : undefined,
+  state: (value: unknown) =>
+    asRecord(value) ? projectPublicTaskState(value as Partial<TaskState>) : undefined,
+  attachment: (value: unknown) =>
+    asRecord(value)
+      ? pickOwn(value as Partial<TaskAttachment>, ATTACHMENT_FIELDS)
+      : undefined,
+  isPatchField: (key: string) => TASK_FIELDS.some((field) => field === key),
+};
+
+export type LegacyTaskProjectors = typeof projectors;
 
 interface TaskEvent {
   taskId: string;
@@ -171,6 +202,10 @@ const projectAnyTaskUpdate = (
 export const projectLegacyHook = (hook: Hooks, payload: unknown): unknown => {
   if (payload == null) return payload;
   switch (hook) {
+    case PluginHooks.ACTION: {
+      const { action } = payload as { action: { type: string } };
+      return { action: projectLegacyAction(action, projectors) };
+    }
     case PluginHooks.TASK_CREATED:
     case PluginHooks.TASK_COMPLETE: {
       const { taskId, task } = payload as TaskEvent;
