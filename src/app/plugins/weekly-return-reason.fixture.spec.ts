@@ -3,6 +3,7 @@ import { Store } from '@ngrx/store';
 import type {
   AcceptedRef,
   WeeklyIframeMethods,
+  WeeklySaveCandidate,
   WeeklyTaskCommand,
   WeeklyTaskOverviewRow,
   WeeklyTaskReturn,
@@ -193,7 +194,7 @@ export const expectSaved = async (
   api: WeeklyIframeMethods,
   { ref, entry }: Awaited<ReturnType<typeof writeReason>>,
   server: SyncFuzzHarness['server'],
-): Promise<void> => {
+): Promise<WeeklySaveCandidate> => {
   const ack = await TestBed.inject(OperationLogStoreService).readWeeklyExactUpload(
     ref.opId,
   );
@@ -207,12 +208,15 @@ export const expectSaved = async (
     }),
   );
   expect(server.rows.filter(({ op }) => op.id === ref.opId)).toHaveSize(1);
-  expect(await api.getWeeklyTaskSaveState(ref)).toEqual({
+  const saved = await api.getWeeklyTaskSaveState(ref);
+  expect(saved).toEqual({
     state: 'saved',
     sync: 'ok',
     resultId: ref.resultId,
     savedAt: ack.confirmedAt,
   });
+  if (saved.state !== 'saved') throw new Error('Expected the exact saved result');
+  return saved;
 };
 
 export const expectStoredReason = (

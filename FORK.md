@@ -196,6 +196,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/{prepare-weekly-return-reason,weekly-return-reason-outcome,weekly-return-note}.ts` — verify the shown return after reading its current source and capture one assignment-scoped note.
 - `src/app/features/archive/weekly-return-reason-archive.ts` — merge reason notes into existing archive copies through the weekly archive checkpoint.
 - `src/app/plugins/weekly-return-reason.fork.spec.ts` with `weekly-return-reason.fixture.spec.ts` — ordinary active and archived reason edits, replay, and exact upload receipts.
+- `src/app/plugins/weekly-return-reason-clock.fork.spec.ts` — reason receipt polling and draft application across server clock expiry, recovery, and a replaced return.
 - `src/app/plugins/weekly-archive-reopen.fork.spec.ts` with `weekly-archive-reopen-document.fixture.spec.ts` — mounted archive preview, reopening at the weekly cutoff, and confirmed tree restoration through the operation log.
 - `src/app/plugins/weekly-archive-save-placement.fork.spec.ts` — exact upload, section moves, and persisted drafts after a mounted archive reopen.
 - `src/app/plugins/save-confirmation/weekly-task-save-state.ts` — current task save candidate from an exact upload and the installed projection, including the project placement of restored participants.
