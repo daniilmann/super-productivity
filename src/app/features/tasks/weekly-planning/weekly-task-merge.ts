@@ -138,18 +138,16 @@ const chooseField = <K extends IndependentField>(
 ): FieldValue<K> => {
   const origin = candidate.weeklyFieldOrigins?.[field] ?? null;
   const value = candidate[field];
-  if (origin && compareOperations(origin, current.origin) > 0) {
-    if (
-      value !== undefined ||
-      (field === 'priority' && (allowOmittedPriority || Object.hasOwn(candidate, field)))
-    ) {
-      return { value: value as Task[K], origin };
-    }
-  }
-  if (allowLegacyValue && !origin && !current.origin && value !== undefined) {
-    return { value, origin: null };
-  }
-  return current;
+  const hasRankedValue =
+    origin !== null &&
+    compareOperations(origin, current.origin) > 0 &&
+    (value !== undefined ||
+      (field === 'priority' &&
+        (allowOmittedPriority || Object.hasOwn(candidate, field))));
+  const hasLegacyValue =
+    allowLegacyValue && origin === null && current.origin === null && value !== undefined;
+  if (!hasRankedValue && !hasLegacyValue) return current;
+  return { value: value as Task[K], origin };
 };
 
 const mergeFieldsWithOrigins = (
@@ -206,7 +204,7 @@ export const mergeCapturedWeeklyGroups = (
     baseLifecycle,
     base === local ? baseLifecycle : readLifecycle(local, base.id),
   );
-  if (!known.ok) return known;
+  if ('error' in known) return known;
 
   const { isDone, doneOn, wontDoOn, weeklyPlanning } = incoming;
   let winner = known;
@@ -233,7 +231,7 @@ export const mergeCapturedWeeklyGroups = (
       base.id,
     );
     const selected = chooseLifecycle(known.value, candidate);
-    if (!selected.ok) return selected;
+    if ('error' in selected) return selected;
     winner = selected;
   }
   return {

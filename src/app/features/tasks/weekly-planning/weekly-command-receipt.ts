@@ -1,5 +1,5 @@
 import { createEquals } from 'typia';
-import { sha256 } from '../../../plugins/save-confirmation/receipt-store';
+import { sha256 } from '../../../core/util/sha256';
 
 /** Local acceptance evidence carried beside the native outcome in the same operation. */
 export interface WeeklyCommandReceipt {

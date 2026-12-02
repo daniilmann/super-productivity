@@ -9,7 +9,10 @@ import {
   decodeStoredEntry,
   StoredOperationLogEntry,
 } from '../../op-log/persistence/operation-log-store-rows';
+import { sha256 } from '../../core/util/sha256';
 import { ServerClock } from './server-clock';
+
+export { sha256 } from '../../core/util/sha256';
 
 interface ReceiptCandidate {
   entityId: string;
@@ -31,13 +34,6 @@ interface ReceiptDatabase extends DBSchema {
     indexes: { byEntity: string };
   };
 }
-
-export const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
-};
 
 const collectReceiptCandidate = (
   candidates: ReceiptCandidate[],

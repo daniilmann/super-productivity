@@ -189,6 +189,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/pages/config-page/config-page.component.fork.spec.ts`
 - `src/app/plugins/ui/plugin-management/plugin-management.component.fork.spec.ts`
 - `electron/protocol-handler.fork.test.cjs`
+- `src/app/core/util/sha256.ts` — shared SHA-256 without Angular or persistence dependencies.
 - `src/app/plugins/save-confirmation/{receipt-store,save-state.service,server-clock}.ts` — receipt
   cache, committed client and value checks, server clock correction and UTC intervals.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`

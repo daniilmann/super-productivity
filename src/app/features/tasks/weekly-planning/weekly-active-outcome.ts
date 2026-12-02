@@ -139,7 +139,7 @@ export const mergeWeeklyActiveOutcome = (
     },
     'patch',
   );
-  if (!result.ok) throw new Error(`Weekly task update: ${result.error}`);
+  if ('error' in result) throw new Error(`Weekly task update: ${result.error}`);
   const { isDone, doneOn, wontDoOn, weeklyPlanning, weeklyFieldOrigins } = result.value;
   if (weeklyPlanning === task.weeklyPlanning) return undefined;
   return {

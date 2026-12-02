@@ -258,7 +258,7 @@ const classifyWeeklyChange = (
   if (order > 0) return 'newer';
   if (order < 0) return 'older';
   const merged = mergeWeeklyTaskLww(task, weeklyBatchFields(task, outcome), 'patch');
-  if (!merged.ok) throw new Error(`Weekly batch: ${merged.error}`);
+  if ('error' in merged) throw new Error(`Weekly batch: ${merged.error}`);
   return 'repeat';
 };
 

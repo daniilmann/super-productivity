@@ -396,7 +396,7 @@ export const prepareWeeklyTransition = (
   if (!operation.clientId || !operation.opId || !requestId)
     return { ok: false, error: 'invalidInput' };
   const cutoff = sourceCutoff(task, time);
-  if (!cutoff.ok) return cutoff;
+  if ('error' in cutoff) return cutoff;
   const error = checkIntent(task, intent, origin, location, cutoff.value);
   if (error) return { ok: false, error };
   return {
@@ -424,7 +424,7 @@ export const prepareWeeklyRestore = (
 ): WeeklyResult<Task, SourceError> => {
   if (hasUnsupportedWeeklyFormat(task)) return { ok: false, error: 'unsupportedFormat' };
   const cutoff = sourceCutoff(task, time);
-  if (!cutoff.ok) return cutoff;
+  if ('error' in cutoff) return cutoff;
   // A preview keeps the stored revision. An originated restore uses its real op ID.
   const revision = operation
     ? nextRevision(task, operation, 'manual', time.nowUtc, cutoff.value)
