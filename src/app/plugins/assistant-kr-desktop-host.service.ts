@@ -15,10 +15,7 @@ import type {
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
 import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
 import { HydrationStateService } from '../op-log/apply/hydration-state.service';
-import type {
-  AssistantAttemptPlan,
-  AssistantAttemptStatus,
-} from '../op-log/persistence/assistant-journal.types';
+import type { AssistantAttemptPlan } from '../op-log/persistence/assistant-journal.types';
 import { CURRENT_SCHEMA_VERSION } from '../op-log/persistence/schema-migration.service';
 import { ImmediateUploadService } from '../op-log/sync/immediate-upload.service';
 import { OperationWriteFlushService } from '../op-log/sync/operation-write-flush.service';
@@ -46,6 +43,8 @@ import {
   readKrJournal,
   readKrSnapshot,
 } from './assistant-kr-journal-projection';
+
+import { readKrRecovery, readKrRecoveryCandidates } from './assistant-kr-recovery';
 
 const PREFIX = 'sp-telos:';
 
@@ -144,6 +143,19 @@ export class AssistantKrDesktopHostService {
           : undefined;
       case 'journal':
         return this._journal(command.proposalId, isLive);
+      case 'recoveryCandidates':
+        return readKrRecoveryCandidates(
+          command.krRef,
+          session.line.lineId,
+          this._entities,
+          () => isLive() && this._canRead(),
+        );
+      case 'recover':
+        return readKrRecovery(command, session.line, {
+          raw: (key) => this._raw(key),
+          isCurrent: (exact) => isLive() && this._matches(exact),
+          read: (query) => this._commit.recover(query),
+        });
       case 'append':
         return this._append(command.append, isLive);
       case 'links':
@@ -205,7 +217,9 @@ export class AssistantKrDesktopHostService {
     previous?.proofs.clear();
   }
 
-  private _refuse({ plan }: ActiveAttempt): Promise<AssistantAttemptStatus> {
+  private _refuse({
+    plan,
+  }: ActiveAttempt): ReturnType<AssistantCommitHostService['recordRefusal']> {
     return this._commit.recordRefusal(
       plan.attemptId,
       (stored) =>
@@ -231,17 +245,11 @@ export class AssistantKrDesktopHostService {
   ): Promise<KrRecord[] | undefined> {
     if (!this._canRead() || !isUuid(proposalId)) return undefined;
     const entities = this._entities();
-    const inspected = new Map<string, string | undefined>();
-    const records = await readKrJournal(
+    return readKrJournal(
       proposalId,
-      (key) => {
-        const raw = entities.find(({ id }) => id === PREFIX + key)?.data;
-        inspected.set(key, raw);
-        return raw;
-      },
-      isLive,
+      (key) => entities.find(({ id }) => id === PREFIX + key)?.data,
+      (exact) => isLive() && this._matches(exact),
     );
-    return isLive() && this._matches(inspected) ? records : undefined;
   }
 
   private async _append(

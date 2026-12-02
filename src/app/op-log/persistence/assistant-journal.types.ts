@@ -68,3 +68,11 @@ export type AssistantAttemptScope = Pick<
   AssistantAttemptPlan,
   'lineId' | 'profileId' | 'generation' | 'httpsOrigin' | 'accountId'
 >;
+
+export interface AssistantAttemptRecovery {
+  readonly scope: Required<AssistantAttemptScope>;
+  readonly proposalId: string;
+  readonly attemptId: string;
+  readonly offered: { readonly entityId: string; readonly wrapper: string };
+  readonly decision: { readonly entityId: string; readonly wrapper: string };
+}

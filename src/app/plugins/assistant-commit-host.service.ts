@@ -10,6 +10,7 @@ import { LOCK_NAMES } from '../op-log/core/operation-log.const';
 import type { AssistantEvidenceGuard } from '../op-log/persistence/assistant-journal';
 import {
   AssistantAttemptPlan,
+  AssistantAttemptRecovery,
   AssistantAttemptScope,
   AssistantAttemptStatus,
   AssistantCommitAdmission,
@@ -160,32 +161,44 @@ export class AssistantCommitHostService {
       if (live?.owner !== owner) return journal.status(attemptId);
       this._owners.delete(attemptId);
       const evidence = await request.prepareEvidence?.();
-      const written = await journal.commit(
-        attemptId,
-        live.executorId,
-        pair,
-        (plan) => {
-          if (!this._canCheckNow()) return 'unknown';
-          const values = this._values();
-          if (
-            (request.prepareEvidence && !evidence) ||
-            !fits.every(Boolean) ||
-            !this._hasExactLinks(plan, live.values) ||
-            values.some(
-              (value) =>
-                value.id === plan.fact.entityId || value.id === plan.outcome.entityId,
-            )
-          ) {
-            return 'refused';
-          }
-          return request.recheck(plan, pair, live.values);
-        },
-        (committed) => {
-          this._opLog.clearVectorClockCache();
-          return this._apply(committed);
-        },
-        evidence,
-      );
+      const written = await journal
+        .commit(
+          attemptId,
+          live.executorId,
+          pair,
+          (plan) => {
+            if (!this._canCheckNow()) return 'unknown';
+            const values = this._values();
+            if (
+              (request.prepareEvidence && !evidence) ||
+              !fits.every(Boolean) ||
+              !this._hasExactLinks(plan, live.values) ||
+              values.some(
+                (value) =>
+                  value.id === plan.fact.entityId || value.id === plan.outcome.entityId,
+              )
+            ) {
+              return 'refused';
+            }
+            return request.recheck(plan, pair, live.values);
+          },
+          (committed) => {
+            this._opLog.clearVectorClockCache();
+            return this._apply(committed);
+          },
+          evidence,
+        )
+        .catch(async (error: unknown) => {
+          if (!(error instanceof DOMException) || error.name !== 'AbortError')
+            throw error;
+          // This owner was consumed under OPERATION_LOG. After tx.done rejects,
+          // the journal still has to find the current index and prove both IDs absent.
+          const status = await journal.recordRefusal(
+            attemptId,
+            (plan) => plan.executorId === live.executorId,
+          );
+          return { status, replay: undefined };
+        });
       if (!written.replay) return written.status;
       this._syncStatus.updatePendingOpsStatus(true);
       return { ...written.status, replay: written.replay };
@@ -203,6 +216,11 @@ export class AssistantCommitHostService {
     return this._lock.request(LOCK_NAMES.OPERATION_LOG, () =>
       journal.status(attemptId, scope),
     );
+  }
+
+  async recover(query: AssistantAttemptRecovery): Promise<AssistantAttemptStatus> {
+    const journal = await this._opLog.assistantJournal();
+    return this._lock.request(LOCK_NAMES.OPERATION_LOG, () => journal.recover(query));
   }
 
   /** Caller proves the old executor has stopped. Storage checks both reserved op IDs. */

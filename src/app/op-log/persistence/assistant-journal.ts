@@ -1,24 +1,21 @@
-import { extractEntityFromPayload } from '@sp/sync-core';
 import {
-  ActionType,
-  isMultiEntityPayload,
-  Operation,
-  OpType,
-} from '../core/operation.types';
-import { STORE_NAMES, SINGLETON_KEY, OPS_INDEXES } from './db-keys.const';
+  matchesOperation,
+  matchesRecoveryLink,
+  plannedRowsAreAbsent,
+} from './assistant-journal-operations';
+import { STORE_NAMES, SINGLETON_KEY } from './db-keys.const';
 import { OpLogDbAdapter, OpLogTx } from './op-log-db-adapter';
 import { encodeOperation } from './compact/operation-codec.service';
 import { rebaseLocalClockOnDurable } from './operation-log-clock.util';
 import { StoredOperationLogEntry, VectorClockEntry } from './operation-log-store-rows';
 import { TabSeqFrontierService } from './tab-seq-frontier.service';
-import { CURRENT_SCHEMA_VERSION } from './schema-migration.service';
 import {
   AssistantAttemptPlan,
+  AssistantAttemptRecovery,
   AssistantAttemptScope,
   AssistantAttemptStatus,
   AssistantCommitAdmission,
   AssistantCommittedOutcome,
-  AssistantOperationRef,
   AssistantPreparedPair,
   unknownAssistantAttempt,
 } from './assistant-journal.types';
@@ -90,30 +87,6 @@ const validPlan = (plan: AssistantAttemptPlan): boolean => {
   );
 };
 
-const matchesOperation = (
-  op: Operation,
-  ref: AssistantOperationRef,
-  clientId: string,
-): boolean => {
-  if (
-    op.id !== ref.opId ||
-    op.entityId !== ref.entityId ||
-    op.actionType !== ActionType.PLUGIN_UPSERT_USER_DATA ||
-    op.opType !== OpType.Update ||
-    op.entityType !== 'PLUGIN_USER_DATA' ||
-    op.clientId !== clientId ||
-    op.schemaVersion !== CURRENT_SCHEMA_VERSION ||
-    !isMultiEntityPayload(op.payload) ||
-    op.payload.entityChanges.length !== 0 ||
-    (op.entityIds !== undefined &&
-      (op.entityIds.length !== 1 || op.entityIds[0] !== ref.entityId))
-  ) {
-    return false;
-  }
-  const value = extractEntityFromPayload(op.payload, 'pluginUserData');
-  return value?.['id'] === ref.entityId && typeof value['data'] === 'string';
-};
-
 const matchesScope = (
   plan: AssistantAttemptPlan,
   scope: AssistantAttemptScope,
@@ -145,20 +118,13 @@ const findAttempt = async (
   ]);
   if (!epoch || !index) return undefined;
   const entry = await tx.get<AssistantProposalEntry>(STORE_NAMES.META, index.proposalKey);
-  if (entry?.epoch === epoch.epoch && entry.plan.attemptId === attemptId) return entry;
+  if (
+    entry?.epoch === epoch.epoch &&
+    entry.plan.attemptId === attemptId &&
+    index.proposalKey === proposalKey(entry.plan.lineId, entry.plan.proposalId)
+  )
+    return entry;
   return undefined;
-};
-
-const plannedRowsAreAbsent = async (
-  tx: OpLogTx,
-  { fact, outcome }: AssistantAttemptPlan,
-): Promise<boolean> => {
-  const keys = await Promise.all(
-    [fact, outcome].map(({ opId }) =>
-      tx.getKeyFromIndex(STORE_NAMES.OPS, OPS_INDEXES.BY_ID, opId),
-    ),
-  );
-  return keys.every((key) => key === undefined);
 };
 
 const buildLocalEntry = (
@@ -288,21 +254,56 @@ export class AssistantJournal {
     );
   }
 
+  recover(query: AssistantAttemptRecovery): Promise<AssistantAttemptStatus> {
+    const { attemptId, proposalId, scope, offered, decision } = query;
+    return this._db.transaction(
+      [STORE_NAMES.META, STORE_NAMES.CLIENT_ID, STORE_NAMES.OPS],
+      'readonly',
+      async (tx) => {
+        const unknown = unknownAssistantAttempt(attemptId);
+        const entry = await findAttempt(tx, attemptId);
+        if (!entry || entry.result.state === 'begin') return unknown;
+        const { plan } = entry;
+        if (
+          plan.proposalId !== proposalId ||
+          !matchesScope(plan, scope) ||
+          plan.httpsOrigin !== scope.httpsOrigin ||
+          plan.accountId !== scope.accountId ||
+          (await tx.get<string>(STORE_NAMES.CLIENT_ID, SINGLETON_KEY)) !== plan.clientId
+        )
+          return unknown;
+        const [hasOffer, hasDecision] = await Promise.all([
+          matchesRecoveryLink(tx, plan.offered, plan.clientId, offered),
+          matchesRecoveryLink(tx, plan.decision, plan.clientId, decision),
+        ]);
+        if (!hasOffer || !hasDecision) return unknown;
+        if (entry.result.state === 'failed' && !(await plannedRowsAreAbsent(tx, plan)))
+          return unknown;
+        return toStatus(entry);
+      },
+    );
+  }
+
   recordRefusal(
     attemptId: string,
     isExecutorStopped: (plan: AssistantAttemptPlan) => boolean,
   ): Promise<AssistantAttemptStatus> {
     return this._db.transaction(
-      [STORE_NAMES.META, STORE_NAMES.OPS],
+      [STORE_NAMES.META, STORE_NAMES.OPS, STORE_NAMES.CLIENT_ID],
       'readwrite',
       async (tx) => {
         const entry = await findAttempt(tx, attemptId);
-        if (!entry) return unknownAssistantAttempt(attemptId);
-        if (entry.result.state !== 'begin') return toStatus(entry);
         if (
-          (await plannedRowsAreAbsent(tx, entry.plan)) &&
-          isExecutorStopped(entry.plan)
-        ) {
+          !entry ||
+          (await tx.get<string>(STORE_NAMES.CLIENT_ID, SINGLETON_KEY)) !==
+            entry.plan.clientId
+        )
+          return unknownAssistantAttempt(attemptId);
+        if (entry.result.state === 'committed') return toStatus(entry);
+        if (!(await plannedRowsAreAbsent(tx, entry.plan)))
+          return unknownAssistantAttempt(attemptId);
+        if (entry.result.state === 'failed') return toStatus(entry);
+        if (isExecutorStopped(entry.plan)) {
           return this._recordFailure(tx, entry);
         }
         return unknownAssistantAttempt(attemptId);

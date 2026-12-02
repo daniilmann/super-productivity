@@ -60,6 +60,10 @@ const api: AssistantC1Api = {
       'measurement-status',
       attemptId,
     ) as ReturnType<AssistantC1Api['measurementStatus']>,
+  recoverMeasurements: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'recover-measurements') as ReturnType<
+      AssistantC1Api['recoverMeasurements']
+    >,
   setCredential: (credential) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',

@@ -8,7 +8,7 @@ import type { AssistantPluginOperation } from '../op-log/persistence/assistant-j
 import type { KrRecord } from '../../../electron/assistant-exchange/kr-document';
 import { decodePersistedGzipBytes, SENTINEL } from './util/plugin-data-codec';
 
-const OFFERED = 'assistant-offered:';
+export const OFFERED = 'assistant-offered:';
 const DECISION = 'assistant-decision:';
 export const WIPE = 'meta:wipe';
 export const isUuid = (id: string): boolean =>
@@ -89,18 +89,20 @@ export const readExactKrProjection = async (
 export const readKrJournal = async (
   proposalId: string,
   rawByKey: (key: string) => string | undefined,
-  isLive: () => boolean,
+  isCurrent: (exact: ReadonlyMap<string, string | undefined>) => boolean,
 ): Promise<KrRecord[] | undefined> => {
   const records: KrRecord[] = [];
+  const inspected = new Map<string, string | undefined>();
   let key = OFFERED + proposalId;
   let slot = proposalId;
   const seen = new Set([key]);
   for (;;) {
     const raw = rawByKey(key);
+    inspected.set(key, raw);
     if (raw === undefined) break;
     const value = await decodeExact(raw);
     const record = readJournalHead(value);
-    if (!isLive() || !record) return undefined;
+    if (!isCurrent(inspected) || !record) return undefined;
     records.push({ key, value });
     if (records.length > 1 && record.status !== 'deferred') break;
     if (records.length > 1) slot = record.ver;
@@ -108,7 +110,36 @@ export const readKrJournal = async (
     if (seen.has(key)) return undefined;
     seen.add(key);
   }
-  return records;
+  return isCurrent(inspected) ? records : undefined;
+};
+
+export const readKrProposalIds = async (
+  krRef: string,
+  lineId: string,
+  offered: readonly { key: string; raw: string }[],
+  isLive: () => boolean,
+): Promise<string[] | undefined> => {
+  const ids: string[] = [];
+  for (const { key, raw } of offered) {
+    if (!isLive()) return undefined;
+    const proposalId = key.slice(OFFERED.length);
+    if (!isUuid(proposalId)) continue;
+    const value: unknown = JSON.parse(await decodeExact(raw));
+    if (
+      value &&
+      typeof value === 'object' &&
+      'kind' in value &&
+      value.kind === 'offered' &&
+      'krRef' in value &&
+      value.krRef === krRef &&
+      'lineId' in value &&
+      value.lineId === lineId &&
+      'proposalId' in value &&
+      value.proposalId === proposalId
+    )
+      ids.push(proposalId);
+  }
+  return isLive() ? ids : undefined;
 };
 
 const isPluginUpsert = (actionType: unknown, opType: unknown): boolean =>

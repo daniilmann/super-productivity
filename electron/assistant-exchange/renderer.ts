@@ -37,6 +37,43 @@ const c1Credential = getC1Element('credential', HTMLInputElement);
 const c1SaveCredential = getC1Element('save-credential', HTMLButtonElement);
 
 const c1Manual = 'Ручная работа доступна в основном окне.';
+const c1Recovery = getC1Element('measurement-recovery', HTMLElement);
+const c1Recovered = getC1Element('recovered-measurements', HTMLElement);
+const c1CheckRecovered = getC1Element('check-recovered-measurements', HTMLButtonElement);
+const c1RecoveryMessages = {
+  failed: 'Измерение не внесено.',
+  unknown: 'Исход предыдущего внесения неизвестен.',
+  committed: 'Измерение записано.',
+  pending: 'Внесение ожидает подтверждения.',
+};
+const c1HasSelection = (): boolean => !c1Selection.hidden;
+
+const recoverC1Measurements = async (recheck = true): Promise<void> => {
+  if (!c1DialogueView || !c1HasSelection() || c1CheckRecovered.disabled) return;
+  c1CheckRecovered.disabled = true;
+  try {
+    const receipts = await c1Api.recoverMeasurements().catch(() => undefined);
+    if (!c1HasSelection()) return;
+    const items = (receipts ?? [{ status: 'unknown' } as const]).map(({ status }) => {
+      const item = document.createElement('li');
+      item.textContent = c1RecoveryMessages[status];
+      return item;
+    });
+    const unknown = !receipts || receipts.some(({ status }) => status === 'unknown');
+    c1Recovered.replaceChildren(...items);
+    c1Recovery.hidden = items.length === 0;
+    c1CheckRecovered.hidden = !unknown;
+    if (unknown && recheck)
+      window.setTimeout(() => void recoverC1Measurements(false), 800);
+  } finally {
+    c1CheckRecovered.disabled = false;
+  }
+};
+
+c1CheckRecovered.addEventListener('click', (event) => {
+  if (event.isTrusted) void recoverC1Measurements(false);
+});
+
 const { c1DialogueView } = window as C1DialogueWindow;
 const c1Measurements =
   c1DialogueView &&
@@ -257,6 +294,8 @@ c1RemoveKeyResult.addEventListener('click', (event) => {
   ++c1InputVersion;
   clearC1Preview();
   c1Selection.hidden = true;
+  c1Recovery.hidden = true;
+  c1Recovered.replaceChildren();
   c1Measurements?.clearPreview();
   c1Draft.focus();
   void c1Api
@@ -358,6 +397,7 @@ const initializeC1 = async (): Promise<void> => {
           ? 'Выбранный ключевой результат недоступен.'
           : `Ключевой результат: ${initial.selection.label}`;
       c1Selection.hidden = false;
+      void recoverC1Measurements();
     }
     applyC1Restore(initial, version);
     await refreshC1Availability();

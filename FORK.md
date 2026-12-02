@@ -195,6 +195,15 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `electron/assistant-exchange/kr-*.ts` and
   `src/app/plugins/assistant-kr-{desktop-host,link-proof}.service.ts` — closed Telos
   coordinator, exact originating receipts, prepared pairs and local commit replies.
+- The C1 recovery command reads the selected KR's approved decision through the
+  verified Telos document. `src/app/plugins/assistant-kr-journal-projection.ts` and
+  the dedicated KR host compare the original decision and offer with the local
+  attempt's operation references. The recovery adapters are
+  `src/app/plugins/assistant-kr-recovery.ts` and
+  `src/app/op-log/persistence/assistant-journal-operations.ts`.
+  Recovery uses the existing journal and displays
+  the local disposition. The journal records a proven transaction abort only
+  after the original owner has been consumed and both reserved IDs are absent.
 - `src/app/op-log/sync-providers/super-sync/assistant-cursor-observation.ts` and
   `src/app/plugins/assistant-kr-{contiguous-read,exact-links,readback.service}.ts` —
   read-only confirmation of the original attempt on its active SuperSync line.

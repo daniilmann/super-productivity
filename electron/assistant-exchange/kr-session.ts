@@ -20,6 +20,7 @@ import {
 } from './kr-records';
 import { canPrepareKrOutcome, prepareKrFact, reserveKrPair } from './kr-pair';
 import type { KrAttestation, KrReservation } from './kr-pair';
+import { readKrMeasurementReceipts } from './kr-recovery';
 import type {
   AssistantMeasurementPorts,
   AssistantMeasurementReceipt,
@@ -43,6 +44,7 @@ interface Attempt {
 
 interface KrSession {
   readonly measurements: AssistantMeasurementPorts;
+  recover: (krRef: string) => Promise<AssistantMeasurementReceipt[] | undefined>;
   readonly registerOffered: AssistantDialogueRuntime['registerOffered'];
   readonly readSource: ReadAssistantSource;
   exit(request: KrDocumentExit): unknown;
@@ -51,7 +53,7 @@ interface KrSession {
 
 export const createKrSession = (
   line: KrLine,
-  key: KrAttestation,
+  key: KrAttestation | undefined,
   host: KrHostChannel,
   document: RequestKrDocument,
   isLive: () => boolean,
@@ -68,6 +70,8 @@ export const createKrSession = (
   const previews = new Map<string, KrPrepared>();
   const appending = new Map<string, KrPrepared>();
   const attempts = new Map<string, Attempt>();
+  const recovering = new Set<string>();
+  let recovery: ReturnType<KrSession['recover']> | undefined;
 
   const readSnapshot = (
     krRef: string,
@@ -127,6 +131,7 @@ export const createKrSession = (
     const current = offered.get(request.proposalId);
     if (
       !isLive() ||
+      !key ||
       !isSameAssistantScope(line, request.scope) ||
       current?.offer.krRef !== request.krRef
     )
@@ -172,24 +177,29 @@ export const createKrSession = (
     return digest;
   };
 
-  const run = createKrCommitFlow({
-    line,
-    key,
-    host,
-    document,
-    executorId,
-    isLive,
-    signal,
-    readSnapshot,
-    appendDecision: async (proposalId, prepared) => {
-      appending.set(proposalId, prepared);
-      try {
-        await document({ operation: 'kr-append-decision', prepared: prepared.decision });
-      } finally {
-        appending.delete(proposalId);
-      }
-    },
-  });
+  const run =
+    key &&
+    createKrCommitFlow({
+      line,
+      key,
+      host,
+      document,
+      executorId,
+      isLive,
+      signal,
+      readSnapshot,
+      appendDecision: async (proposalId, prepared) => {
+        appending.set(proposalId, prepared);
+        try {
+          await document({
+            operation: 'kr-append-decision',
+            prepared: prepared.decision,
+          });
+        } finally {
+          appending.delete(proposalId);
+        }
+      },
+    });
 
   const reconcile = (
     attempt: Attempt,
@@ -236,6 +246,7 @@ export const createKrSession = (
     const row = consent?.rows.find((item) => item.attemptId === attemptId);
     if (
       !prepared ||
+      !run ||
       !consent ||
       !row ||
       row.preparedDigest !== prepared.digest ||
@@ -317,7 +328,7 @@ export const createKrSession = (
           ? host.request({ operation: 'snapshot', krRef: args[1] })
           : undefined;
       case 'readJournal':
-        return owners.has(args[1]) || offered.has(args[1])
+        return owners.has(args[1]) || offered.has(args[1]) || recovering.has(args[1])
           ? host.request({ operation: 'journal', proposalId: args[1] })
           : undefined;
       case 'appendJournal': {
@@ -367,6 +378,16 @@ export const createKrSession = (
 
   return {
     measurements,
+    recover: (krRef) =>
+      (recovery ??= readKrMeasurementReceipts(
+        krRef,
+        host,
+        document,
+        recovering,
+        isLive,
+      ).finally(() => {
+        recovery = undefined;
+      })),
     registerOffered,
     readSource,
     exit,
@@ -376,6 +397,7 @@ export const createKrSession = (
       appending.clear();
       offered.clear();
       attempts.clear();
+      recovering.clear();
       host.close();
     },
   };

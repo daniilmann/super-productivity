@@ -213,7 +213,8 @@ const createAssistantPluginLoader = (
         };
         const key = binding && kr?.attestation(binding);
         let runtime: AssistantRuntime | undefined;
-        if (binding && key && kr && isKrLive()) {
+        let recover: ReturnType<typeof createKrSession>['recover'] | undefined;
+        if (binding && isKrLive()) {
           const channel = createKrHostChannel(
             parentContents,
             parentFrame,
@@ -233,12 +234,15 @@ const createAssistantPluginLoader = (
             krSession.close();
           };
           document.setKrHost((request) => krSession.exit(request));
-          runtime = {
-            ...kr.runtime,
-            ...krSession.measurements,
-            readSource: krSession.readSource,
-            registerOffered: krSession.registerOffered,
-          };
+          recover = krSession.recover;
+          if (key && kr) {
+            runtime = {
+              ...kr.runtime,
+              ...krSession.measurements,
+              readSource: krSession.readSource,
+              registerOffered: krSession.registerOffered,
+            };
+          }
         }
         const opened = await exchange.open(
           parent,
@@ -248,6 +252,7 @@ const createAssistantPluginLoader = (
             verifiedDocument: {
               drafts: document.getDraftStore(),
               runtime,
+              recover,
               revokeKr: closeKr,
             },
           },

@@ -74,6 +74,17 @@ export interface KrHostOperations {
   open: [{ line: KrLine }, boolean];
   snapshot: [{ krRef: string }, AssistantMeasurementSnapshot];
   journal: [{ proposalId: string }, readonly KrRecord[]];
+  recoveryCandidates: [{ krRef: string }, readonly string[]];
+  recover: [
+    {
+      krRef: string;
+      proposalId: string;
+      attemptId: string;
+      offered: KrRecord;
+      decision: KrRecord;
+    },
+    AssistantAttemptStatus,
+  ];
   append: [{ append: KrAppend }, boolean];
   links: [{ offered: KrRecord; decision: KrRecord; target: KrTarget }, KrLinks];
   begin: [{ plan: AssistantAttemptPlan; proofId: string }, KrHostBegin];

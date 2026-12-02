@@ -23,6 +23,7 @@ import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createC1Drafts } from './c1-drafts';
 import { createC1Commands } from './c1-ipc';
 import type { AssistantDraftStore } from './draft-channel';
+import type { AssistantMeasurementReceipt } from './measurement-model';
 import { createMacAssistantRuntime } from './mac-keychain';
 import type { AssistantC1Availability } from './surface-api';
 
@@ -49,6 +50,7 @@ interface AssistantDialogueContext {
   verifiedDocument?: {
     drafts?: AssistantDraftStore;
     runtime?: AssistantRuntime;
+    recover?: (krRef: string) => Promise<AssistantMeasurementReceipt[] | undefined>;
     revokeKr?: () => void;
   };
 }
@@ -288,6 +290,14 @@ export const createAssistantExchange = (
       dialogue,
       broker,
       drafts,
+      recoverMeasurements: async (sender) => {
+        const recover = context?.verifiedDocument?.recover;
+        if (!krRef || !drafts.hasKeyResult() || !recover) return [];
+        const result = await recover(krRef).catch(() => undefined);
+        return getAvailableSurface()?.senderFrame === sender && drafts.hasKeyResult()
+          ? result
+          : [];
+      },
       getAvailability,
       setCredential,
     });

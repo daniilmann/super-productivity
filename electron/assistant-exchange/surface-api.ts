@@ -55,5 +55,6 @@ export interface AssistantC1Api {
   measurementStatus: (
     attemptId: string,
   ) => Promise<AssistantMeasurementReceipt | undefined>;
+  recoverMeasurements: () => Promise<AssistantMeasurementReceipt[] | undefined>;
   setCredential: (credential: string) => Promise<boolean | undefined>;
 }

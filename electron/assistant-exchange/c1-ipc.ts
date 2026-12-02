@@ -2,12 +2,19 @@ import type { WebFrameMain } from 'electron';
 import type { AssistantDialogue } from './assistant-dialogue';
 import type { C1Drafts } from './c1-drafts';
 import type { AssistantConsentBroker } from './consent-broker';
-import type { AssistantC1Availability, AssistantC1Preview } from './surface-api';
+import type {
+  AssistantC1Api,
+  AssistantC1Availability,
+  AssistantC1Preview,
+} from './surface-api';
 
 interface C1CommandPorts {
   dialogue?: AssistantDialogue;
   broker?: AssistantConsentBroker;
   drafts: C1Drafts;
+  recoverMeasurements: (
+    sender: WebFrameMain,
+  ) => ReturnType<AssistantC1Api['recoverMeasurements']>;
   getAvailability: () => Promise<AssistantC1Availability>;
   setCredential: (credential: string) => Promise<boolean>;
 }
@@ -23,6 +30,7 @@ export const createC1Commands = ({
   dialogue,
   broker,
   drafts,
+  recoverMeasurements,
   getAvailability,
   setCredential,
 }: C1CommandPorts): C1CommandHandler => {
@@ -50,6 +58,7 @@ export const createC1Commands = ({
       }),
     ],
     ['availability', getAvailability],
+    ['recover-measurements', withoutArgs(recoverMeasurements)],
     ['dialogue', (sender) => dialogue?.getDialogue(sender)],
     [
       'preview',
