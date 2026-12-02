@@ -14,6 +14,14 @@ files:
       - fflate/package.json
       - fflate/LICENSE
       - fflate/lib/node.cjs
+  # Main generates assistant journal operation IDs with uuidv7.
+  # The upstream dependency matcher excludes the entire package.
+  - from: node_modules
+    to: node_modules
+    filter:
+      - uuidv7/package.json
+      - uuidv7/LICENSE
+      - uuidv7/dist/index.cjs
 
 appId: io.github.daniilmann.sptelos
 # Display name only; the data folder follows extraMetadata.name.

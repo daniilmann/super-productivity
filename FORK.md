@@ -120,6 +120,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   lockfile-pinned package's `package.json`, MIT `LICENSE`, and Node CommonJS entry `lib/node.cjs`
   in `app.asar`. The FileSet keeps the `fflate/` prefix to distinguish the dependency's license
   from the fork's `extraResources` entry.
+- Electron Main uses `uuidv7` for assistant journal operation IDs. The upstream dependency
+  matcher excludes the package. A fork FileSet adds only the lockfile-pinned `uuidv7@1.2.1`
+  manifest, Apache-2.0 `LICENSE`, and CommonJS entry `dist/index.cjs` under
+  `node_modules/uuidv7/` in `app.asar`.
 - Release assets: `superProductivityTelos-arm64.dmg`, `superProductivityTelos-fdroid.apk`,
   `super-productivity-plugin-api-<version>.tgz`, `superProductivityTelos-web.zip`.
 
