@@ -207,9 +207,9 @@ test.describe('measurement consent in the trusted C1', () => {
       initial,
       assertSinglePost,
     } = await openMeasurements(dialogue, 1);
-    await dialogue.app.evaluate(() =>
-      globalThis.assistantDialogueTest.loseNextMeasurementAck(),
-    );
+    await dialogue.app.evaluate(() => {
+      globalThis.assistantDialogueTest.loseNextMeasurementAck();
+    });
     await apply.click();
     await expect(outcome(row)).toContainText('Исход внесения неизвестен.');
     await expect(apply).toBeDisabled();
@@ -251,9 +251,9 @@ test.describe('measurement consent in the trusted C1', () => {
     await expect(outcome(row)).toHaveText(ready);
     await expect(apply).toBeEnabled();
     const before = await trace();
-    await dialogue.app.evaluate(() =>
-      globalThis.assistantDialogueTest.changeMeasurementSnapshot(),
-    );
+    await dialogue.app.evaluate(() => {
+      globalThis.assistantDialogueTest.changeMeasurementSnapshot();
+    });
     expect((await trace()).snapshot.bytes).not.toBe(before.snapshot.bytes);
     await expect(apply).toBeEnabled();
 

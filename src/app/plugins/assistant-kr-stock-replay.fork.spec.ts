@@ -2,7 +2,7 @@ import { CURRENT_SCHEMA_VERSION } from '@sp/shared-schema';
 import { clearSessionKeyCache, setArgon2ParamsForTesting } from '@sp/sync-core';
 import { convertOpToAction } from '../op-log/apply/operation-converter.util';
 import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
-import { Operation, OpType } from '../op-log/core/operation.types';
+import { ActionType, Operation, OpType } from '../op-log/core/operation.types';
 import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
 import { readAuthenticatedKrHistory } from './assistant-kr-authenticated-reader';
 import { readKrStockChanges } from './assistant-kr-stock-read';
@@ -20,10 +20,14 @@ describe('protected stock replay correspondence', () => {
     changes: unknown[],
   ): Operation => {
     const { type, meta, ...actionPayload } = action;
+    const actionType = Object.values(ActionType).find(
+      (candidate: string) => candidate === type,
+    );
+    if (!actionType) throw new Error('Expected a stock action type');
     return {
       id: '01900000-0000-7000-8000-000000000001',
       clientId: 'syntheticClient',
-      actionType: type as Operation['actionType'],
+      actionType,
       opType: meta.opType,
       entityType: meta.entityType,
       entityId: meta.entityId,

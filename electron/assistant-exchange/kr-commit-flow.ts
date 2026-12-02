@@ -13,8 +13,8 @@ import type {
   AssistantMeasurementSnapshot,
 } from './measurement-package';
 
-const CONFIRM_TIMEOUT_MS = 90_000;
-const CONFIRM_POLL_MS = 750;
+export const CONFIRM_TIMEOUT_MS = 90_000;
+export const CONFIRM_POLL_MS = 750;
 
 export interface KrPrepared {
   readonly decision: KrPreparedDecision;
@@ -65,26 +65,28 @@ export const createKrCommitFlow = ({
         decision,
         target,
       });
+      if (!isLive() || performance.now() >= deadline) return undefined;
       if (
         links &&
-        isLive() &&
         links.offered.entityId === NS + offeredLink.key &&
         links.decision.entityId === NS + decision.key
       )
         return links;
       if (!sameSnapshot(request.snapshot, await readSnapshot(request.krRef)))
         return undefined;
-      await delay(CONFIRM_POLL_MS, undefined, { signal });
+      await delay(Math.min(CONFIRM_POLL_MS, deadline - performance.now()), undefined, {
+        signal,
+      });
     }
     return undefined;
   };
 
-  return async (
+  const prepareBegin = async (
     request: AssistantMeasurementRequest,
     consent: AssistantMeasurementConsent,
     prepared: KrPrepared,
-  ): Promise<AssistantAttemptStatus | undefined> => {
-    const { attemptId, proposalId } = request;
+  ): Promise<{ plan: ReturnType<typeof prepareKrPlan>; links: KrLinks } | undefined> => {
+    const { proposalId } = request;
     await appendDecision(proposalId, prepared);
     const current = await document({ operation: 'kr-read-proposal', proposalId });
     if (
@@ -93,7 +95,7 @@ export const createKrCommitFlow = ({
       !sameRecord(current.offered, prepared.decision.offered) ||
       !sameRecord(current.decision, prepared.decision.decision)
     )
-      return { state: 'failed', attemptId };
+      return undefined;
 
     const links = await waitForLinks(request, prepared.decision);
     if (!links || !isLive()) return undefined;
@@ -107,8 +109,20 @@ export const createKrCommitFlow = ({
       prepared.reservation,
     );
     if (!sameSnapshot(request.snapshot, await readSnapshot(request.krRef)) || !isLive()) {
-      return { state: 'failed', attemptId };
+      return undefined;
     }
+    return { plan, links };
+  };
+
+  return async (request, consent, prepared) => {
+    const { attemptId } = request;
+    const admission = await prepareBegin(request, consent, prepared).catch(
+      () => undefined,
+    );
+    // This executor has not sent begin for this ID. The decision, if written,
+    // stays in the journal and this attempt must not be sent again.
+    if (!admission || !isLive()) return { state: 'failed', attemptId };
+    const { plan, links } = admission;
     const begin = await host.request({
       operation: 'begin',
       plan,

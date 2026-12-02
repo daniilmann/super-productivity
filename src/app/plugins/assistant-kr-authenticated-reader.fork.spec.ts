@@ -157,32 +157,30 @@ describe('authenticated protected KR history', () => {
 
   it('reads stock genesis and every position as protected effects without an originating receipt', async () => {
     const fact = 'sp-telos:' + factKey;
-    const wipe = 'sp-telos:' + wipeKey;
+    const tombstone = '{"deleted":true,"v":2,"ver":"' + id(4) + '"}';
     const [first, ...tail] = await crypto.encryptOperations(
       [
         genesis([{ id: 'ordinary', data: 'manual' }]),
         op(2),
         op(3, upsert(fact, 'exact fact')),
-        op(4, upsert(fact, '{"deleted":true,"v":2,"ver":"' + id(4) + '"}')),
+        op(4, upsert(fact, tombstone)),
         op(5, {
           actionType: ActionType.PLUGIN_DELETE_USER_DATA,
           opType: OpType.Delete,
           entityId: fact,
           payload: { pluginId: fact },
         }),
-        op(6, upsert(wipe, '{"v":2,"ver":"' + id(6) + '"}')),
+        op(6, upsert('sp-telos:' + wipeKey, '{"v":2,"ver":"' + id(6) + '"}')),
       ],
       key,
     );
     const source = await sourceFor(first);
     const provider = providerFor([first, ...tail], true);
-    const history = await readAuthenticatedKrHistory(
-      provider,
-      context(6, {
-        kind: 'clean-pairing',
-        anchor: await retained(source),
-      }),
-    );
+    const initial: KrInitialStock = {
+      kind: 'clean-pairing',
+      anchor: await retained(source),
+    };
+    const history = await readAuthenticatedKrHistory(provider, context(6, initial));
     expect(history?.operations.map(({ serverSeq }) => serverSeq)).toEqual([
       1, 2, 3, 4, 5, 6,
     ]);
@@ -207,10 +205,8 @@ describe('authenticated protected KR history', () => {
             kind: 'put',
             value: {
               key: factKey,
-              bytes: '{"deleted":true,"v":2,"ver":"' + id(4) + '"}',
-              wrapperDigest: await digestKrText(
-                '{"deleted":true,"v":2,"ver":"' + id(4) + '"}',
-              ),
+              bytes: tombstone,
+              wrapperDigest: await digestKrText(tombstone),
             },
           },
         ],

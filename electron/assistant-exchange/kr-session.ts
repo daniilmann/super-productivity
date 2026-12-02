@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { isSameAssistantScope } from './assistant-binding';
 import type {
   AssistantDialogueRuntime,
   AssistantOfferOrigin,
   AssistantOfferedMeasurement,
 } from './dialogue-api';
+import { createKrAttemptQueue } from './kr-attempt-queue';
 import { createKrCommitFlow } from './kr-commit-flow';
 import type { KrPrepared } from './kr-commit-flow';
 import { createKrTransfer, type ReadAssistantSource } from './dialogue-provenance';
 import type { KrDocumentExit, KrOffer, RequestKrDocument } from './kr-document';
 import { fitsRecord, isKrRef, jcs, readRecord, sameRecord, sha256 } from './kr-format';
 import type { KrHostChannel } from './kr-host-channel';
-import type { KrHostStatus, KrLine } from './kr-host-protocol';
+import type { KrLine } from './kr-host-protocol';
 import {
   exactOffered,
   offeredId,
@@ -20,11 +20,10 @@ import {
   validApprovedDecision,
 } from './kr-records';
 import { canPrepareKrOutcome, prepareKrFact, reserveKrPair } from './kr-pair';
-import type { KrAttestation, KrReservation } from './kr-pair';
+import type { KrAttestation } from './kr-pair';
 import { readKrMeasurementReceipts } from './kr-recovery';
 import type {
   AssistantMeasurementPorts,
-  AssistantMeasurementReceipt,
   AssistantMeasurementSnapshot,
   AssistantRecoveredMeasurement,
 } from './measurement-package';
@@ -37,11 +36,6 @@ interface RegisteredOffer {
 interface RegisteringOffer {
   readonly origin: AssistantOfferOrigin;
   readonly offer: AssistantOfferedMeasurement;
-}
-
-interface Attempt {
-  result: AssistantMeasurementReceipt;
-  readonly reservation: KrReservation;
 }
 
 interface KrSession {
@@ -72,11 +66,10 @@ export const createKrSession = (
   const offered = new Map<string, RegisteredOffer>();
   const previews = new Map<string, KrPrepared>();
   const appending = new Map<string, KrPrepared>();
-  const attempts = new Map<string, Attempt>();
+  const attempts = createKrAttemptQueue(host, isLive, signal);
   const recovering = new Set<string>();
   const transfer = createKrTransfer(isLive);
   let recovery: ReturnType<KrSession['recover']> | undefined;
-  let execution: Promise<void> = Promise.resolve();
 
   const readSnapshot = (
     krRef: string,
@@ -214,46 +207,13 @@ export const createKrSession = (
       },
     });
 
-  const reconcile = (
-    attempt: Attempt,
-    status?: KrHostStatus,
-  ): AssistantMeasurementReceipt => {
-    const { proposalId, attemptId } = attempt.result;
-    if (status?.attemptId !== attemptId)
-      return { proposalId, attemptId, status: 'unknown' };
-    if (status.state !== 'committed')
-      return { proposalId, attemptId, status: status.state };
-    const exact = ([status.fact, status.outcome] as const).every((ref, index) => {
-      const reserved =
-        index === 0 ? attempt.reservation.fact : attempt.reservation.outcome;
-      return (
-        ref.opId === reserved.opId &&
-        ref.entityId === reserved.entityId &&
-        Number.isSafeInteger(ref.seq) &&
-        ref.seq > 0
-      );
-    });
-    return exact
-      ? {
-          proposalId,
-          attemptId,
-          status: 'committed',
-          ...(status.confirmation?.state === 'saved' ? { saved: true } : {}),
-          local: {
-            fact: status.fact,
-            outcome: status.outcome,
-          },
-        }
-      : { proposalId, attemptId, status: 'unknown' };
-  };
-
   const applyMeasurement: NonNullable<AssistantMeasurementPorts['applyMeasurement']> = (
     request,
     consent,
   ) => {
     const { attemptId, proposalId, scope, krRef, approvedValue } = request;
     const existing = attempts.get(attemptId);
-    if (existing) return Promise.resolve(existing.result);
+    if (existing) return Promise.resolve(existing);
     const prepared = previews.get(attemptId);
     previews.delete(attemptId);
     const row = consent?.rows.find((item) => item.attemptId === attemptId);
@@ -272,45 +232,19 @@ export const createKrSession = (
     )
       return Promise.resolve(undefined);
 
-    const attempt: Attempt = {
-      result: { proposalId, attemptId, status: 'pending' },
-      reservation: prepared.reservation,
-    };
-    attempts.set(attemptId, attempt);
-    execution = execution.then(async () => {
-      if (!isLive()) return;
-      try {
-        attempt.result = reconcile(attempt, await run(request, consent, prepared));
-      } catch {
-        attempt.result = reconcile(attempt);
-      }
-      // A late host reply can still commit. Do not start the next row until the
-      // original attempt has a durable result, or the whole session is revoked.
-      while (isLive() && attempt.result.status === 'unknown') {
-        try {
-          await delay(750, undefined, { signal });
-          const status = await host.request({ operation: 'status', attemptId });
-          attempt.result = reconcile(attempt, status);
-        } catch {
-          if (!isLive() || signal.aborted) return;
-        }
-      }
-    });
-    return Promise.resolve(attempt.result);
+    return Promise.resolve(
+      attempts.enqueue(proposalId, attemptId, prepared.reservation, () =>
+        run(request, consent, prepared),
+      ),
+    );
   };
 
   const readMeasurementAttempt: NonNullable<
     AssistantMeasurementPorts['readMeasurementAttempt']
-  > = async (scope, attemptId) => {
-    const attempt = attempts.get(attemptId);
-    if (!isLive() || !attempt || !isSameAssistantScope(line, scope)) return undefined;
-    if (attempt.result.status === 'unknown' || attempt.result.status === 'committed') {
-      const status = await host.request({ operation: 'status', attemptId });
-      if (!isLive()) return undefined;
-      attempt.result = reconcile(attempt, status);
-    }
-    return attempt.result;
-  };
+  > = (scope, attemptId) =>
+    isSameAssistantScope(line, scope)
+      ? attempts.read(attemptId)
+      : Promise.resolve(undefined);
 
   const releaseMeasurement = (attemptId: string): void => {
     previews.delete(attemptId);

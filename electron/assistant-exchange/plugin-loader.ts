@@ -260,16 +260,17 @@ const createAssistantPluginLoader = (
             (currentAuthority && jcs(currentAuthority)) === authorityBytes
           );
         };
-        const isKrLive = (): boolean => {
-          krRevoked ||= !bindingIsCurrent();
-          return !krRevoked;
+        const recheckBinding = (): boolean => {
+          if (!bindingIsCurrent()) revoke();
+          return !lifetime.signal.aborted;
         };
+        const isKrLive = (): boolean => !krRevoked && recheckBinding();
         const key = binding && kr?.attestation(binding);
         let runtime: AssistantRuntime | undefined;
         let readSource: ReturnType<typeof createKrSession>['readSource'] | undefined;
         let recover: ReturnType<typeof createKrSession>['recover'] | undefined;
         let transferRef: ReturnType<typeof createKrSession>['transferRef'] | undefined;
-        if (binding && isKrLive()) {
+        if (binding && bindingIsCurrent()) {
           const channel = createKrHostChannel(
             parentContents,
             parentFrame,
@@ -289,6 +290,10 @@ const createAssistantPluginLoader = (
             krRevoked = true;
             krSession.close();
           };
+          if (!isKrLive()) {
+            closeKr();
+            return false;
+          }
           document.setKrHost((request) => krSession.exit(request));
           if (authority && profile.getKrRegistry) {
             document.setKrEvidence(async (request) => {
@@ -326,17 +331,14 @@ const createAssistantPluginLoader = (
           let stockCheckPending = false;
           let nextStockCheck = 0;
           trustTimer = setInterval(() => {
-            if (!bindingIsCurrent()) {
-              revoke();
-              return;
-            }
+            if (!recheckBinding()) return;
             if (
               ownerProfile &&
               !stockCheckPending &&
               performance.now() >= nextStockCheck
             ) {
               ownerProfile.refresh();
-              if (!bindingIsCurrent()) return;
+              if (!recheckBinding()) return;
               nextStockCheck = performance.now() + 1_000;
               stockCheckPending = true;
               void channel

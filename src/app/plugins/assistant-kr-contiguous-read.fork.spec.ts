@@ -24,7 +24,11 @@ describe('readContiguousKrOps with a stock SuperSync initial snapshot', () => {
   const isCurrent = (): boolean => true;
 
   let page: SuperSyncOpDownloadResponse;
-  let provider: jasmine.SpyObj<OperationSyncCapable<'superSyncOps'>>;
+  let provider: Pick<
+    OperationSyncCapable<'superSyncOps'>,
+    'downloadOps' | 'providerMode' | 'supportsOperationSync'
+  >;
+  let downloadOps: jasmine.Spy<OperationSyncCapable<'superSyncOps'>['downloadOps']>;
   let verify: jasmine.Spy<(ops: SyncOperation[]) => Promise<boolean>>;
 
   beforeAll(() => {
@@ -51,12 +55,12 @@ describe('readContiguousKrOps with a stock SuperSync initial snapshot', () => {
         return {
           ...metadata,
           actionType: ActionType.LOAD_ALL_DATA,
-          opType: OpType.SyncImport,
+          opType: 'SYNC_IMPORT',
           entityType: 'ALL',
           payload: snapshot,
         };
       }
-      const entityId = `synthetic-plugin:entry:${seq}`;
+      const entityId = `synthetic-plugin:entry:${String(seq)}`;
       return {
         ...metadata,
         actionType: ActionType.PLUGIN_UPSERT_USER_DATA,
@@ -65,7 +69,7 @@ describe('readContiguousKrOps with a stock SuperSync initial snapshot', () => {
         entityId,
         payload: {
           actionPayload: {
-            pluginUserData: { id: entityId, data: `synthetic-value-${seq}` },
+            pluginUserData: { id: entityId, data: `synthetic-value-${String(seq)}` },
           },
           entityChanges: [],
         },
@@ -82,12 +86,9 @@ describe('readContiguousKrOps with a stock SuperSync initial snapshot', () => {
       hasMore: false,
       snapshotVectorClock: { [clientId]: 1 },
     };
-    provider = jasmine.createSpyObj<OperationSyncCapable<'superSyncOps'>>(
-      'SuperSync download',
-      ['downloadOps'],
-      { providerMode: 'superSyncOps', supportsOperationSync: true },
-    );
-    provider.downloadOps.withArgs(0, undefined, DOWNLOAD_PAGE_SIZE).and.resolveTo(page);
+    downloadOps = jasmine.createSpy('SuperSync download');
+    provider = { downloadOps, providerMode: 'superSyncOps', supportsOperationSync: true };
+    downloadOps.withArgs(0, undefined, DOWNLOAD_PAGE_SIZE).and.resolveTo(page);
     const expectedPayloads: unknown = JSON.parse(
       JSON.stringify(plaintext.map(({ payload }) => payload)),
     );
@@ -108,11 +109,7 @@ describe('readContiguousKrOps with a stock SuperSync initial snapshot', () => {
   it('returns the observed head after verifying the encrypted snapshot and all eight updates', async () => {
     const head = await readContiguousKrOps(provider, isCurrent, verify);
 
-    expect(provider.downloadOps).toHaveBeenCalledOnceWith(
-      0,
-      undefined,
-      DOWNLOAD_PAGE_SIZE,
-    );
+    expect(downloadOps).toHaveBeenCalledOnceWith(0, undefined, DOWNLOAD_PAGE_SIZE);
     expect(verify).toHaveBeenCalledOnceWith(page.ops.map(({ op }) => op));
     expect(head).toBe(9);
   });
