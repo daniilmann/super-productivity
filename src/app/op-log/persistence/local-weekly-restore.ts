@@ -2,14 +2,25 @@ import type { Injector } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { deepEqual } from '@sp/sync-core';
 import { ArchiveDbAdapter } from '../../core/persistence/archive-db-adapter.service';
+import { OpLog } from '../../core/log';
 import { ClientIdService } from '../../core/util/client-id.service';
 import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
-import { WeeklyRestoreArchivePending } from '../../features/tasks/weekly-planning/weekly-restore-action';
+import {
+  hasWeeklyRestoreOutcome,
+  WeeklyRestoreArchivePending,
+} from '../../features/tasks/weekly-planning/weekly-restore-action';
+import type { RestoreApplication } from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import { readReturnReasonOperation } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
 import { LOCK_NAMES } from '../core/operation-log.const';
-import { ActionType, type OperationLogEntry } from '../core/operation.types';
+import {
+  ActionType,
+  extractActionPayload,
+  type Operation,
+  type OperationLogEntry,
+} from '../core/operation.types';
 import { LockService } from '../sync/lock.service';
+import { ArchiveStoreService } from './archive-store.service';
 import { OperationLogStoreService } from './operation-log-store.service';
 
 const finish = async (
@@ -23,6 +34,90 @@ const finish = async (
   } catch {
     throw new WeeklyRestoreArchivePending();
   }
+};
+
+const isAcceptedRestore = (op: Operation): boolean =>
+  op.actionType === ActionType.TASK_SHARED_RESTORE &&
+  hasWeeklyRestoreOutcome(extractActionPayload(op.payload));
+
+export const readHydrationRestoreApplications = async (
+  injector: Injector,
+  operations: readonly Operation[],
+  entries: ReadonlyMap<string, OperationLogEntry>,
+): Promise<ReadonlyMap<string, RestoreApplication>> => {
+  const applications = new Map<string, RestoreApplication>();
+  for (const op of operations) {
+    if (!isAcceptedRestore(op)) continue;
+    const entry = entries.get(op.id);
+    if (!entry || !deepEqual(op, entry.op)) continue;
+    try {
+      const { application } = await injector
+        .get(ArchiveStoreService)
+        .readRestoreCheckpoint(entry);
+      applications.set(op.id, application);
+    } catch {
+      // Without a verified checkpoint, retain the reducer's original rejection.
+    }
+  }
+  return applications;
+};
+
+const hasInstalledRestore = (
+  injector: Injector,
+  application: RestoreApplication,
+): boolean => {
+  const { entities, isDataLoaded } = injector
+    .get(Store)
+    .selectSignal(selectTaskFeatureState)();
+  const root = application.byId[application.rootId].active;
+  return (
+    isDataLoaded &&
+    root.kind === 'set' &&
+    deepEqual(entities[application.rootId]?.weeklyPlanning, root.task.weeklyPlanning) &&
+    Object.entries(application.byId).every(([id, { active }]) => {
+      if (active.kind !== 'set') return true;
+      const current = entities[id];
+      return current?.id === id && current.parentId === active.task.parentId;
+    })
+  );
+};
+
+export const completeHydratedArchiveRestores = async (
+  injector: Injector,
+  log: OperationLogStoreService,
+  coveredSeq: number,
+  isCurrent: () => boolean,
+): Promise<void> => {
+  const pending = (await log.getFailedRemoteOps('localRestore'))
+    .filter(
+      (entry) =>
+        entry.seq <= coveredSeq &&
+        entry.source === 'local' &&
+        isAcceptedRestore(entry.op),
+    )
+    .sort((left, right) => left.seq - right.seq);
+  if (pending.length === 0) return;
+  const locks = injector.get(LockService);
+  const archive = injector.get(ArchiveDbAdapter);
+  await locks.request(LOCK_NAMES.OPERATION_LOG, () =>
+    locks.request(LOCK_NAMES.TASK_ARCHIVE, async () => {
+      for (const original of pending) {
+        if (!isCurrent()) return;
+        const entry = await log.getOpById(original.op.id);
+        if (entry?.seq !== original.seq || entry.applicationStatus !== 'archive_pending')
+          continue;
+        try {
+          const { application } = await archive.readLocalRestoreCheckpoint(entry);
+          if (isCurrent() && hasInstalledRestore(injector, application))
+            await finish(log, archive, entry);
+        } catch {
+          OpLog.warn('Local restore archive checkpoint remains pending', {
+            opId: entry.op.id,
+          });
+        }
+      }
+    }),
+  );
 };
 
 // Admission already owns both locks when capture returns the committed row.
@@ -74,25 +169,7 @@ export const resumeLocalArchiveReopen = async (
         return;
       }
       const { application } = await archive.readLocalRestoreCheckpoint(entry);
-      const { entities, isDataLoaded } = injector
-        .get(Store)
-        .selectSignal(selectTaskFeatureState)();
-      const root = application.byId[application.rootId].active;
-      if (
-        !isCurrent() ||
-        !hasBarrier() ||
-        !isDataLoaded ||
-        root.kind !== 'set' ||
-        !deepEqual(
-          entities[application.rootId]?.weeklyPlanning,
-          root.task.weeklyPlanning,
-        ) ||
-        Object.entries(application.byId).some(([id, { active }]) => {
-          if (active.kind !== 'set') return false;
-          const current = entities[id];
-          return current?.id !== id || current.parentId !== active.task.parentId;
-        })
-      ) {
+      if (!isCurrent() || !hasBarrier() || !hasInstalledRestore(injector, application)) {
         throw new WeeklyRestoreArchivePending();
       }
       await finish(log, archive, entry);

@@ -102,8 +102,8 @@ export const bulkOperationsMetaReducer = <T>(
         // from the original state without the failed archive intent. Reducers
         // are pure, and retries occur only on the exceptional failure path.
         while (true) {
-          const restorePass = beginWeeklyRestorePass(action);
           const candidateOps = operations.filter((op) => !failedOpIds.has(op.id));
+          const restorePass = beginWeeklyRestorePass(action, candidateOps);
           let archivingOrDeletingEntityIds: Set<string>;
           let archivingEntityIds: Set<string>;
           let restoredAt: Map<string, number>;
@@ -248,9 +248,9 @@ export const bulkOperationsMetaReducer = <T>(
                   }
                 : opAction;
               const actionForReducer =
-                restorePass?.prepare(currentState, finalAction) ?? finalAction;
+                restorePass?.prepare(currentState, finalAction, op.id) ?? finalAction;
               const nextState = reducer(currentState, actionForReducer);
-              restorePass?.record(op.id, actionForReducer);
+              restorePass?.record?.(op.id, actionForReducer, nextState);
               currentState = nextState;
             } catch (error) {
               const isNewFailure = reportFailure(op, error);
@@ -273,7 +273,7 @@ export const bulkOperationsMetaReducer = <T>(
             }
           }
           if (!shouldReplayWithoutFailedOperations) {
-            restorePass?.commit();
+            restorePass?.commit?.();
             return currentState;
           }
         }

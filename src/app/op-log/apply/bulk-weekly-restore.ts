@@ -5,6 +5,7 @@ import {
 } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import type { Action } from '@ngrx/store';
 import type { RemoteApplyWindowPort } from '@sp/sync-core';
+import { flushYoungToOld } from '../../features/archive/store/archive.actions';
 import {
   projectRestoreArchives,
   type RestoreArchives,
@@ -24,6 +25,7 @@ import {
   type RestorePlan,
 } from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import type { RootState } from '../../root-store/root-state';
+import { loadAllData } from '../../root-store/meta/load-all-data.action';
 import { TaskSharedActions } from '../../root-store/meta/task-shared.actions';
 import {
   ActionType,
@@ -31,12 +33,20 @@ import {
   type Operation,
 } from '../core/operation.types';
 import type { ApplyOperationsOptions } from '../core/types/apply.types';
+import type { PersistentAction } from '../core/persistent-action.interface';
 import {
   RETURN_REASON_APPLICATION,
   withStagedRestores,
   type ArchiveApplication,
 } from '../persistence/weekly-restore-evidence';
 import { convertOpToAction } from './operation-converter.util';
+import {
+  movesWithStableTags,
+  projectArchiveFlush,
+  projectArchiveMove,
+  projectArchiveSnapshot,
+  type ArchiveProjection,
+} from './bulk-weekly-archive-projection';
 
 type AffectsArchive = (action: Action) => boolean;
 
@@ -47,10 +57,12 @@ const isAcceptedRestoreOp = (op: Operation): boolean =>
 
 const mayChangeArchives = (
   action: Action,
-  archives: RestoreArchives,
+  archives: ArchiveProjection,
   affectsArchive: AffectsArchive,
 ): boolean => {
   const isArchived = (id: string | number): boolean =>
+    !archives.young ||
+    !archives.old ||
     Object.hasOwn(archives.young.entities, id) ||
     Object.hasOwn(archives.old.entities, id);
   if (action.type === TaskSharedActions.updateTask.type) {
@@ -66,19 +78,27 @@ const mayChangeArchives = (
   return affectsArchive(action);
 };
 
-class WeeklyRestorePass {
+interface RestorePass {
+  prepare(state: unknown, action: Action, opId: string): Action;
+  record?(opId: string, action: Action, state: unknown): void;
+  commit?(): void;
+}
+
+class WeeklyRestorePass implements RestorePass {
   private readonly _results = new Map<string, ArchiveApplication>();
 
   constructor(
-    private _archives: RestoreArchives | undefined,
+    private _archives: ArchiveProjection,
     private readonly _affectsArchive: AffectsArchive,
+    private readonly _stableTagMoves: Set<string>,
     private readonly _collect: (results: ReadonlyMap<string, ArchiveApplication>) => void,
   ) {}
 
   prepare(state: unknown, action: Action): Action {
     if (!isAcceptedRestoreAction(action)) return action;
     const active = (state as RootState | undefined)?.[TASK_FEATURE_NAME];
-    if (!active || !this._archives) {
+    const { young, old } = this._archives;
+    if (!active || !young || !old) {
       throw new WeeklyRestoreReplayError('weeklyRestoreProjectionUnavailable');
     }
 
@@ -88,12 +108,7 @@ class WeeklyRestorePass {
       if (plan.rootId !== action.task.id || !isValidRestoreTree(plan)) {
         throw new WeeklyRestoreReplayError('weeklyRestoreInvalidPlan');
       }
-      application = applyAcceptedRestore(
-        plan,
-        active,
-        this._archives.young,
-        this._archives.old,
-      );
+      application = applyAcceptedRestore(plan, active, young, old);
     } catch {
       throw new WeeklyRestoreReplayError('weeklyRestoreInvalidPlan');
     }
@@ -101,34 +116,72 @@ class WeeklyRestorePass {
     return withRestoreApplication({ ...action, restoreToToday: undefined }, application);
   }
 
-  record(opId: string, action: Action): void {
+  record(opId: string, action: Action, state: unknown): void {
     if (isReturnReasonUpdate(action.type, action) && 'weeklyOutcome' in action) {
       const outcome = readReturnReasonOutcome(action.weeklyOutcome);
       if (outcome) {
         this._results.set(opId, RETURN_REASON_APPLICATION);
-        if (this._archives) {
-          this._archives = {
-            young: applyReturnReasonToArchive(this._archives.young, outcome),
-            old: applyReturnReasonToArchive(this._archives.old, outcome),
-          };
-        }
+        const { young, old } = this._archives;
+        this._archives = {
+          young: young && applyReturnReasonToArchive(young, outcome),
+          old: old && applyReturnReasonToArchive(old, outcome),
+        };
       }
       return;
     }
-    if (!this._archives) return;
     if (isAcceptedRestoreAction(action)) {
       const application = requireRestoreApplication(action);
-      this._archives = projectRestoreArchives(this._archives, application);
+      const { young, old } = this._archives;
+      if (young && old)
+        this._archives = projectRestoreArchives({ young, old }, application);
       this._results.set(opId, application);
+    } else if (action.type === loadAllData.type) {
+      const snapshot = action as ReturnType<typeof loadAllData> & PersistentAction;
+      this._archives = projectArchiveSnapshot(
+        this._archives,
+        snapshot.appDataComplete,
+        snapshot.meta.opType,
+      );
+    } else if (action.type === flushYoungToOld.type) {
+      try {
+        this._archives = projectArchiveFlush(
+          this._archives,
+          (action as ReturnType<typeof flushYoungToOld>).timestamp,
+        );
+      } catch {
+        this._archives = {};
+      }
+    } else if (action.type === TaskSharedActions.moveToArchive.type) {
+      const { tasks } = action as ReturnType<typeof TaskSharedActions.moveToArchive>;
+      this._archives = {
+        ...this._archives,
+        young: this._projectMove(opId, tasks, state),
+      };
     } else if (mayChangeArchives(action, this._archives, this._affectsArchive)) {
       // The legacy side effects run after reducers, some using the final store.
       // A later restore needs a proven projection through that archive write.
-      this._archives = undefined;
+      this._archives = {};
     }
   }
 
   commit(): void {
     this._collect(this._results);
+  }
+
+  private _projectMove(
+    opId: string,
+    tasks: ReturnType<typeof TaskSharedActions.moveToArchive>['tasks'],
+    state: unknown,
+  ): ArchiveProjection['young'] {
+    try {
+      return projectArchiveMove(
+        this._archives.young,
+        tasks,
+        this._stableTagMoves.has(opId) ? (state as RootState | undefined) : undefined,
+      );
+    } catch {
+      return undefined;
+    }
   }
 }
 
@@ -148,10 +201,49 @@ const isValidRestoreTree = ({ rootId, participants }: RestorePlan): boolean => {
   return true;
 };
 
-let createPass: ((action: Action) => WeeklyRestorePass | undefined) | undefined;
+type CreatePass = (operations: readonly Operation[]) => RestorePass;
+let createPass: ((action: Action) => CreatePass | undefined) | undefined;
 
-export const beginWeeklyRestorePass = (action: Action): WeeklyRestorePass | undefined =>
-  createPass?.(action);
+export const beginWeeklyRestorePass = (
+  action: Action,
+  operations: readonly Operation[],
+): RestorePass | undefined => createPass?.(action)?.(operations);
+
+const withRestorePass = (action: Action, pass: CreatePass, run: () => void): void => {
+  const previous = createPass;
+  createPass = (candidate) => (candidate === action ? pass : undefined);
+  try {
+    run();
+  } finally {
+    createPass = previous;
+  }
+};
+
+export const replayStoredRestoreApplications = (
+  action: Action,
+  applications: ReadonlyMap<string, RestoreApplication>,
+  run: () => void,
+): void => {
+  if (applications.size === 0) {
+    run();
+    return;
+  }
+  withRestorePass(
+    action,
+    () => ({
+      prepare: (_state, taskAction, opId) => {
+        const application = applications.get(opId);
+        return application && isAcceptedRestoreAction(taskAction)
+          ? withRestoreApplication(
+              { ...taskAction, restoreToToday: undefined },
+              application,
+            )
+          : taskAction;
+      },
+    }),
+    run,
+  );
+};
 
 export const hasAcceptedRestoreOps = (ops: readonly Operation[]): boolean =>
   ops.some(isAcceptedRestoreOp);
@@ -199,19 +291,20 @@ export const prepareWeeklyRestoreReplay = async (
         window.startPostSyncCooldown();
       },
     },
-    dispatch: (bulkAction: Action, run: () => void): void => {
-      const previous = createPass;
-      createPass = (action) =>
-        action === bulkAction
-          ? new WeeklyRestorePass(archives, affectsArchive, (results) => {
+    dispatch: (bulkAction, run) => {
+      withRestorePass(
+        bulkAction,
+        (operations) =>
+          new WeeklyRestorePass(
+            archives ?? {},
+            affectsArchive,
+            movesWithStableTags(operations),
+            (results) => {
               committed = results;
-            })
-          : undefined;
-      try {
-        run();
-      } finally {
-        createPass = previous;
-      }
+            },
+          ),
+        run,
+      );
     },
     operationToAction: (op) =>
       archiveReplayAction(op, !!onReducersCommitted, committed.get(op.id)),

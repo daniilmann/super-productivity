@@ -87,7 +87,7 @@ export class OperationLogHydratorService {
   private _migrationRanDuringHydration = false;
 
   async hydrateStore(): Promise<void> {
-    const finishBasis = this.weeklyBasis.beginHydration();
+    const finishBasis = this.weeklyBasis.beginHydration(this.opLogStore);
     OpLog.normal('OperationLogHydratorService: Starting hydration...');
 
     // Reset the per-run migration flag: hydrateStore() genuinely re-enters on
@@ -411,8 +411,8 @@ export class OperationLogHydratorService {
         throw recoveryErr;
       }
     } finally {
+      await finishBasis(hydrationCompletedNormally);
       this.hydrationStateService.setHydrationInProgress(false);
-      finishBasis(hydrationCompletedNormally);
     }
 
     // #8336 safety net: must run AFTER the finally above has dropped the
@@ -775,12 +775,13 @@ export class OperationLogHydratorService {
       sourceEntryByOpId,
     } = replayBatch;
     const reducerFailures: BulkReplayReducerFailure[] = [];
+    const dispatch = await this.weeklyBasis.prepareReplay(replayBatch, reducerFailures);
     this.hydrationStateService.startApplyingRemoteOps();
     try {
       runWithBulkReplayFailureCollector(
         (failure) => reducerFailures.push(failure),
         () =>
-          this.weeklyBasis.dispatchHydrationReplay(
+          dispatch(
             bulkApplyOperations({
               operations,
               localClientId,
@@ -795,7 +796,6 @@ export class OperationLogHydratorService {
       this.hydrationStateService.endApplyingRemoteOps();
     }
 
-    this.weeklyBasis.confirmHydrationStep(reducerFailures.length === 0);
     const failedFullStateOp = reducerFailures.find((failure) =>
       isFullStateOpType(failure.op.opType),
     );

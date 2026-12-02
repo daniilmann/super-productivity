@@ -92,6 +92,7 @@ const checkCheckpoint = async (
   op: Operation,
   identity: RestoreIdentity,
   evidence: ArchiveEvidence,
+  source?: OperationLogEntry['source'],
 ): Promise<void> => {
   const row = await tx.getFromIndex<StoredOperationLogEntry>(
     STORE_NAMES.OPS,
@@ -101,6 +102,7 @@ const checkCheckpoint = async (
   if (
     !row ||
     evidence.seq !== row.seq ||
+    (source !== undefined && row.source !== source) ||
     row.rejectedAt !== undefined ||
     row.reducerRejectedAt !== undefined
   )
@@ -118,20 +120,21 @@ const checkCheckpoint = async (
     throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
 };
 
-export const readLocalRestoreCheckpoint = async (
+export const readRestoreCheckpoint = async (
   db: OpLogDbAdapter,
   entry: OperationLogEntry,
+  source: OperationLogEntry['source'],
 ): Promise<RestoreEvidence> => {
   const identity = await identifyRestore(entry.op);
   return db.transaction([STORE_NAMES.OPS, STORE_NAMES.META], 'readonly', async (tx) => {
     const evidence = await readEvidence(tx, entry.op, identity);
     if (
       'kind' in evidence.application ||
-      entry.source !== 'local' ||
+      entry.source !== source ||
       evidence.seq !== entry.seq
     )
       throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
-    await checkCheckpoint(tx, entry.op, identity, evidence);
+    await checkCheckpoint(tx, entry.op, identity, evidence, source);
     return { ...evidence, application: evidence.application };
   });
 };

@@ -103,6 +103,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 38  | Reopen an archived weekly task in one local operation, resume unfinished archive writes, and verify exact upload against all restore participants                                                 | `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/op-log/{apply/{archive-operation-handler.effects,operation-converter.util},persistence/{archive-store.service,operation-log-store.service},validation/validate-operation-payload}.ts`; `src/app/root-store/meta/task-shared-meta-reducers/section-shared.reducer.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                         | permanent               | `weekly-archive-reopen.fork.spec.ts`; archive, replay and exact upload specs                                                                                                                                                                                                                                        |
 
 | 39 | Save and replay a reason for the confirmed return assignment while preserving the task's state and placement | `src/app/op-log/{apply/archive-operation-handler.service,persistence/operation-log-store.service}.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-crud.reducer.ts` | permanent | `weekly-return-reason.fork.spec.ts`; `weekly-archive-reopen.fork.spec.ts` |
+| 40 | Restore accepted task trees on cold sync and resume the original archive checkpoint on local boot | `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/features/archive/archive.service.ts`; `src/app/op-log/apply/{archive-operation-handler.service,bulk-hydration.meta-reducer}.ts`; `src/app/op-log/persistence/{archive-store.service,operation-log-hydrator.service,operation-log-store.service}.ts` | permanent | `weekly-archive-cold-download.fork.spec.ts`; `weekly-archive-cold-restore.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -156,6 +157,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `.github/workflows/fork-gate.yml`
 - `electron/weekly-profile-barrier.{main,preload}.ts` — canonical profile binding and the packaged main document's read-only IPC.
 - `src/app/core/app-uri-actions/is-blocked-task-app-uri.ts`
+- `src/app/op-log/apply/bulk-weekly-archive-projection.ts` — ordered task archive projection for cold restore replay.
 - `src/app/core/update-check/upstream-update-check-policy.ts`
 - `src/app/plugins/protected-plugin-ids.const.ts`
 - `src/app/core/app-url-open-router.fork.spec.ts`

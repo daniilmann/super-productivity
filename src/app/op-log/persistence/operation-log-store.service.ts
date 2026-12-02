@@ -1860,10 +1860,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
    * attempted failures.
    * PERF: Uses compound index to reduce scan scope, then filters by rejectedAt.
    */
-  async getFailedRemoteOps(): Promise<OperationLogEntry[]> {
-    await this._ensureInit();
-    return restore.readPendingArchiveRows(this._adapter);
-  }
+  getFailedRemoteOps = restore.pendingRows(this._adapter, this._ensureInit.bind(this));
 
   async deleteOpsWhere(predicate: (entry: OperationLogEntry) => boolean): Promise<void> {
     await this._ensureInit();

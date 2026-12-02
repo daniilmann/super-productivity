@@ -258,15 +258,18 @@ export const isPendingArchiveRow = (row: StoredOperationLogEntry): boolean =>
   (row.applicationStatus === 'archive_pending' || row.applicationStatus === 'failed') &&
   (row.source === 'remote' || isLocalPendingReturnReason(row));
 
-export const readPendingArchiveRows = async (
+const readPendingArchiveRows = async (
   adapter: OpLogDbAdapter,
+  localRestoresOnly = false,
 ): Promise<OperationLogEntry[]> => {
-  const conditions = [
-    ['remote', 'archive_pending'],
-    ['remote', 'failed'],
-    ['local', 'archive_pending'],
-    ['local', 'failed'],
-  ];
+  const conditions = localRestoresOnly
+    ? [['local', 'archive_pending']]
+    : [
+        ['remote', 'archive_pending'],
+        ['remote', 'failed'],
+        ['local', 'archive_pending'],
+        ['local', 'failed'],
+      ];
   let rows: StoredOperationLogEntry[];
   try {
     rows = (
@@ -288,9 +291,25 @@ export const readPendingArchiveRows = async (
     rows = await adapter.getAll<StoredOperationLogEntry>(STORE_NAMES.OPS);
   }
   return rows
-    .filter((row) => !row.rejectedAt && isPendingArchiveRow(row))
+    .filter(
+      (row) =>
+        !row.rejectedAt &&
+        (localRestoresOnly
+          ? row.reducerRejectedAt === undefined &&
+            row.source === 'local' &&
+            row.applicationStatus === 'archive_pending' &&
+            acceptedRestorePayload(decodeStoredEntry(row).op) !== undefined
+          : isPendingArchiveRow(row)),
+    )
     .map(decodeStoredEntry);
 };
+
+export const pendingRows =
+  (adapter: OpLogDbAdapter, ensureInit: () => Promise<void>) =>
+  async (scope: 'remote' | 'localRestore' = 'remote'): Promise<OperationLogEntry[]> => {
+    await ensureInit();
+    return readPendingArchiveRows(adapter, scope === 'localRestore');
+  };
 
 export const clearOperationsAndRestoreEvidence = async (tx: OpLogTx): Promise<void> => {
   await tx.clear(STORE_NAMES.OPS);

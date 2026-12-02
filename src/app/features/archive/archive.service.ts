@@ -28,27 +28,24 @@ import { LOCK_NAMES } from '../../op-log/core/operation-log.const';
  * - Computing doneOn from task.doneOn, parent.doneOn, or fallback to now
  * - Clearing reminder/scheduling fields
  */
-const mapTasksToArchiveFormat = (
+export const mapTasksToArchiveFormat = (
   flatTasks: Task[],
-  now: number,
+  now: number | undefined,
   logPrefix: string,
 ): Task[] => {
   return flatTasks.map((task: Task) => {
-    let doneOn: number;
+    let doneOn = now;
     if (task.isDone && task.doneOn) {
       doneOn = task.doneOn;
     } else if (task.parentId) {
       const parent = flatTasks.find((t) => t.id === task.parentId);
       if (parent) {
         doneOn = parent.doneOn || now;
-      } else {
+      } else if (now !== undefined) {
         Log.warn(
           `[ArchiveService] ${logPrefix}: Subtask ${task.id} has parentId ${task.parentId} but parent not found in flatTasks, using current time`,
         );
-        doneOn = now;
       }
-    } else {
-      doneOn = now;
     }
     return {
       ...task,
@@ -62,7 +59,7 @@ const mapTasksToArchiveFormat = (
   });
 };
 
-const replaceTasksInArchive = (
+export const replaceTasksInArchive = (
   archiveTasks: Task[],
   taskArchiveState: TaskArchive,
 ): TaskArchive => {

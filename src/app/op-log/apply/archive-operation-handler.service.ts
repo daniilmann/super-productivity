@@ -13,6 +13,7 @@ import {
   ARCHIVE_TASK_YOUNG_TO_OLD_THRESHOLD,
 } from '../../features/archive/archive.service';
 import { TaskArchiveService } from '../../features/archive/task-archive.service';
+import { preservesLocalArchive } from '../../features/archive/weekly-restore-archive';
 import { sortTimeTrackingAndTasksFromArchiveYoungToOld } from '../../features/archive/util/sort-data-to-flush';
 import { OpLog } from '../../core/log';
 import { lazyInject } from '../../util/lazy-inject';
@@ -612,19 +613,11 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
   private async _guardArchiveOverwrite(opts: {
     label: 'archiveYoung' | 'archiveOld';
     existing: ArchiveModel | undefined;
-    incoming: ArchiveModel | undefined;
+    incoming: ArchiveModel;
     opType: OpType;
   }): Promise<boolean> {
-    const hasExisting = (opts.existing?.task?.ids?.length ?? 0) > 0;
-    const isIncomingEmpty = !opts.incoming?.task?.ids?.length;
-
-    if (!hasExisting || !isIncomingEmpty) {
-      return true;
-    }
-
     const existingCount = opts.existing?.task?.ids?.length ?? 0;
-
-    if (opts.opType === OpType.SyncImport || opts.opType === OpType.Repair) {
+    if (preservesLocalArchive(opts.opType, existingCount > 0, opts.incoming)) {
       OpLog.warn(
         `[ArchiveOperationHandler] ${opts.opType} has empty ${opts.label} but local has ${existingCount} tasks. ` +
           'Preserving local archives (this is likely a bug in the full-state op source).',

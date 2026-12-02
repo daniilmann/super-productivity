@@ -3,10 +3,17 @@ import { Action, ScannedActionsSubject, Store } from '@ngrx/store';
 import { ImexViewService } from '../../imex/imex-meta/imex-view.service';
 import { loadAllData } from '../../root-store/meta/load-all-data.action';
 import { HydrationStateService } from '../apply/hydration-state.service';
+import type { BulkReplayReducerFailure } from '../apply/bulk-replay-failure-collector';
+import { replayStoredRestoreApplications } from '../apply/bulk-weekly-restore';
 import { runWithLoadAllDataFailureCollector } from '../apply/load-all-data-failure-guard.meta-reducer';
-import type { Operation } from '../core/operation.types';
+import type { Operation, OperationLogEntry } from '../core/operation.types';
+import { OpLog } from '../../core/log';
 import type { AppDataComplete } from '../model/model-config';
 import type { OperationLogStoreService } from './operation-log-store.service';
+import {
+  completeHydratedArchiveRestores,
+  readHydrationRestoreApplications,
+} from './local-weekly-restore';
 import { TabSeqFrontierService } from './tab-seq-frontier.service';
 import {
   dispatchAndCheckReduction,
@@ -28,6 +35,7 @@ interface InstalledWeeklyBasis {
 
 interface HydrationRun {
   basis: InstalledWeeklyBasis | null;
+  coveredSeq?: number;
   eligible: boolean;
 }
 
@@ -100,21 +108,31 @@ export class WeeklyOpsFreshness {
     );
   }
 
-  beginHydration(): (completed: boolean) => void {
+  beginHydration(log: OperationLogStoreService): (completed: boolean) => Promise<void> {
     this._invalidateOverlappingRuns();
     const run: HydrationRun = { eligible: this._canStartInstallation(), basis: null };
     this._hydrations.add(run);
-    return (completed) => {
-      if (!this._hydrations.delete(run)) return;
-      if (
-        completed &&
-        run.eligible &&
-        run.basis &&
-        !this._view.isDataImportInProgress &&
-        this._hydrations.size === 0 &&
-        this._isCurrentRevision(run.basis.baselineRevision)
-      ) {
-        this._publish(run.basis);
+    const canPublish = (basis: InstalledWeeklyBasis): boolean =>
+      run.eligible &&
+      !this._view.isDataImportInProgress &&
+      this._isCurrentRevision(basis.baselineRevision);
+    return async (completed) => {
+      if (!this._hydrations.has(run)) return;
+      const { basis, coveredSeq } = run;
+      if (completed && basis && coveredSeq !== undefined && canPublish(basis)) {
+        try {
+          await completeHydratedArchiveRestores(this._injector, log, coveredSeq, () =>
+            canPublish(basis),
+          );
+        } catch {
+          OpLog.warn(
+            'Could not resume local restore archive checkpoints during hydration',
+          );
+        }
+      }
+      this._hydrations.delete(run);
+      if (completed && basis && this._hydrations.size === 0 && canPublish(basis)) {
+        this._publish(basis);
       }
     };
   }
@@ -139,6 +157,7 @@ export class WeeklyOpsFreshness {
       for (const run of this._hydrations) {
         if (run.eligible) {
           run.basis = { anchorSeq, baselineRevision: this._frontier.baselineRevision };
+          run.coveredSeq = seq;
         }
       }
     };
@@ -151,13 +170,27 @@ export class WeeklyOpsFreshness {
     };
   }
 
-  dispatchHydrationReplay(action: Action): void {
-    const store = this._injector.get(Store);
-    this.confirmHydrationStep(
-      dispatchAndCheckReduction(this._scanned, action, () => {
-        store.dispatch(action);
-      }),
+  async prepareReplay(
+    batch: {
+      operations: readonly Operation[];
+      sourceEntryByOpId: ReadonlyMap<string, OperationLogEntry>;
+    },
+    failures: readonly BulkReplayReducerFailure[],
+  ): Promise<(action: Action) => void> {
+    const applications = await readHydrationRestoreApplications(
+      this._injector,
+      batch.operations,
+      batch.sourceEntryByOpId,
     );
+    const store = this._injector.get(Store);
+    return (action) => {
+      const reduced = dispatchAndCheckReduction(this._scanned, action, () => {
+        replayStoredRestoreApplications(action, applications, () => {
+          store.dispatch(action);
+        });
+      });
+      this.confirmHydrationStep(reduced && failures.length === 0);
+    };
   }
 
   loadHydrationData(data: unknown, collectFailure = false): Error | undefined {

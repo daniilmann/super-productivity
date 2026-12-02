@@ -13,6 +13,15 @@ const emptyTasks: TaskArchive = { ids: [], entities: {} };
 export const archiveTasks = (archive: ArchiveModel | undefined): TaskArchive =>
   archive?.task ?? emptyTasks;
 
+export const preservesLocalArchive = (
+  opType: string,
+  hasExistingTasks: boolean,
+  incoming: { task?: { ids?: readonly (string | number)[] } } | null,
+): boolean =>
+  (opType === 'SYNC_IMPORT' || opType === 'REPAIR') &&
+  hasExistingTasks &&
+  !incoming?.task?.ids?.length;
+
 const loadArchivePair = (
   archive: ArchiveDbAdapter,
 ): Promise<[ArchiveModel | undefined, ArchiveModel | undefined]> =>

@@ -262,11 +262,12 @@ export class ArchiveStoreService {
     await weeklyRestore.applyWeeklyRestoreArchives(this._adapter, replay);
   }
 
-  async readLocalRestoreCheckpoint(
-    entry: Parameters<typeof weeklyRestore.readLocalRestoreCheckpoint>[1],
+  async readRestoreCheckpoint(
+    entry: Parameters<typeof weeklyRestore.readRestoreCheckpoint>[1],
+    source = entry.source,
   ): Promise<RestoreEvidence> {
     await this._ensureInit();
-    return weeklyRestore.readLocalRestoreCheckpoint(this._adapter, entry);
+    return weeklyRestore.readRestoreCheckpoint(this._adapter, entry, source);
   }
 
   async hasArchiveYoung(): Promise<boolean> {

@@ -83,9 +83,9 @@ export class ArchiveDbAdapter {
   }
 
   readLocalRestoreCheckpoint(
-    entry: Parameters<ArchiveStoreService['readLocalRestoreCheckpoint']>[0],
-  ): ReturnType<ArchiveStoreService['readLocalRestoreCheckpoint']> {
-    return this._archiveStore.readLocalRestoreCheckpoint(entry);
+    entry: Parameters<ArchiveStoreService['readRestoreCheckpoint']>[0],
+  ): ReturnType<ArchiveStoreService['readRestoreCheckpoint']> {
+    return this._archiveStore.readRestoreCheckpoint(entry, 'local');
   }
 
   /**
