@@ -192,11 +192,15 @@ interface ArchiveRestoreFixture {
   boot: (device: FuzzDevice) => Promise<void>;
   start: (name: string) => Promise<FuzzDevice>;
   addRoot: (root: Task) => Promise<void>;
+  createClosedTree: () => Promise<void>;
+  archiveTree: () => Promise<void>;
   createAndArchiveTree: () => Promise<void>;
   seedSplitTree: (duplicateChild: boolean) => Promise<void>;
 }
 
-export const useArchiveRestoreHarness = (): ArchiveRestoreFixture => {
+export const useArchiveRestoreHarness = (
+  createHarness = (): Promise<SyncFuzzHarness> => SyncFuzzHarness.create(),
+): ArchiveRestoreFixture => {
   let harness: SyncFuzzHarness;
   let author: FuzzDevice;
 
@@ -214,7 +218,7 @@ export const useArchiveRestoreHarness = (): ArchiveRestoreFixture => {
   };
 
   beforeEach(async () => {
-    harness = await SyncFuzzHarness.create();
+    harness = await createHarness();
     const monotonicStart = performance.now();
     (Date.now as jasmine.Spy<typeof Date.now>).and.callFake(
       () => now + Math.floor(performance.now() - monotonicStart),
@@ -249,7 +253,7 @@ export const useArchiveRestoreHarness = (): ArchiveRestoreFixture => {
       }),
     );
 
-  const createAndArchiveTree = async (): Promise<void> => {
+  const createClosedTree = async (): Promise<void> => {
     await addRoot(task(rootId));
     await harness.dispatch(
       addSubTask({ task: task(childId, { parentId: rootId }), parentId: rootId }),
@@ -261,6 +265,9 @@ export const useArchiveRestoreHarness = (): ArchiveRestoreFixture => {
         }),
       );
     }
+  };
+
+  const archiveTree = async (): Promise<void> => {
     const root = active().entities[rootId];
     const child = active().entities[childId];
     if (!root || !child) throw new Error('Expected the tasks before native archiving');
@@ -268,6 +275,11 @@ export const useArchiveRestoreHarness = (): ArchiveRestoreFixture => {
     const tree = { ...root, subTasks: [child] };
     await TestBed.inject(ArchiveService).moveTasksToArchiveAndFlushArchiveIfDue([tree]);
     await harness.dispatch(TaskSharedActions.moveToArchive({ tasks: [tree] }));
+  };
+
+  const createAndArchiveTree = async (): Promise<void> => {
+    await createClosedTree();
+    await archiveTree();
   };
 
   const seedSplitTree = (duplicateChild: boolean): Promise<void> => {
@@ -289,6 +301,8 @@ export const useArchiveRestoreHarness = (): ArchiveRestoreFixture => {
     boot,
     start,
     addRoot,
+    createClosedTree,
+    archiveTree,
     createAndArchiveTree,
     seedSplitTree,
   };

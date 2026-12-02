@@ -1,6 +1,7 @@
 import { EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type {
+  PluginAPI,
   WeeklyDraftSaveMethod,
   WeeklyIframeMethods,
 } from '@super-productivity/plugin-api';
@@ -42,7 +43,9 @@ const pluginCode = `
     context.runWeeklyIntent({ mode: request.mode, intent: request.intent }, run => run()));
 `;
 const indexHtml = '<!doctype html><script>window.weeklyApi = PluginAPI;</script>';
-type MountedWeeklyApi = WeeklyIframeMethods & WeeklyDraftSaveMethod;
+type MountedWeeklyApi = WeeklyIframeMethods &
+  WeeklyDraftSaveMethod &
+  Pick<PluginAPI, 'batchUpdateForProject' | 'getTasks'>;
 
 export const withWeeklyDocument = async <T>(
   use: (api: MountedWeeklyApi) => Promise<T>,
