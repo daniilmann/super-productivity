@@ -15,6 +15,8 @@ import {
   readRestoreArchives,
   type RestoreArchives,
 } from '../../features/archive/weekly-restore-archive';
+import { selectProjectFeatureState } from '../../features/project/store/project.selectors';
+import { selectSectionFeatureState } from '../../features/section/store/section.selectors';
 import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
 import type { TaskState } from '../../features/tasks/task.model';
 import {
@@ -24,6 +26,7 @@ import {
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
 import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
+import { matchesRestorePlacement } from '../../features/tasks/weekly-planning/weekly-restore-placement';
 import {
   matchesRestoreProjection,
   type RestorePlan,
@@ -107,7 +110,10 @@ export class WeeklyTaskSaveState {
   private readonly _client = inject(ClientIdService);
   private readonly _log = inject(OperationLogStoreService);
   private readonly _freshness = inject(WeeklyOpsFreshness);
-  private readonly _active = inject(Store).selectSignal(selectTaskFeatureState);
+  private readonly _store = inject(Store);
+  private readonly _active = this._store.selectSignal(selectTaskFeatureState);
+  private readonly _projects = this._store.selectSignal(selectProjectFeatureState);
+  private readonly _sections = this._store.selectSignal(selectSectionFeatureState);
   private readonly _archive = inject(ArchiveDbAdapter);
   private readonly _locks = inject(LockService);
   private readonly _syncState = inject(SyncWrapperService).syncState$;
@@ -279,6 +285,12 @@ export class WeeklyTaskSaveState {
           active,
           archives.young,
           archives.old,
+        ) &&
+        matchesRestorePlacement(
+          restore,
+          checkpoint.application,
+          this._projects(),
+          this._sections(),
         );
     }
     return result;

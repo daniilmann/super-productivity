@@ -7,11 +7,16 @@ import {
 } from '../../../features/section/store/section.reducer';
 import { Section, SectionState } from '../../../features/section/section.model';
 import * as SectionActions from '../../../features/section/store/section.actions';
+import {
+  filterRemovingTaskIds,
+  projectSectionTaskRemovals,
+} from '../../../features/section/store/project-section-task-ids';
 import { TaskSharedActions } from '../task-shared.actions';
 import {
   isAcceptedRestoreAction,
   requireRestoreApplication,
 } from '../../../features/tasks/weekly-planning/weekly-restore-action';
+import { getRestoredTaskIds } from '../../../features/tasks/weekly-planning/weekly-restore-plan';
 import { TASK_FEATURE_NAME } from '../../../features/tasks/store/task.reducer';
 import { TAG_FEATURE_NAME, tagAdapter } from '../../../features/tag/store/tag.reducer';
 import {
@@ -54,27 +59,6 @@ interface ExtendedState extends RootState {
 type Handler = (state: ExtendedState, action: Action) => ExtendedState;
 
 type SectionTaskOrderUpdater = (taskIds: string[]) => string[];
-
-/**
- * Walk `taskIds` once removing entries in `removedSet`. Returns `null`
- * when nothing was removed so callers can keep the original array
- * reference, avoiding the `.some` + `.filter` double-walk.
- */
-const filterRemovingTaskIds = (
-  taskIds: string[],
-  removedSet: Set<string>,
-): string[] | null => {
-  let next: string[] | null = null;
-  for (let i = 0; i < taskIds.length; i++) {
-    const id = taskIds[i];
-    if (removedSet.has(id)) {
-      if (next === null) next = taskIds.slice(0, i);
-    } else if (next !== null) {
-      next.push(id);
-    }
-  }
-  return next;
-};
 
 const cleanupSectionTaskIds = (
   sectionState: SectionState,
@@ -161,22 +145,7 @@ const removeTaskIdsFromProjectSections = (
   taskIds: string[],
   projectId?: string,
 ): SectionState => {
-  if (taskIds.length === 0) return sectionState;
-
-  const taskIdSet = new Set(taskIds);
-  const updates: Update<Section>[] = [];
-
-  for (const id of sectionState.ids) {
-    const s = sectionState.entities[id];
-    if (!s) continue;
-    if (s.contextType !== WorkContextType.PROJECT) continue;
-    if (projectId !== undefined && s.contextId !== projectId) continue;
-    const filtered = filterRemovingTaskIds(s.taskIds, taskIdSet);
-    if (filtered !== null) {
-      updates.push({ id: s.id, changes: { taskIds: filtered } });
-    }
-  }
-
+  const updates = projectSectionTaskRemovals(sectionState, taskIds, projectId);
   if (!updates.length) return sectionState;
   return sectionAdapter.updateMany(updates, sectionState);
 };
@@ -440,10 +409,7 @@ const ACTION_HANDLERS: Record<string, Handler> = {
   },
   [TaskSharedActions.restoreTask.type]: (state, action) => {
     if (isAcceptedRestoreAction(action)) {
-      const { byId } = requireRestoreApplication(action);
-      const restoredIds = Object.entries(byId).flatMap(([id, { active }]) =>
-        active.kind === 'set' ? [id] : [],
-      );
+      const restoredIds = getRestoredTaskIds(requireRestoreApplication(action));
       return withSectionStateUpdate(
         state,
         removeTaskIdsFromProjectSections(state[SECTION_FEATURE_NAME], restoredIds),

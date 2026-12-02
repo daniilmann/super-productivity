@@ -46,6 +46,9 @@ export interface RestoreApplication {
   archiveInputs: Record<string, Record<ArchivePart, ArchiveInput>>;
 }
 
+export const getRestoredTaskIds = ({ byId }: RestoreApplication): string[] =>
+  Object.entries(byId).flatMap(([id, { active }]) => (active.kind === 'set' ? [id] : []));
+
 type RestoreError =
   | 'missingTask'
   | 'incompleteSnapshot'

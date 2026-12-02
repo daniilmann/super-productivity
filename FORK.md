@@ -193,7 +193,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/weekly-task-document.fork.spec.ts` — two plans and subsequent reconciliation over a mounted document port and runner.
 - `src/app/plugins/weekly-archive-reopen.fork.spec.ts` with `weekly-archive-reopen-document.fixture.spec.ts` — mounted archive preview, reopening at the weekly cutoff, and confirmed tree restoration through the operation log.
 - `src/app/plugins/weekly-archive-save-placement.fork.spec.ts` — exact upload, section moves, and persisted drafts after a mounted archive reopen.
-- `src/app/plugins/save-confirmation/weekly-task-save-state.ts` — current task save candidate from an exact upload and the installed projection.
+- `src/app/plugins/save-confirmation/weekly-task-save-state.ts` — current task save candidate from an exact upload and the installed projection, including the project placement of restored participants.
 - `src/app/plugins/save-confirmation/weekly-save-application.ts` — application deadline, live form and document checks, and synchronous draft admission under both locks.
 - `src/app/features/tasks/weekly-planning/weekly-shared-barrier.ts` — shared browser or packaged Electron barrier for weekly writes and proof reads.
 - `src/app/plugins/weekly-task-command-registry.ts` — reserve weekly intents before the runner queue and reconcile against local OPS.
@@ -222,6 +222,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/op-log/persistence/weekly-restore-archive-transaction.ts` — checks unfinished archive parts and verifies the checkpoint in each part's write transaction. Unresolved participants keep their copies while confirmed removals commit.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
+- `src/app/features/tasks/weekly-planning/weekly-restore-placement.ts` — verify that inserted tasks remain in the project lists established by restore and that updated participants remain outside project sections.
+- `src/app/features/section/store/project-section-task-ids.ts` — share project section cleanup between the restore reducer and the exact receipt check.
 - `src/app/op-log/persistence/local-weekly-restore.ts` — finish or resume the original local restore checkpoint under the archive lock.
 - `src/app/op-log/validation/weekly-planning-validation.ts` — stored weekly field validation for task slices and whole snapshots.
 - `src/app/op-log/validation/weekly-task-validation.fork.spec.ts`
