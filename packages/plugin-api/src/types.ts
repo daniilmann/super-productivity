@@ -696,6 +696,7 @@ export interface PluginAPI {
    *  Use the manual path when this method is absent or resolves to false.
    */
   openAssistant?(krRef?: string): Promise<boolean>;
+  watchAssistantKrProjection?: import('./assistant-kr-display').WatchAssistantKrProjection;
 
   /**
    * Start tracking time on a task. Rejects for an unknown or done task (the play

@@ -1,10 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { KR_HOST_REPLY, KR_HOST_REQUEST } from './kr-host-protocol';
+import { exposeKrProjection } from './kr-projection-preload';
 import type { KrHostEnvelope, KrHostPreload } from './kr-host-protocol';
 
 export const exposeKrHost = (): void => {
   if (!process.isMainFrame) return;
 
+  exposeKrProjection();
   let connected = false;
   const port: KrHostPreload = {
     connect: (handler) => {

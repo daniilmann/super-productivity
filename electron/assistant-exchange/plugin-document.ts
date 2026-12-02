@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { WebContentsView } from 'electron';
+import { session, WebContentsView } from 'electron';
 import type { BrowserWindow, Session, WebFrameMain, WebPreferences } from 'electron';
 import { assertSecureWebPreferences } from '../web-preferences-guard';
 import type { AssistantScope } from './consent-broker';
@@ -9,6 +9,10 @@ import type { AssistantDraftStore } from './draft-channel';
 import type { KrDocumentExit, RequestKrDocument } from './kr-document';
 import { hasOnlyFields } from './dialogue-response';
 import type { KrEvidenceRequest } from './kr-evidence-protocol';
+import {
+  KR_EVIDENCE_REVISION,
+  KR_READ_DOCUMENT_ARGUMENT,
+} from './kr-projection-protocol';
 import { isRecord, isUuid } from './kr-format';
 import { ASSISTANT_PLUGIN_PAGE } from './plugin-assets';
 import type { readAssistantPluginAssets } from './plugin-assets';
@@ -23,6 +27,7 @@ const activeDraftSessions = new WeakSet<Session>();
 interface AssistantPluginDocument {
   isLive: () => boolean;
   verify: () => Promise<boolean>;
+  setEvidenceRevision(revision: string): void;
   getDraftStore: () => AssistantDraftStore | undefined;
   requestKr: RequestKrDocument;
   setKrHost(handler: (request: KrDocumentExit) => unknown): void;
@@ -37,18 +42,22 @@ export const createAssistantPluginDocument = (
   getScope: () => AssistantScope | undefined,
   revoke: () => void,
   throughGeneration?: number,
+  readOnly = false,
 ): AssistantPluginDocument => {
   const page = `${ORIGIN}/${randomUUID()}/${ASSISTANT_PLUGIN_PAGE}`;
   const assetUrl = (name: string): string =>
     name === ASSISTANT_PLUGIN_PAGE ? page : `${ORIGIN}/${name}`;
   const routes = new Map(Array.from(assets, ([name, asset]) => [assetUrl(name), asset]));
-  const localSession = getAssistantDraftSession(scope.profileId);
+  const localSession = readOnly
+    ? session.fromPartition('planner-telos-kr-projection', { cache: false })
+    : getAssistantDraftSession(scope.profileId);
   if (!getScope() || activeDraftSessions.has(localSession)) {
     throw new Error('Assistant document session is unavailable');
   }
   const webPreferences: WebPreferences = {
     session: localSession,
     preload: join(__dirname, 'plugin-preload.js'),
+    ...(readOnly && { additionalArguments: [KR_READ_DOCUMENT_ARGUMENT] }),
     sandbox: true,
     contextIsolation: true,
     nodeIntegration: false,
@@ -193,6 +202,7 @@ export const createAssistantPluginDocument = (
         event.sender !== contents ||
         event.senderFrame !== frame ||
         extra.length ||
+        readOnly ||
         !krHost ||
         !isRecord(request) ||
         !Array.isArray(request['args']) ||
@@ -245,14 +255,21 @@ export const createAssistantPluginDocument = (
   );
   return {
     isLive,
-    requestKr: channel.requestKr,
+    requestKr: (request) =>
+      (request.operation === 'kr-read-history') === readOnly
+        ? channel.requestKr(request)
+        : Promise.resolve(undefined),
+    setEvidenceRevision: (revision) => {
+      if (isLive()) frame?.send(KR_EVIDENCE_REVISION, revision);
+    },
     setKrHost: (handler) => {
       krHost = handler;
     },
     setKrEvidence: (handler) => {
       krEvidence = handler;
     },
-    getDraftStore: () => (isLive() && hasDraftAdapter ? channel.store : undefined),
+    getDraftStore: () =>
+      !readOnly && isLive() && hasDraftAdapter ? channel.store : undefined,
     verify: () =>
       new Promise<boolean>((resolve) => {
         let target: WebFrameMain | undefined;
@@ -270,7 +287,7 @@ export const createAssistantPluginDocument = (
             extra.length === 0
           ) {
             hasDraftAdapter = connected;
-            finish(true);
+            finish(!readOnly || connected);
           }
         };
         const finish = (accepted: boolean): void => {

@@ -1,4 +1,7 @@
 import { inject, Injectable } from '@angular/core';
+import { Store } from '@ngrx/store';
+import { selectPluginUserDataFeatureState } from './store/plugin-user-data.reducer';
+import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import { deepEqual } from '@sp/sync-core';
 import type {
   KrHostStatus,
@@ -52,6 +55,36 @@ export class AssistantKrReadbackService {
   private readonly _opLog = inject(OperationLogStoreService);
   private readonly _proof = inject(AssistantKrLinkProofService);
   private readonly _write = inject(OperationWriteFlushService);
+
+  private readonly _entities = inject(Store).selectSignal(
+    selectPluginUserDataFeatureState,
+  );
+  private readonly _ordinary = inject(PluginUserPersistenceService);
+
+  async confirmDisplay(
+    attemptId: string,
+    line: KrLine,
+    isLive: () => boolean,
+    authority: KrReadAuthorityPort,
+  ): Promise<KrHostStatus['confirmation']> {
+    if (!isLive()) return undefined;
+    const raw = (key: string): string | undefined =>
+      this._entities().find(({ id }) => id === PREFIX + key)?.data;
+    const result = await this._confirmOwn(
+      attemptId,
+      line,
+      isLive,
+      (exact) =>
+        isLive() &&
+        [...exact].every(
+          ([key, wrapper]) =>
+            raw(key) === wrapper && !this._ordinary.hasPendingWrite(PREFIX + key),
+        ),
+      raw,
+      authority,
+    );
+    return isLive() ? result?.confirmation : undefined;
+  }
 
   async status(
     attemptId: string,

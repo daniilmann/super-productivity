@@ -7,10 +7,14 @@ import {
   filter,
   firstValueFrom,
   map,
+  merge,
+  shareReplay,
+  skip,
   timeout,
 } from 'rxjs';
 import { SUPER_SYNC_DEFAULT_BASE_URL } from '@sp/sync-providers/super-sync';
 import type { KrLine } from '../../../electron/assistant-exchange/kr-host-protocol';
+import { ClientIdService } from '../core/util/client-id.service';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
 import { HydrationStateService } from '../op-log/apply/hydration-state.service';
 import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
@@ -20,7 +24,10 @@ import type {
   OperationSyncCapable,
   SyncOperation,
 } from '../op-log/sync-providers/provider.interface';
-import { pinSuperSyncCursor } from '../op-log/sync-providers/super-sync/assistant-cursor-observation';
+import {
+  pinSuperSyncCursor,
+  watchSuperSyncCursor,
+} from '../op-log/sync-providers/super-sync/assistant-cursor-observation';
 import type { SuperSyncPrivateCfg } from '../op-log/sync-providers/super-sync/super-sync';
 import { WrappedProviderService } from '../op-log/sync-providers/wrapped-provider.service';
 import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
@@ -39,6 +46,13 @@ import type {
 } from './assistant-kr-readback-ports';
 import { isKrStockId, readKrStockValues } from './assistant-kr-stock-read';
 import { selectPluginUserDataFeatureState } from './store/plugin-user-data.reducer';
+
+const sameStock = (
+  previous: PluginUserDataState,
+  current: PluginUserDataState,
+): boolean =>
+  previous.length === current.length &&
+  current.every((entry, index) => entry === previous[index]);
 
 const matchesScope = (line: KrLine, config: SuperSyncPrivateCfg | null): boolean => {
   if (!config?.isEncryptionEnabled || config.accessToken.length > 8192) return false;
@@ -83,22 +97,63 @@ export class AssistantKrAuthenticatedReadService {
   private readonly _hydration = inject(HydrationStateService);
   private readonly _initialData = inject(DataInitStateService).isAllDataLoadedInitially$;
   private readonly _ready = toSignal(this._initialData, { initialValue: false });
-  private readonly _stock = toSignal(
-    inject(Store)
-      .select(selectPluginUserDataFeatureState)
-      .pipe(
-        map(
-          (items: PluginUserDataState | undefined) =>
-            items?.filter(({ id }) => isKrStockId(id)) ?? [],
-        ),
-        distinctUntilChanged(
-          (previous, current) =>
-            previous.length === current.length &&
-            current.every((entry, index) => entry === previous[index]),
-        ),
-      ),
-    { initialValue: [] },
+  private readonly _client = inject(ClientIdService);
+  private readonly _entities = inject(Store).select(selectPluginUserDataFeatureState);
+  private readonly _stockChanges = this._entities.pipe(
+    map(
+      (items: PluginUserDataState | undefined) =>
+        items?.filter(({ id }) => isKrStockId(id)) ?? [],
+    ),
+    distinctUntilChanged(sameStock),
+    shareReplay({ bufferSize: 1, refCount: true }),
   );
+  private readonly _stock = toSignal(this._stockChanges, { initialValue: [] });
+
+  watchDisplaySource(invalidate: () => void): { isCurrent(): boolean; close(): void } {
+    let current = true;
+    const stock = this._stock();
+    const epoch = this._providers.syncEpoch;
+    const configEpoch = this._providers.configEpoch;
+    const revoke = (): false => {
+      if (current) {
+        current = false;
+        invalidate();
+      }
+      return false;
+    };
+    const isCurrent = (): boolean =>
+      current &&
+      ((stock === this._stock() &&
+        epoch === this._providers.syncEpoch &&
+        configEpoch === this._providers.configEpoch &&
+        this._stockReady() &&
+        !this._capture.hasUnrecoveredPersistFailure()) ||
+        revoke());
+    const targets = this._entities.pipe(
+      map((items) => items.filter(({ id }) => id.startsWith('sp-telos:kr:'))),
+      distinctUntilChanged(sameStock),
+    );
+    const changes = merge(
+      targets.pipe(skip(1)),
+      this._stockChanges.pipe(skip(1)),
+      this._hydration.isInSyncWindow$.pipe(skip(1)),
+      this._providers.isProviderReady$.pipe(skip(1)),
+      this._providers.epochChanges$,
+      this._client.cacheCleared$,
+    ).subscribe(() => revoke());
+    const provider = this._providers.getActiveProvider();
+    const stopCursor = provider && watchSuperSyncCursor(provider, revoke);
+    const timer = setInterval(isCurrent, 250);
+    return {
+      isCurrent,
+      close: () => {
+        current = false;
+        clearInterval(timer);
+        changes.unsubscribe();
+        stopCursor?.();
+      },
+    };
+  }
 
   async bind(line: KrLine): Promise<(() => boolean) | undefined> {
     const active = this._providers.getActiveProvider();

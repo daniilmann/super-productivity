@@ -79,6 +79,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 16 | Reject bare imports matching base exclusions, with a single exception for `require('uuidv7')` when both the resolved and canonical paths match the fork FileSet entry `node_modules/uuidv7/dist/index.cjs` in the extracted ASAR | `tools/verify-electron-requires.js` | permanent | signed macOS ASAR and fixture ASARs covering missing, host-only, alternate and symlinked entries, a resolvable `uuidv7` subpath, another resolvable excluded package, and relative imports |
 | 17 | Observe the applied cursor in the Angular SuperSync storage binding for protected KR readback | `src/app/op-log/sync-providers/super-sync/super-sync.ts` | permanent | cursor reset and advance during the host's local recheck |
 | 18 | Offer the original SP Telos ZIP from the ordinary desktop upload to the pin verifier in Main | `src/app/plugins/plugin.service.ts`; `electron/preload.ts` | permanent | exact ZIP, cancelled selection and invalid replacement through desktop IPC |
+| 19 | Deliver the verified KR display to the mounted Telos document and revoke it on stock epoch or client changes | `packages/plugin-api/src/index.ts`; `packages/plugin-api/src/types.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/plugin-data-reader.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts`; `src/app/core/util/client-id.service.ts` | permanent | desktop display, local source revocation and strict type checks |
 
 ## Upstream change budget
 
@@ -183,6 +184,19 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   verified document can check that observation against the original session.
   `src/app/plugins/assistant-kr-evidence-host.ts` binds those reads to the
   existing authenticated stock reader inside the desktop session.
+- `electron/assistant-exchange/kr-projection-*.ts` and `kr-display-result.ts` —
+  read the pinned ZIP in an in-memory verified document and publish only the
+  display projection to the stock renderer. The read document exposes
+  `plannerAssistantKrReadDocument.connect` and the verified evidence port.
+  It accepts `kr-read-history` only. The stock read session uses the existing
+  authenticated observation and exact own-receipt check independently of C1.
+- `packages/plugin-api/src/assistant-kr-display.ts`,
+  `src/app/plugins/assistant-kr-display-host.ts`, and
+  `src/app/plugins/util/watch-assistant-kr-projection.ts` —
+  `watchAssistantKrProjection` delivers ordered display updates for the live
+  Telos iframe. A null revision clears the display. The optional proposal ID
+  filters by its original identifier. Ordinary Plugin API reads omit protected
+  assistant records. The manual editor keeps its document.
 - `electron/assistant-exchange/draft-channel.ts`, `c1-drafts.ts`, `host.ts`, `surface-api.ts`,
   `preload.ts`, `renderer.ts`, `surface-view.ts`, and `index.html` in the same directory connect C1 to the
   verified Telos DraftStore. The private channel carries only admitted owner input and

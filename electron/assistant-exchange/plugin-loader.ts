@@ -14,6 +14,7 @@ import { createKrProfileSetup } from './kr-profile-setup';
 import type { KrPublicRegistry } from './kr-public-registry';
 import { jcs, sha256 } from './kr-format';
 import type { KrAttestation } from './kr-pair';
+import { installKrProjectionWatch } from './kr-projection-watch';
 import { createKrSession } from './kr-session';
 import type { AssistantRuntime } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
@@ -97,6 +98,7 @@ export const installAssistantPluginEntry = (
         : false;
     },
   );
+  if (ports?.stockPage) installKrProjectionWatch(parent, ports, ports.stockPage);
   installedEntries.add(contents);
 };
 

@@ -149,8 +149,7 @@ export const createAssistantDraftChannel = (
   };
 
   return {
-    requestKr: ((operation: KrDocumentOperation) =>
-      request(operation)) as RequestKrDocument,
+    requestKr: (operation: KrDocumentOperation) => request(operation),
     store: {
       read: async (krRef) =>
         (await prepare())

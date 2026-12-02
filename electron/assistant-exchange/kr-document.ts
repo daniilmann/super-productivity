@@ -44,12 +44,22 @@ export type KrDecisionInput = {
   | { readonly status: 'rejected' | 'deferred' }
 );
 
+export interface KrDocumentHistory {
+  readonly revision: string | null;
+  readonly projection: {
+    readonly incomplete: boolean;
+    readonly history: readonly unknown[];
+    readonly measurements: readonly unknown[];
+  };
+}
+
 type Operation<Name extends string, Args, Reply> = Record<Name, [Args, Reply]>;
 type KrDocumentOperations = Operation<
-  'kr-register-offered',
-  { offer: AssistantOfferedMeasurement },
-  KrOffer
+  'kr-read-history',
+  { proposalId?: string },
+  unknown
 > &
+  Operation<'kr-register-offered', { offer: AssistantOfferedMeasurement }, KrOffer> &
   Operation<
     'kr-can-prepare-approval',
     { proposalId: string; approvedValue: string },

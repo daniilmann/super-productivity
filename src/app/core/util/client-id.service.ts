@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import { Subject } from 'rxjs';
 import { IDBPDatabase, openDB } from 'idb';
 import { OpLog } from '../log';
 import { generateClientId, isValidClientIdFormat } from './generate-client-id';
@@ -47,6 +48,8 @@ export class ClientIdService {
   private _supOpsDb: IDBPDatabase | null = null;
   private _supOpsDbPromise: Promise<IDBPDatabase> | null = null;
   private _cachedClientId: string | null = null;
+  private readonly _cacheCleared = new Subject<void>();
+  readonly cacheCleared$ = this._cacheCleared.asObservable();
 
   /**
    * Loads the client ID. Never throws — returns null on absence OR on a
@@ -129,6 +132,7 @@ export class ClientIdService {
    */
   clearCache(): void {
     this._cachedClientId = null;
+    this._cacheCleared.next();
   }
 
   /**

@@ -20,6 +20,7 @@ import { CURRENT_SCHEMA_VERSION } from '../op-log/persistence/schema-migration.s
 import { ImmediateUploadService } from '../op-log/sync/immediate-upload.service';
 import { OperationWriteFlushService } from '../op-log/sync/operation-write-flush.service';
 import { AssistantCommitHostService } from './assistant-commit-host.service';
+import { AssistantKrDisplayHost } from './assistant-kr-display-host';
 import { checkKrPairing, createKrEvidenceHost } from './assistant-kr-evidence-host';
 import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
 import { AssistantKrLinkProofService } from './assistant-kr-link-proof.service';
@@ -48,6 +49,7 @@ const PREFIX = 'sp-telos:';
 
 @Injectable({ providedIn: 'root' })
 export class AssistantKrDesktopHostService {
+  private readonly _display = inject(AssistantKrDisplayHost);
   private readonly _store = inject(Store);
   private readonly _write = inject(OperationWriteFlushService);
   private readonly _ordinary = inject(PluginUserPersistenceService);
@@ -73,18 +75,18 @@ export class AssistantKrDesktopHostService {
       plannerAssistantKrHost?: KrHostPreload;
     };
     plannerAssistantKrHost?.connect((request, publishStatus) =>
-      this._receive(request, publishStatus),
+      this._display.handles(request)
+        ? this._display.receive(request)
+        : this._receive(request, publishStatus),
     );
   }
-
   private async _receive(
     { documentId, deadline, command }: KrHostEnvelope,
     publishStatus?: (value: KrHostStatus) => void,
   ): Promise<unknown> {
     if (Date.now() >= deadline) return undefined;
-    if (command.operation === 'checkPairing') {
+    if (command.operation === 'checkPairing')
       return checkKrPairing(this._reader, command.authority, deadline);
-    }
     if (command.operation === 'open') return this._open(documentId, deadline, command);
     if (command.operation === 'close' && this._opening === documentId)
       this._opening = undefined;
@@ -178,6 +180,7 @@ export class AssistantKrDesktopHostService {
           publishStatus,
         );
     }
+    return undefined;
   }
 
   private async _open(

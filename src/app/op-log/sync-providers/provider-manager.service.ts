@@ -59,6 +59,9 @@ export class SyncProviderManager {
   /** Counter to detect stale provider activations */
   private _activeProviderSetupId = 0;
 
+  private readonly _epochChanges = new Subject<void>();
+  readonly epochChanges$ = this._epochChanges.asObservable();
+
   /**
    * Monotonic sync epoch (#9074). Bumped whenever the sync target/identity
    * changes underneath in-flight work: an actual provider switch (after the
@@ -88,6 +91,7 @@ export class SyncProviderManager {
 
   bumpSyncEpoch(reason: string): void {
     this._syncEpoch++;
+    this._epochChanges.next();
     SyncLog.log(`SyncProviderManager: sync epoch → ${this._syncEpoch} (${reason})`);
   }
 
@@ -341,6 +345,7 @@ export class SyncProviderManager {
 
     // Notify subscribers (e.g., WrappedProviderService) that config changed
     this._configEpoch++;
+    this._epochChanges.next();
     const isTargetChanged = isSyncTargetChanged(prevCfg, config);
     this._providerConfigChanged$.next({ isTargetChanged });
 
@@ -383,6 +388,7 @@ export class SyncProviderManager {
    */
   notifyProviderTargetChanged(): void {
     this._configEpoch++;
+    this._epochChanges.next();
     this._providerConfigChanged$.next({ isTargetChanged: true });
     this.bumpSyncEpoch('target change (bypass ingress)');
   }
@@ -416,6 +422,7 @@ export class SyncProviderManager {
     // Rotated/revoked credentials invalidate the authority a queued request
     // captured, even though this path emits no providerConfigChanged$.
     this._configEpoch++;
+    this._epochChanges.next();
 
     // Captured at guard time (providers are per-id singletons) — an async
     // registry lookup here would open a window for the active provider to
@@ -467,6 +474,7 @@ export class SyncProviderManager {
     // that observable's doc), so the epoch must be bumped here or work captured
     // against the previous provider would survive the switch.
     this._configEpoch++;
+    this._epochChanges.next();
 
     const prevProviderId = this._activeProviderId$.getValue();
     const setupId = ++this._activeProviderSetupId;

@@ -9,6 +9,8 @@ import {
   listPluginPersistenceKeys,
 } from './util/plugin-persistence-key.util';
 
+const isAssistantEvidence = (id: string): boolean => id.startsWith('sp-telos:assistant-');
+
 /** Reads only applied keys without consulting pending writes or changing the op-log. */
 export const listPluginDataKeys = async (
   store: Store,
@@ -17,7 +19,7 @@ export const listPluginDataKeys = async (
 ): Promise<string[]> => {
   const state = await firstValueFrom(store.select(selectPluginUserDataFeatureState));
   return listPluginPersistenceKeys(
-    state.map((entry) => entry.id),
+    state.map((entry) => entry.id).filter((id) => !isAssistantEvidence(id)),
     pluginId,
     prefix,
   );
@@ -31,6 +33,7 @@ export const loadPluginPersistedData = async (
 ): Promise<string | null> => {
   assertPluginPersistenceKey(key);
   const entityId = composeId(pluginId, key);
+  if (isAssistantEvidence(entityId)) return null;
   try {
     return await persistence.loadPluginUserData(entityId);
   } catch (error) {

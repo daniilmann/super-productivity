@@ -81,6 +81,12 @@ export interface KrRecoveryAttempt {
 
 export interface KrHostOperations {
   open: [{ line: KrLine; authority?: KrReadAuthorityCapture }, boolean];
+  openRead: [{ line: KrLine; authority: KrReadAuthorityCapture }, boolean];
+  readRevision: [unknown, string];
+  confirmRead: [
+    { attemptId: string },
+    { state: 'saved'; serverSeq: number; valueSha256: string },
+  ];
   checkPairing: [{ authority: KrReadAuthorityCapture }, boolean];
   isCurrent: [unknown, boolean];
   observe: [unknown, KrM7Observation];
@@ -109,7 +115,7 @@ export type KrHostCommand =
   | {
       [K in KrHostOperation]: { operation: K } & KrHostOperations[K][0];
     }[KrHostOperation]
-  | { operation: 'close' };
+  | { operation: 'close' | 'closeRead' };
 export interface KrHostEnvelope {
   readonly documentId: string;
   readonly requestId: string;

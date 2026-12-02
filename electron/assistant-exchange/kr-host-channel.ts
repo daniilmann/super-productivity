@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { WebContents, WebFrameMain } from 'electron';
 import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
+import { KR_PROJECTION_SOURCE_CHANGED } from './kr-projection-protocol';
 import { KR_HOST_REPLY, KR_HOST_REQUEST } from './kr-host-protocol';
 import type {
   KrHostCommand,
@@ -24,8 +25,9 @@ const createExchange = (
   frame: WebFrameMain,
   isLive: () => boolean,
 ): {
+  documentId: string;
   exchange: (command: KrHostCommand) => Promise<unknown>;
-  close: (notifyHost: boolean) => void;
+  close: (operation?: 'close' | 'closeRead') => void;
 } => {
   const documentId = randomUUID();
   const pending = new Map<string, (value?: unknown) => void>();
@@ -82,15 +84,16 @@ const createExchange = (
 
   contents.ipc.on(KR_HOST_REPLY, onReply);
   return {
+    documentId,
     exchange,
-    close: (notifyHost: boolean): void => {
+    close: (operation?: 'close' | 'closeRead'): void => {
       if (closed) return;
       closed = true;
       if (!contents.isDestroyed()) contents.ipc.off(KR_HOST_REPLY, onReply);
       for (const finish of pending.values()) finish();
-      if (notifyHost && frameIsCurrent()) {
+      if (operation && frameIsCurrent()) {
         try {
-          send({ operation: 'close' }, randomUUID(), Date.now() + REPLY_TIMEOUT_MS);
+          send({ operation }, randomUUID(), Date.now() + REPLY_TIMEOUT_MS);
         } catch {
           // A destroyed parent document has already lost its local host closure.
         }
@@ -109,7 +112,7 @@ export const checkKrStockPairing = async (
   try {
     return (await channel.exchange({ operation: 'checkPairing', authority })) === true;
   } finally {
-    channel.close(false);
+    channel.close();
   }
 };
 
@@ -119,9 +122,23 @@ export const createKrHostChannel = (
   line: KrLine,
   isLive: () => boolean,
   authority?: KrReadAuthorityCapture,
+  readOnly?: { authority: KrReadAuthorityCapture; changed: () => void },
 ): KrHostChannel => {
   const channel = createExchange(contents, frame, isLive);
-  const opened = channel.exchange({ operation: 'open', line, authority });
+  const sourceChanged = (event: Electron.IpcMainEvent, id: unknown): void => {
+    if (
+      event.sender === contents &&
+      event.senderFrame === frame &&
+      id === channel.documentId
+    )
+      readOnly?.changed();
+  };
+  if (readOnly) contents.ipc.on(KR_PROJECTION_SOURCE_CHANGED, sourceChanged);
+  const opened = channel.exchange(
+    readOnly
+      ? { operation: 'openRead', line, authority: readOnly.authority }
+      : { operation: 'open', line, authority },
+  );
   return {
     request: async <K extends KrHostOperation>(
       command: { operation: K } & KrHostOperations[K][0],
@@ -132,7 +149,9 @@ export const createKrHostChannel = (
         | undefined;
     },
     close: () => {
-      channel.close(true);
+      if (readOnly && !contents.isDestroyed())
+        contents.ipc.off(KR_PROJECTION_SOURCE_CHANGED, sourceChanged);
+      channel.close(readOnly ? 'closeRead' : 'close');
     },
   };
 };

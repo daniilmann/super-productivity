@@ -16,6 +16,8 @@ export type KrEvidenceRequest =
   | { readonly operation: 'check-observation'; readonly observationId: string };
 
 export interface KrVerifiedEvidencePort {
+  revision(): string | null;
+  onRevisionChange(invalidate: () => void): () => void;
   readRegistry(): Promise<KrPublicRegistry | undefined>;
   observe(): Promise<KrM7Observation | undefined>;
   checkObservation(observationId: string): Promise<boolean>;
