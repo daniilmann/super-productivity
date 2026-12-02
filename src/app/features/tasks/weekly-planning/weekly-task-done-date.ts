@@ -17,6 +17,18 @@ export interface WeeklyDoneDateOrigin {
   readonly sequence: number;
 }
 
+export const terminalDatePair = (doneOn: number, cancelled: boolean): DatePair => ({
+  doneOn,
+  wontDoOn: cancelled ? doneOn : null,
+});
+
+export const doneDateChanges = ({
+  accepted,
+}: WeeklyDoneDateOrigin): Pick<Task, 'doneOn' | 'wontDoOn'> => ({
+  doneOn: accepted.doneOn ?? undefined,
+  ...(accepted.wontDoOn !== null && { wontDoOn: accepted.wontDoOn }),
+});
+
 const hasEditIdentity = (edit: WeeklyOperation | undefined): boolean =>
   typeof edit?.clientId === 'string' &&
   edit.clientId.length > 0 &&
@@ -46,17 +58,48 @@ export const getDoneDateOrigin = (task: Task): WeeklyDoneDateOrigin | undefined 
     sequence < 1 ||
     !Number.isSafeInteger(originalDate) ||
     !Number.isSafeInteger(task.doneOn) ||
-    !deepEqual(original, {
-      doneOn: originalDate,
-      wontDoOn: cancelled ? originalDate : null,
-    }) ||
-    !deepEqual(accepted, {
-      doneOn: task.doneOn,
-      wontDoOn: cancelled ? task.doneOn : null,
-    }) ||
+    task.doneOn === undefined ||
+    !deepEqual(original, terminalDatePair(originalDate, cancelled)) ||
+    !deepEqual(accepted, terminalDatePair(task.doneOn, cancelled)) ||
     accepted.wontDoOn !== (task.wontDoOn ?? null)
   ) {
     return undefined;
   }
   return proof;
+};
+
+export const prepareDoneDateOrigin = (
+  task: Task,
+  doneOn: number,
+  edit: WeeklyOperation,
+): WeeklyDoneDateOrigin => {
+  const planning = task.weeklyPlanning;
+  if (!isKnownWeeklyPlanning(planning) || !task.isDone || task.doneOn === undefined) {
+    throw new Error('staleTask');
+  }
+  const previous = getDoneDateOrigin(task);
+  const cancelled = planning.cancellation !== undefined;
+  const original = previous?.original ?? {
+    doneOn: task.doneOn,
+    wontDoOn: task.wontDoOn ?? null,
+  };
+  const origin: WeeklyDoneDateOrigin = {
+    taskId: task.id,
+    revision: planning.revision,
+    original,
+    accepted: terminalDatePair(doneOn, cancelled),
+    edit,
+    sequence: (previous?.sequence ?? 0) + 1,
+  };
+  if (
+    !getDoneDateOrigin({
+      ...task,
+      doneOn,
+      wontDoOn: origin.accepted.wontDoOn ?? undefined,
+      weeklyFieldOrigins: { doneDate: origin },
+    })
+  ) {
+    throw new Error('invalidInput');
+  }
+  return origin;
 };

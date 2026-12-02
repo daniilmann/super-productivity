@@ -6,7 +6,7 @@ import type { Operation } from '../../../op-log/core/operation.types';
 import type { PersistentAction } from '../../../op-log/core/persistent-action.interface';
 import type { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
 import {
-  readWeeklyActiveOutcome,
+  readWeeklyTaskUpdateOutcome,
   WEEKLY_ACTIVE_TASK_UPDATE_ACTION,
 } from './weekly-active-outcome';
 import {
@@ -81,7 +81,7 @@ export const identityForAction = (
   if (action.type === WEEKLY_PROJECT_BATCH_ACTION)
     return readWeeklyBatchIdentity(outcome);
   if (action.type === WEEKLY_ACTIVE_TASK_UPDATE_ACTION) {
-    const { operation, acceptedAtUtc } = readWeeklyActiveOutcome(outcome);
+    const { operation, acceptedAtUtc } = readWeeklyTaskUpdateOutcome(outcome);
     return { ...operation, acceptedAtUtc };
   }
   return undefined;

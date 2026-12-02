@@ -100,6 +100,8 @@ import {
 } from '../../../../plugins/plugin-task-context-menu-registry.service';
 import { PluginTaskContextMenuTarget } from '@super-productivity/plugin-api';
 import { getWontDoChanges } from '../../util/is-wont-do-task';
+import { DialogWeeklyCancelComponent } from '../../weekly-planning/dialog-weekly-cancel.component';
+import { WEEKLY_TASK_WRITE_ENABLED } from '../../weekly-planning/weekly-task-write-gate';
 import { IssueSyncStateService } from '../../../issue/two-way-sync/issue-sync-state.service';
 import { PlainspaceHandoffService } from '../../../issue/providers/plainspace/plainspace-handoff.service';
 import { PlainspaceMember } from '../../../issue/providers/plainspace/plainspace-api.service';
@@ -131,6 +133,7 @@ export class TaskContextMenuInnerComponent implements AfterViewInit, OnDestroy {
   private readonly _datePipe = inject(LocaleDatePipe);
   private readonly _taskService = inject(TaskService);
   private readonly _matDialog = inject(MatDialog);
+  private readonly _weeklyTaskWriteEnabled = inject(WEEKLY_TASK_WRITE_ENABLED);
   private readonly _issueService = inject(IssueService);
   private readonly _elementRef = inject(ElementRef);
   private readonly _snackService = inject(SnackService);
@@ -668,9 +671,13 @@ export class TaskContextMenuInnerComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  // Finishing as won't do still marks the task done; only the reason differs.
   setWontDo(): void {
-    this._taskService.update(this.task.id, getWontDoChanges(Date.now()));
+    const task = this.task;
+    if (this._weeklyTaskWriteEnabled) {
+      this._matDialog.open(DialogWeeklyCancelComponent, { data: task });
+      return;
+    }
+    void this._taskService.update(task.id, getWontDoChanges(Date.now()));
   }
 
   addToMyDay(): void {

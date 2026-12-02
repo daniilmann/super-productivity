@@ -96,6 +96,7 @@ import {
 import { findNextTaskAfterSubtree } from '../../../util/find-adjacent-focusable';
 import { TaskContextMenuComponent } from '../task-context-menu/task-context-menu.component';
 import { isWontDoTask } from '../util/is-wont-do-task';
+import { injectWeeklyDoneDateEdit } from '../weekly-planning/native-weekly-done-date';
 
 @Component({
   selector: 'task-detail-panel',
@@ -146,6 +147,7 @@ export class TaskDetailPanelComponent implements OnInit, AfterViewInit, OnDestro
   private _jiraElectronBridge = inject(JiraElectronBridgeService);
   private _taskRepeatCfgService = inject(TaskRepeatCfgService);
   private _matDialog = inject(MatDialog);
+  private readonly _editWeeklyDoneDate = injectWeeklyDoneDateEdit();
   private _store = inject(Store);
   private readonly _issueSyncState = inject(IssueSyncStateService);
   private _translateService = inject(TranslateService);
@@ -764,18 +766,18 @@ export class TaskDetailPanelComponent implements OnInit, AfterViewInit, OnDestro
   }
 
   editCompleted(): void {
+    const task = this.task();
     const dialogRef = this._matDialog.open(DialogSelectDateTimeComponent, {
       data: {
-        dateTime: this.task().doneOn,
+        dateTime: task.doneOn,
       },
     });
 
     dialogRef.afterClosed().subscribe((doneOn) => {
-      if (typeof doneOn === 'number') {
+      if (typeof doneOn === 'number' && !this._editWeeklyDoneDate(task, doneOn)) {
         // A won't-do task is one whose `wontDoOn` matches its `doneOn`, so a
         // new date moves both; moving `doneOn` alone would complete it.
-        const task = this.task();
-        this.taskService.update(task.id, {
+        void this.taskService.update(task.id, {
           doneOn,
           ...(isWontDoTask(task) && { wontDoOn: doneOn }),
         });

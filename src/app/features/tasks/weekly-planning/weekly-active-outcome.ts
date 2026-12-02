@@ -3,10 +3,17 @@ import { createEquals } from 'typia';
 import { ActionType, OpType, type Operation } from '../../../op-log/core/operation.types';
 import type { Task } from '../task.model';
 import { mergeWeeklyTaskLww } from './weekly-task-merge';
-import type {
-  ActiveWeeklyIntent,
-  prepareWeeklyTransition,
-  WeeklyPlanning,
+import {
+  doneDateChanges,
+  getDoneDateOrigin,
+  terminalDatePair,
+  type WeeklyDoneDateOrigin,
+} from './weekly-task-done-date';
+import {
+  isKnownWeeklyPlanning,
+  type ActiveWeeklyIntent,
+  type prepareWeeklyTransition,
+  type WeeklyPlanning,
 } from './weekly-task-state';
 
 type Transition = Extract<
@@ -14,11 +21,22 @@ type Transition = Extract<
   { ok: true }
 >['value'];
 
-export type WeeklyActiveOutcome = Transition & {
+type WeeklyLifecycleOutcome = Transition & {
   kind: ActiveWeeklyIntent['kind'];
   fields: Transition['fields'] & { weeklyPlanning: WeeklyPlanning };
   reminderCleanup?: { remindAt: boolean; deadlineRemindAt: boolean };
 };
+
+export type WeeklyDoneDateOutcome = Pick<
+  Transition,
+  'taskId' | 'operation' | 'acceptedAtUtc'
+> & {
+  kind: 'editDoneOn';
+  origin: 'manual';
+  fields: { weeklyFieldOrigins: { doneDate: WeeklyDoneDateOrigin } };
+};
+
+export type WeeklyActiveOutcome = WeeklyLifecycleOutcome | WeeklyDoneDateOutcome;
 
 type NativeChanges = Pick<Task, 'isDone' | 'doneOn' | 'wontDoOn'>;
 export const WEEKLY_ACTIVE_TASK_UPDATE_ACTION: string = ActionType.TASK_SHARED_UPDATE;
@@ -27,16 +45,17 @@ export const activeLifecycleChanges = ({
   isDone,
   doneOn,
   wontDoOn,
-}: WeeklyActiveOutcome['fields']): NativeChanges => ({
+}: WeeklyLifecycleOutcome['fields']): NativeChanges => ({
   isDone,
   ...(doneOn !== null && { doneOn }),
   ...(wontDoOn !== null && { wontDoOn }),
 });
 
-const isWeeklyActiveOutcome = createEquals<WeeklyActiveOutcome>();
-const isNativeUpdate = createEquals<{ id: string; changes: NativeChanges }>();
+const isWeeklyLifecycleOutcome = createEquals<WeeklyLifecycleOutcome>();
+const isWeeklyDoneDateOutcome = createEquals<WeeklyDoneDateOutcome>();
+const isNativeUpdate = createEquals<{ id: string; changes: Partial<NativeChanges> }>();
 
-const validTransition = (outcome: WeeklyActiveOutcome): boolean => {
+const validTransition = (outcome: WeeklyLifecycleOutcome): boolean => {
   const { kind, fields, acceptedAtUtc, expectedToken, operation, cutoff } = outcome;
   const { revision, assignment, cancellation, lastAdjustment, lastReturn } =
     fields.weeklyPlanning;
@@ -63,7 +82,7 @@ const validRevision = ({
   operation,
   expectedToken,
   fields,
-}: WeeklyActiveOutcome): boolean => {
+}: WeeklyLifecycleOutcome): boolean => {
   const { rank } = fields.weeklyPlanning.revision;
   const before = expectedToken.revision?.rank;
   if (!Number.isSafeInteger(rank.m) || !Number.isSafeInteger(rank.a)) return false;
@@ -84,8 +103,8 @@ const validRevision = ({
   );
 };
 
-export const readWeeklyActiveOutcome = (value: unknown): WeeklyActiveOutcome => {
-  if (!isWeeklyActiveOutcome(value)) throw new Error('Invalid weekly task outcome');
+export const readWeeklyActiveOutcome = (value: unknown): WeeklyLifecycleOutcome => {
+  if (!isWeeklyLifecycleOutcome(value)) throw new Error('Invalid weekly task outcome');
   const {
     taskId,
     requestId,
@@ -115,6 +134,32 @@ export const readWeeklyActiveOutcome = (value: unknown): WeeklyActiveOutcome => 
   return value;
 };
 
+export const readWeeklyTaskUpdateOutcome = (value: unknown): WeeklyActiveOutcome => {
+  if (!isWeeklyDoneDateOutcome(value)) return readWeeklyActiveOutcome(value);
+  const { taskId, operation, acceptedAtUtc, fields } = value;
+  const { doneDate } = fields.weeklyFieldOrigins;
+  const { original, accepted, revision, edit, sequence } = doneDate;
+  const cancelled = original.wontDoOn !== null;
+  if (
+    !taskId.trim() ||
+    taskId !== doneDate.taskId ||
+    !operation.clientId.trim() ||
+    !operation.opId.trim() ||
+    !deepEqual(operation, edit) ||
+    !Number.isSafeInteger(acceptedAtUtc) ||
+    !Number.isSafeInteger(sequence) ||
+    sequence < 1 ||
+    !Number.isSafeInteger(revision.acceptedAtUtc) ||
+    !deepEqual(original, terminalDatePair(revision.acceptedAtUtc, cancelled)) ||
+    accepted.doneOn === null ||
+    !Number.isSafeInteger(accepted.doneOn) ||
+    !deepEqual(accepted, terminalDatePair(accepted.doneOn, cancelled))
+  ) {
+    throw new Error('Invalid weekly task date outcome');
+  }
+  return value;
+};
+
 export const assertWeeklyActiveOperation = (
   actionType: string,
   payload: Record<string, unknown> | undefined,
@@ -127,9 +172,12 @@ export const assertWeeklyActiveOperation = (
   ) {
     return false;
   }
-  const { taskId, operation, acceptedAtUtc, fields } = readWeeklyActiveOutcome(
-    payload['weeklyOutcome'],
-  );
+  const outcome = readWeeklyTaskUpdateOutcome(payload['weeklyOutcome']);
+  const { taskId, operation, acceptedAtUtc } = outcome;
+  const expectedChanges =
+    outcome.kind === 'editDoneOn'
+      ? doneDateChanges(outcome.fields.weeklyFieldOrigins.doneDate)
+      : activeLifecycleChanges(outcome.fields);
   const task = payload['task'];
   if (
     op.opType !== OpType.Update ||
@@ -141,17 +189,53 @@ export const assertWeeklyActiveOperation = (
     op.timestamp !== acceptedAtUtc ||
     !isNativeUpdate(task) ||
     task.id !== taskId ||
-    !deepEqual(task.changes, activeLifecycleChanges(fields))
+    !deepEqual(task.changes, expectedChanges) ||
+    (outcome.kind === 'editDoneOn' && Object.hasOwn(payload, 'weeklyCommandReceipt'))
   ) {
     throw new Error('Invalid weekly task operation');
   }
   return true;
 };
 
+const mergeDoneDateOutcome = (
+  task: Task,
+  { taskId, fields }: WeeklyDoneDateOutcome,
+): Partial<Task> | undefined => {
+  const { doneDate } = fields.weeklyFieldOrigins;
+  const { weeklyPlanning } = task;
+  if (taskId !== task.id || !isKnownWeeklyPlanning(weeklyPlanning)) return undefined;
+  const changes = doneDateChanges(doneDate);
+  if (
+    !getDoneDateOrigin({
+      ...task,
+      ...changes,
+      wontDoOn: changes.wontDoOn,
+      weeklyFieldOrigins: fields.weeklyFieldOrigins,
+    })
+  )
+    return undefined;
+
+  const result = mergeWeeklyTaskLww(
+    task,
+    { ...changes, isDone: task.isDone, weeklyPlanning, ...fields },
+    'patch',
+  );
+  if ('error' in result) throw new Error(`Weekly task update: ${result.error}`);
+  const { weeklyFieldOrigins } = result.value;
+  if (
+    weeklyFieldOrigins?.doneDate !== doneDate ||
+    task.weeklyFieldOrigins?.doneDate === doneDate
+  )
+    return undefined;
+  return { ...changes, weeklyFieldOrigins };
+};
+
 export const mergeWeeklyActiveOutcome = (
   task: Task,
-  { fields, reminderCleanup }: WeeklyActiveOutcome,
+  outcome: WeeklyActiveOutcome,
 ): Partial<Task> | undefined => {
+  if (outcome.kind === 'editDoneOn') return mergeDoneDateOutcome(task, outcome);
+  const { fields, reminderCleanup } = outcome;
   const result = mergeWeeklyTaskLww(
     task,
     {

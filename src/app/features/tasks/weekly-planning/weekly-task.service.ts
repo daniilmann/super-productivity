@@ -28,6 +28,7 @@ import { getProductWeek } from './week-calendar';
 import {
   activeLifecycleChanges,
   type WeeklyActiveOutcome,
+  type WeeklyDoneDateOutcome,
 } from './weekly-active-outcome';
 import {
   dispatchObservingAutoClose,
@@ -36,6 +37,11 @@ import {
 import { dispatchAndConfirm } from './weekly-batch-capture';
 import type { WeeklyBatchIdentity } from './weekly-batch-outcome';
 import type { WeeklyCommandReceipt } from './weekly-command-receipt';
+import {
+  doneDateChanges,
+  getDoneDateOrigin,
+  prepareDoneDateOrigin,
+} from './weekly-task-done-date';
 import {
   encodeLifecycle,
   getWeeklyOverviewTime,
@@ -175,20 +181,10 @@ export class WeeklyTaskService {
       autoChildren?: readonly Task[];
     },
   ): Promise<void> {
-    const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
-    if (!writeEnabled) throw new Error('Weekly task writes are disabled');
-
-    const store = this._injector.get<Store<RootState>>(Store);
-    const readTask = this._readActiveTask(store, shownTask.id);
-    const shownToken = getWeeklyToken(shownTask, 'active');
-    await this._accept(
-      writeEnabled,
-      () => {
-        const task = readTask();
+    await this._acceptNative(
+      shownTask,
+      (task, store) => {
         if (task.weeklyPlanning === undefined) throw new Error('staleTask');
-        if (!deepEqual(getWeeklyToken(task, 'active'), shownToken)) {
-          throw new Error('staleTask');
-        }
         const autoChildren = options?.autoChildren;
         if (autoChildren && !this._sameAutoCloseChildren(store, task, autoChildren)) {
           throw new Error('staleTask');
@@ -203,13 +199,64 @@ export class WeeklyTaskService {
           autoChildren ? 'auto' : 'manual',
         );
       },
+      options?.observeAutoClose,
+    );
+  }
+
+  async executeNativeCancel(shownTask: Task, reason: string): Promise<void> {
+    await this._acceptNative(shownTask, (task) =>
+      this._prepareActiveLifecycle(task, { kind: 'cancel', reason }),
+    );
+  }
+
+  async executeNativeDoneDateEdit(shownTask: Task, doneOn: number): Promise<void> {
+    const shownOrigin = getDoneDateOrigin(shownTask);
+    await this._acceptNative(shownTask, (task) => {
+      if (!deepEqual(getDoneDateOrigin(task), shownOrigin)) throw new Error('staleTask');
+      return ({ clientId, opId, acceptedAtUtc }) => {
+        const operation = { clientId, opId };
+        const doneDate = prepareDoneDateOrigin(task, doneOn, operation);
+        const weeklyOutcome: WeeklyDoneDateOutcome = {
+          kind: 'editDoneOn',
+          origin: 'manual',
+          taskId: task.id,
+          operation,
+          acceptedAtUtc,
+          fields: { weeklyFieldOrigins: { doneDate } },
+        };
+        return TaskSharedActions.updateTask({
+          task: { id: task.id, changes: doneDateChanges(doneDate) },
+          weeklyOutcome,
+        });
+      };
+    });
+  }
+
+  private async _acceptNative(
+    shownTask: Task,
+    prepare: (task: Task, store: Store<RootState>) => PrepareWeeklyAction | null,
+    observeAutoClose?: ObserveNativeAutoClose,
+  ): Promise<void> {
+    const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
+    const store = this._injector.get<Store<RootState>>(Store);
+    const readTask = this._readActiveTask(store, shownTask.id);
+    const shownToken = getWeeklyToken(shownTask, 'active');
+    await this._accept(
+      writeEnabled,
+      () => {
+        const task = readTask();
+        if (!deepEqual(getWeeklyToken(task, 'active'), shownToken)) {
+          throw new Error('staleTask');
+        }
+        return prepare(task, store);
+      },
       (action) => {
         dispatchObservingAutoClose(
           action,
           (value) => {
             store.dispatch(value);
           },
-          options?.observeAutoClose,
+          observeAutoClose,
         );
       },
       undefined,

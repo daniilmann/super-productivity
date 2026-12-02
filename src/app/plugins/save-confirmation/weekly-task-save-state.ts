@@ -16,7 +16,6 @@ import { selectTaskFeatureState } from '../../features/tasks/store/task.selector
 import {
   assertWeeklyActiveOperation,
   readWeeklyActiveOutcome,
-  type WeeklyActiveOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
@@ -50,7 +49,7 @@ type Evidence = {
   lastSeq: number;
   prunedThrough: number | null;
   entry: OperationLogEntry;
-  outcome: WeeklyActiveOutcome;
+  outcome: ReturnType<typeof readWeeklyActiveOutcome>;
   archived: boolean;
   proof?: WeeklyExactUpload;
 };

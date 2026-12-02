@@ -14,8 +14,10 @@ const cancelAlarm = (slot: string): void => {
 
 export const cancelWeeklyNativeReminders = (
   task: Task | undefined,
-  { fields, reminderCleanup }: WeeklyActiveOutcome,
+  outcome: WeeklyActiveOutcome,
 ): void => {
+  if (outcome.kind === 'editDoneOn') return;
+  const { fields, reminderCleanup } = outcome;
   // The reducer installs this exact planning object only when the outcome wins.
   if (!task || !reminderCleanup || task.weeklyPlanning !== fields.weeklyPlanning) return;
   if (reminderCleanup.remindAt && task.remindAt === undefined) cancelAlarm(task.id);

@@ -1948,7 +1948,10 @@
         "TRACK_TIME": "Start tracking time",
         "TRACK_TIME_STOP": "Pause tracking time",
         "UNSCHEDULE_TASK": "Unschedule task",
-        "UPDATE_ISSUE_DATA": "Update issue data"
+        "UPDATE_ISSUE_DATA": "Update issue data",
+        "WONT_DO_APPLY": "Cancel task",
+        "WONT_DO_QUESTION": "Are there any commitments you need to follow up on? (Optional)",
+        "WONT_DO_REASON": "Reason for cancellation"
       },
       "D_CONFIRM_DELETE": {
         "MSG": "Are you sure you want to delete the task \"{{title}}\"?",
