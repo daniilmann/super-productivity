@@ -276,7 +276,7 @@ export class WorkContextMenuComponent implements OnInit, OnChanges {
     // so every downstream effect (issue sync, reminders, repeat-cfg) and
     // per-entity conflict detection fires naturally. Completion itself is then a
     // plain single-entity project flag flip.
-    await this._applyResolution(resolution, info);
+    if ((await this._applyResolution(resolution, info)) === false) return;
 
     // Recompute after resolution so the stats reflect the final task list.
     let statsInfo = info;
@@ -311,11 +311,11 @@ export class WorkContextMenuComponent implements OnInit, OnChanges {
   private async _applyResolution(
     resolution: ResolveUnfinishedTasksChoice | undefined,
     info: ProjectCompletionInfo,
-  ): Promise<void> {
+  ): Promise<boolean | void> {
     if (resolution === 'inbox') {
-      await this._projectService.moveTasksToInbox(info.topLevelTasksWithUnfinishedWork);
+      return this._projectService.moveTasksToInbox(info.topLevelTasksWithUnfinishedWork);
     } else if (resolution === 'markDone') {
-      await this._projectService.markTasksDone(info.unfinishedTasks);
+      return this._projectService.markTasksDone(info.unfinishedTasks);
     }
   }
 

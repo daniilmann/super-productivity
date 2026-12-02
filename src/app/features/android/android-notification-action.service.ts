@@ -214,7 +214,8 @@ export class AndroidNotificationActionService {
           this._taskService.addTimeSpentAndSync(task, missingMs);
         }
         if (action.type === 'DONE' && !task.isDone) {
-          this._taskService.setDone(task.id);
+          const pending = this._taskService.setDone(task.id);
+          if (pending) await pending;
         }
       }
       await this._operationWriteFlush.flushPendingWrites();

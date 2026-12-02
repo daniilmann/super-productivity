@@ -27,6 +27,7 @@ import { selectAndroidWidgetData } from './android-widget.selectors';
 import { selectTaskEntities } from '../../tasks/store/task.selectors';
 import { Dictionary } from '@ngrx/entity';
 import { Task } from '../../tasks/task.model';
+import { applyTaskLifecyclesInOrder } from '../../tasks/weekly-planning/native-task-lifecycle';
 
 /**
  * Decides which queued widget checkbox taps become setDone()/setUnDone() calls.
@@ -142,33 +143,29 @@ export class AndroidWidgetEffects {
             this._dataInitState.isAllDataLoadedInitially$.pipe(
               first(),
               switchMap(() => this._store.select(selectTaskEntities).pipe(first())),
+              concatMap((taskEntities) => this._drainDoneQueue(taskEntities)),
             ),
           ),
-          tap((taskEntities) => this._drainDoneQueue(taskEntities)),
         ),
       { dispatch: false },
     );
 
-  private _drainDoneQueue(taskEntities: Dictionary<Task>): void {
+  private async _drainDoneQueue(taskEntities: Dictionary<Task>): Promise<void> {
     const queueJson = androidInterface.getWidgetDoneQueue?.();
     if (!queueJson) {
       return;
     }
     const changes = getTaskDoneChangesToApply(queueJson, taskEntities);
-    for (const change of changes) {
-      if (change.isDone) {
-        this._taskService.setDone(change.id);
-      } else {
-        this._taskService.setUnDone(change.id);
-      }
-    }
-    DroidLog.log('Drained widget done queue', { changeCount: changes.length });
+    const count = await applyTaskLifecyclesInOrder(changes, ({ id, isDone }) =>
+      isDone ? this._taskService.setDone(id) : this._taskService.setUnDone(id),
+    );
+    DroidLog.log('Drained widget done queue', { changeCount: count });
 
-    if (changes.length > 0) {
+    if (count > 0) {
       this._snackService.open({
         type: 'SUCCESS',
         msg: T.F.ANDROID.WIDGET_TASKS_UPDATED,
-        translateParams: { count: changes.length },
+        translateParams: { count },
       });
     }
   }

@@ -15,6 +15,7 @@ import {
 } from '../work-context/work-context.model';
 import { MatDialog } from '@angular/material/dialog';
 import { TaskService } from '../tasks/task.service';
+import { applyTaskLifecyclesInOrder } from '../tasks/weekly-planning/native-task-lifecycle';
 import { addSubTask } from '../tasks/store/task.actions';
 import { Task, TaskState } from '../tasks/task.model';
 import { WorkContextService } from '../work-context/work-context.service';
@@ -242,7 +243,7 @@ export class ProjectService {
    * work is actionable again in the Inbox — the move itself keeps isDone.
    * The trailing flush is the bulk-dispatch guard (sync-model Rule #6).
    */
-  async moveTasksToInbox(tasks: Task[]): Promise<void> {
+  async moveTasksToInbox(tasks: Task[]): Promise<boolean | void> {
     for (const task of tasks) {
       const withSubTasks = await firstValueFrom(
         this._taskService.getByIdWithSubTaskData$(task.id),
@@ -253,16 +254,20 @@ export class ProjectService {
       }
       this._taskService.moveToProject(withSubTasks, INBOX_PROJECT.id);
       if (task.isDone) {
-        this._taskService.setUnDone(task.id);
+        const pending = this._taskService.setUnDone(task.id);
+        if (pending && !(await pending)) return false;
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
   /** Mark a project's unfinished tasks done via the normal per-task action. */
-  async markTasksDone(tasks: Task[]): Promise<void> {
-    tasks.forEach((task) => this._taskService.setDone(task.id));
+  async markTasksDone(tasks: Task[]): Promise<boolean | void> {
+    const count = await applyTaskLifecyclesInOrder(tasks, (task) =>
+      this._taskService.setDone(task.id),
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
+    if (count !== tasks.length) return false;
   }
 
   reopen(projectId: string, project?: Pick<Project, 'isHiddenFromMenu'>): void {

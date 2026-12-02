@@ -106,6 +106,7 @@ import { DeletedTaskIssueSidecarService } from '../issue/two-way-sync/deleted-ta
 import { TimeBlockDeleteSidecarService } from '../calendar-integration/time-block/time-block-delete-sidecar.service';
 import { getDeadlineAutoPlanFields } from './util/get-deadline-auto-plan-fields';
 import { TaskTimeSyncService } from './task-time-sync.service';
+import * as nativeLifecycle from './weekly-planning/native-task-lifecycle';
 
 @Injectable({
   providedIn: 'root',
@@ -125,6 +126,7 @@ export class TaskService {
   private readonly _timeBlockDeleteSidecar = inject(TimeBlockDeleteSidecarService);
   private readonly _archiveTaskPromisesById = new Map<string, Promise<void>>();
   private readonly _taskTimeSync = inject(TaskTimeSyncService);
+  private readonly _nativeLifecycle = nativeLifecycle.injectNativeTaskLifecycle();
 
   currentTaskId$: Observable<string | null> = this._store.pipe(
     select(selectCurrentTaskId),
@@ -510,13 +512,22 @@ export class TaskService {
     this._store.dispatch(TaskSharedActions.deleteTasks({ taskIds, tasks }));
   }
 
-  update(id: string, changedFields: Partial<Task>, isIgnoreShortSyntax = false): void {
+  update(
+    id: string,
+    changedFields: Partial<Task>,
+    isIgnoreShortSyntax = false,
+    nativeDone?: boolean,
+  ): Promise<boolean> | undefined {
     if (Object.prototype.hasOwnProperty.call(changedFields, 'timeSpentOnDay')) {
       this._taskTimeSync.flushOne(id);
     }
 
     const entities = this._taskEntities();
     const task = entities[id];
+    if (nativeDone !== undefined) {
+      const weekly = this._nativeLifecycle(task, nativeDone);
+      if (weekly) return weekly;
+    }
     const projectMoveSubTaskIds =
       Object.prototype.hasOwnProperty.call(changedFields, 'projectId') &&
       task &&
@@ -539,6 +550,7 @@ export class TaskService {
         ...(isIgnoreShortSyntax && { isIgnoreShortSyntax }),
       }),
     );
+    return undefined;
   }
 
   updateTags(task: Task, newTagIds: string[]): void {
@@ -1219,36 +1231,21 @@ export class TaskService {
     return this._store.pipe(select(selectTasksByTag, { tagId }));
   }
 
-  setDone(id: string): void {
-    this.update(id, { isDone: true });
+  setDone(id: string): Promise<boolean> | undefined {
+    return this.update(id, { isDone: true }, false, true);
   }
 
   markIssueUpdatesAsRead(id: string): void {
     this.update(id, { issueWasUpdated: false });
   }
 
-  setUnDone(id: string): void {
-    this.update(id, { isDone: false });
+  setUnDone(id: string): Promise<boolean> | undefined {
+    return this.update(id, { isDone: false }, false, false);
   }
 
-  /**
-   * Toggle done state with checkmark animation.
-   * Returns the timeout handle so callers can clear it on destroy.
-   */
-  toggleDoneWithAnimation(
-    taskId: string,
-    isDone: boolean,
-    setAnimation: (animate: boolean) => void,
-  ): number | undefined {
-    if (isDone) {
-      setAnimation(false);
-      this.setUnDone(taskId);
-      return undefined;
-    } else {
-      setAnimation(true);
-      return window.setTimeout(() => this.setDone(taskId), 200);
-    }
-  }
+  readonly toggleDoneWithAnimation = nativeLifecycle.createDoneAnimation((id, isDone) =>
+    isDone ? this.setDone(id) : this.setUnDone(id),
+  );
 
   showSubTasks(id: string): void {
     this.updateUi(id, { _hideSubTasksMode: undefined });

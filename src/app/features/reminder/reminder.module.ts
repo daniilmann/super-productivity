@@ -440,7 +440,8 @@ export class ReminderModule {
       return;
     }
 
-    this._taskService.setDone(taskId);
+    const pending = this._taskService.setDone(taskId);
+    if (pending && !(await pending)) return;
     this._snackService.open({
       type: 'SUCCESS',
       msg: T.NOTIFICATION.TASK_MARKED_DONE,

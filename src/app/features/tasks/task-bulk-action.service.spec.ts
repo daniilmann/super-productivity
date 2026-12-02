@@ -213,6 +213,7 @@ describe('TaskBulkActionService', () => {
       let wasSuppressedDuringLoop = false;
       taskService.setDone.and.callFake(() => {
         wasSuppressedDuringLoop = service.isFeedbackSuppressed();
+        return undefined;
       });
       select([t('a')]);
 
@@ -220,6 +221,25 @@ describe('TaskBulkActionService', () => {
 
       expect(wasSuppressedDuringLoop).toBeTrue();
       expect(service.isFeedbackSuppressed()).toBeFalse();
+    });
+
+    it('waits for each weekly write in order before reporting accepted completions', async () => {
+      let confirm!: (accepted: boolean) => void;
+      const firstWrite = new Promise<boolean>((resolve) => {
+        confirm = resolve;
+      });
+      taskService.setDone.and.returnValues(firstWrite, Promise.resolve(false));
+      select([t('a'), t('b')]);
+      const done = service.markDone();
+      expect(taskService.setDone.calls.allArgs()).toEqual([['a']]);
+      expect(service.isFeedbackSuppressed()).toBeTrue();
+      expect(snackService.open).not.toHaveBeenCalled();
+      confirm(true);
+      await done;
+      expect(taskService.setDone.calls.allArgs()).toEqual([['a'], ['b']]);
+      expect(snackService.open).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ translateParams: { count: 1 } }),
+      );
     });
 
     it('does nothing when everything is already done', async () => {

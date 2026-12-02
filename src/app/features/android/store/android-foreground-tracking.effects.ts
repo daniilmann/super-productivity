@@ -738,8 +738,8 @@ export class AndroidForegroundTrackingEffects {
             DroidLog.log('Done action from notification', { taskId: currentTask!.id });
             // Sync elapsed time and wait for completion
             await this._syncElapsedTimeForTask(currentTask!.id);
-            this._taskService.setDone(currentTask!.id);
-            this._taskService.pauseCurrent();
+            const pending = this._taskService.setDone(currentTask!.id);
+            if (!pending || (await pending)) this._taskService.pauseCurrent();
             // Flush pending operations to IndexedDB to prevent data loss
             await this._flushPendingOperations();
           }),

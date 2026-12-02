@@ -30,6 +30,7 @@ import { truncate } from '../../util/truncate';
 import { remindOptionToMilliseconds } from './util/remind-option-to-milliseconds';
 import { getDeadlineAutoPlanFields } from './util/get-deadline-auto-plan-fields';
 import { playDoneSound } from './util/play-done-sound';
+import { applyTaskLifecyclesInOrder } from './weekly-planning/native-task-lifecycle';
 import {
   getTaskDeleteConfirmData,
   isTaskDeleteConfirmRequired,
@@ -138,11 +139,12 @@ export class TaskBulkActionService {
       return;
     }
     const focusTargetId = this._getFocusTargetAfterRemoval();
-    await this._runSuppressed(() =>
-      tasks.forEach((t) => this._taskService.setDone(t.id)),
+    const count = await this._runSuppressed(() =>
+      applyTaskLifecyclesInOrder(tasks, (t) => this._taskService.setDone(t.id)),
     );
+    if (!count) return;
     await this._playDoneSoundOnce();
-    this._snack('DONE', tasks.length, {}, 'check');
+    this._snack('DONE', count, {}, 'check');
     this._finish(focusTargetId);
   }
 
@@ -153,10 +155,11 @@ export class TaskBulkActionService {
       return;
     }
     const focusTargetId = this._getFocusTargetAfterRemoval();
-    await this._runSuppressed(() =>
-      tasks.forEach((t) => this._taskService.setUnDone(t.id)),
+    const count = await this._runSuppressed(() =>
+      applyTaskLifecyclesInOrder(tasks, (t) => this._taskService.setUnDone(t.id)),
     );
-    this._snack('UNDONE', tasks.length);
+    if (!count) return;
+    this._snack('UNDONE', count);
     this._finish(focusTargetId);
   }
 
@@ -679,11 +682,12 @@ export class TaskBulkActionService {
   }
 
   /** Runs the dispatch loop with per-action feedback suppressed, then flushes. */
-  private async _runSuppressed(loop: () => void): Promise<void> {
+  private async _runSuppressed<T>(loop: () => T | Promise<T>): Promise<T> {
     this._multiSelect.setBulkFeedbackSuppressed(true);
     try {
-      loop();
+      const result = await loop();
       await this._flush();
+      return result;
     } finally {
       this._multiSelect.setBulkFeedbackSuppressed(false);
     }

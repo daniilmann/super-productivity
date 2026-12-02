@@ -1,5 +1,6 @@
 import {
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   ElementRef,
   HostListener,
@@ -18,6 +19,7 @@ import {
 } from '@angular/material/dialog';
 import { Task, TaskWithReminderData } from '../task.model';
 import { TaskService } from '../task.service';
+import { afterTaskLifecycle } from '../weekly-planning/native-task-lifecycle';
 import { BehaviorSubject, combineLatest, Observable, of, Subscription } from 'rxjs';
 import { ReminderService } from '../../reminder/reminder.service';
 import { distinctUntilChanged, first, map, switchMap, takeWhile } from 'rxjs/operators';
@@ -108,6 +110,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   private _globalConfigService = inject(GlobalConfigService);
   private readonly _issueSyncState = inject(IssueSyncStateService);
   private _elementRef = inject(ElementRef);
+  private readonly _changeDetector = inject(ChangeDetectorRef);
   private _dateTimeFormatService = inject(DateTimeFormatService);
   data = inject<{
     reminders: TaskWithReminderData[];
@@ -483,15 +486,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   markSingleAsDone(): void {
     this._subs.add(
       this.tasks$.pipe(first()).subscribe((tasks) => {
-        if (tasks.length === 1) {
-          const task = tasks[0];
-          this._taskService.setDone(task.id);
-          if (task.isDeadlineReminder) {
-            this._clearDeadlineReminder(task);
-          }
-          this._dismissedReminderIds.add(task.id);
-          this._finalizeBulkAction();
-        }
+        if (tasks.length === 1) this.markTaskAsDone(tasks[0]);
       }),
     );
   }
@@ -566,11 +561,13 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   }
 
   markTaskAsDone(task: TaskWithReminderData): void {
-    this._taskService.setDone(task.id);
-    if (task.isDeadlineReminder) {
-      this._clearDeadlineReminder(task);
-    }
-    this._removeTaskFromList(task.id);
+    afterTaskLifecycle(this._setDone(task), () => this._removeTaskFromList(task.id));
+  }
+
+  private _setDone(task: TaskWithReminderData): Promise<boolean> | undefined {
+    const pending = this._taskService.setDone(task.id);
+    if (!pending && task.isDeadlineReminder) this._clearDeadlineReminder(task);
+    return pending;
   }
 
   async markAllAsDone(): Promise<void> {
@@ -580,14 +577,13 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   async markAllTasksAsDone(): Promise<void> {
     this._prepareForBulkAction();
     const tasks = await this._getTasksFromList();
-    tasks.forEach((task) => {
-      this._taskService.setDone(task.id);
-      if (task.isDeadlineReminder) {
-        this._clearDeadlineReminder(task);
-      }
-      this._dismissedReminderIds.add(task.id);
-    });
-    this._finalizeBulkAction();
+    for (const task of tasks) {
+      const pending = this._setDone(task);
+      if (!pending || (await pending)) this._dismissedReminderIds.add(task.id);
+    }
+    this.isDisableControls = tasks.every(({ id }) => this._dismissedReminderIds.has(id));
+    if (this.isDisableControls) this._finalizeBulkAction();
+    else this._changeDetector.markForCheck();
   }
 
   private _reconcileWithStore(tasks: Task[]): void {
