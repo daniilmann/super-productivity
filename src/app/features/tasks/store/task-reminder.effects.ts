@@ -2,7 +2,8 @@ import { inject, Injectable } from '@angular/core';
 import { createEffect, ofType } from '@ngrx/effects';
 import { LOCAL_ACTIONS } from '../../../util/local-actions.token';
 import { TaskSharedActions } from '../../../root-store/meta/task-shared.actions';
-import { concatMap, filter, tap } from 'rxjs/operators';
+import { EMPTY } from 'rxjs';
+import { concatMap, filter, ignoreElements, tap } from 'rxjs/operators';
 import { truncate } from '../../../util/truncate';
 import { devError } from '../../../util/dev-error';
 import { T } from '../../../t.const';
@@ -19,6 +20,7 @@ import { generateNotificationId } from '../../android/android-notification-id.ut
 import { PlannerActions } from '../../planner/store/planner.actions';
 import { TaskLog } from '../../../core/log';
 import { TaskMultiSelectService } from '../task-multi-select.service';
+import { cancelWeeklyNativeReminders } from '../weekly-planning/cancel-weekly-native-reminders';
 
 /**
  * Native alarm slot to cancel for an unschedule-type action. Deadline actions
@@ -103,7 +105,15 @@ export class TaskReminderEffects {
       this._localActions$.pipe(
         ofType(TaskSharedActions.updateTask),
         filter(({ task }) => !!task.changes.isDone),
-        concatMap(({ task }) => this._taskService.getByIdOnce$(task.id as string)),
+        concatMap(({ task, weeklyOutcome }) => {
+          const task$ = this._taskService.getByIdOnce$(task.id as string);
+          if (!weeklyOutcome) return task$;
+          if (!this._isAndroidWebView) return EMPTY;
+          return task$.pipe(
+            tap((current) => cancelWeeklyNativeReminders(current, weeklyOutcome)),
+            ignoreElements(),
+          );
+        }),
         tap((task) => {
           if (task?.remindAt) {
             // On Android, immediately cancel native reminder to prevent notifications

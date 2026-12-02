@@ -162,6 +162,12 @@ export class WeeklyTaskService {
           kind: intent.kind,
           origin: 'manual',
           fields: { ...fields, weeklyPlanning: fields.weeklyPlanning },
+          ...(fields.isDone && {
+            reminderCleanup: {
+              remindAt: typeof task.remindAt === 'number',
+              deadlineRemindAt: typeof task.deadlineRemindAt === 'number',
+            },
+          }),
         };
         return TaskSharedActions.updateTask({
           task: { id: taskId, changes: activeLifecycleChanges(weeklyOutcome.fields) },

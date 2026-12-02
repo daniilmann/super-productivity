@@ -18,6 +18,7 @@ export type WeeklyActiveOutcome = Transition & {
   kind: ActiveWeeklyIntent['kind'];
   origin: 'manual';
   fields: Transition['fields'] & { weeklyPlanning: WeeklyPlanning };
+  reminderCleanup?: { remindAt: boolean; deadlineRemindAt: boolean };
 };
 
 type NativeChanges = Pick<Task, 'isDone' | 'doneOn' | 'wontDoOn'>;
@@ -44,6 +45,7 @@ const validTransition = (outcome: WeeklyActiveOutcome): boolean => {
   return (
     expectedToken.native[0] === (kind === 'reopen') &&
     fields.isDone === isDone &&
+    (outcome.reminderCleanup === undefined || isDone) &&
     fields.doneOn === (isDone ? acceptedAtUtc : null) &&
     fields.wontDoOn === (kind === 'cancel' ? acceptedAtUtc : null) &&
     (kind === 'plan' ? assignment?.assignmentId === operation.opId : !assignment) &&
@@ -126,7 +128,7 @@ export const assertWeeklyActiveOperation = (
 
 export const mergeWeeklyActiveOutcome = (
   task: Task,
-  { fields }: WeeklyActiveOutcome,
+  { fields, reminderCleanup }: WeeklyActiveOutcome,
 ): Partial<Task> | undefined => {
   const result = mergeWeeklyTaskLww(
     task,
@@ -140,5 +142,13 @@ export const mergeWeeklyActiveOutcome = (
   if (!result.ok) throw new Error(`Weekly task update: ${result.error}`);
   const { isDone, doneOn, wontDoOn, weeklyPlanning, weeklyFieldOrigins } = result.value;
   if (weeklyPlanning === task.weeklyPlanning) return undefined;
-  return { isDone, doneOn, wontDoOn, weeklyPlanning, weeklyFieldOrigins };
+  return {
+    isDone,
+    doneOn,
+    wontDoOn,
+    weeklyPlanning,
+    weeklyFieldOrigins,
+    ...(reminderCleanup?.remindAt && { remindAt: undefined }),
+    ...(reminderCleanup?.deadlineRemindAt && { deadlineRemindAt: undefined }),
+  };
 };
