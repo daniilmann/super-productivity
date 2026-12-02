@@ -222,20 +222,26 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   reply adds the head and exact fact digest when the originating host can confirm
   its own commit. An attempt recorded before the origin and account were bound
   can still report its local disposition.
-- Readback can start at a stock encrypted `SYNC_IMPORT` delivered at server position 1.
-  The same scoped read verifies the full payload with the stock E2EE validator
-  and checks that its `pluginUserData` contains no protected Telos records or wipe
-  marker. If the matching original operation is still in the local journal, its
-  plugin data and order must agree. The vector clock metadata supplies no coverage.
-  Skipped positions, later imports and other full-state operations leave readback
-  unconfirmed. Coverage of old or restored snapshots requires an independent
-  binding to the same line and key, snapshot position and digest, exact protected
-  records and operation IDs, and a verified tail through the observed head. The
-  private status reply carries originating-client confirmation only. Historical
-  confirmation for another client requires a trusted producer of the full chain
-  and signer binding before the Telos projection can display it.
-  `assistant-kr-contiguous-read.fork.spec.ts` covers the encrypted first operation,
-  position gaps, later imports and E2EE failures.
+- `src/app/plugins/assistant-kr-authenticated-read.service.ts`,
+  `assistant-kr-authenticated-reader.ts`,
+  `assistant-kr-readback-{format,ports}.ts` and `assistant-kr-stock-read.ts`
+  share the positioned, E2EE-validated history between the originating receipt check
+  and a trusted C1 observation. The observation contains exact protected values and
+  effects, including physical deletions and wipe positions. Other operations carry
+  only position and client identity. Each position binds the original operation ID
+  and SHA-256 of UTF-8 JCS of stock HTTP `op` before decoding. `serverSeq` is part
+  of the position. Stock `receivedAt` and page metadata are outside the digest.
+  The original opaque payload and operation headers are included. Stock E2EE
+  authenticates the payload; the account-bound HTTPS response supplies the headers.
+- A stock `SYNC_IMPORT` at position 1 requires the independently held clean-pairing
+  anchor. It commits to the source position and empty protected inventory. Gaps, missing
+  keys, unknown protected effects and later full-state boundaries leave readback
+  unconfirmed. Pinned Telos supports clean genesis. B3 supplies `KR_READ_AUTHORITY`
+  and native publication and revocation. `bindKrLiveCut` maps SQL coordinates to the
+  authenticated live cut and observed head. `KrOperatorTailPort` specifies the separate
+  authorized native tail reader for B6. B3/B6 supply its verified capture or archive.
+  The Angular specs cover stock pagination, exact canonical bytes, independent
+  stock commitments, protected effects and refusal at unsupported boundaries.
 - `src/app/plugins/assistant-kr-journal-projection.ts` — exact Telos journal and persisted value reading.
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/reply-to-document-bound-call.ts` — binds assistant navigation

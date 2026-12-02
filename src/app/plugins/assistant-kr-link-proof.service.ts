@@ -1,6 +1,5 @@
 import { inject, Injectable } from '@angular/core';
 import { deepEqual } from '@sp/sync-core';
-import { SUPER_SYNC_DEFAULT_BASE_URL } from '@sp/sync-providers/super-sync';
 import type {
   KrExactLink,
   KrLine,
@@ -11,42 +10,18 @@ import { SINGLETON_KEY, STORE_NAMES } from '../op-log/persistence/db-keys.const'
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
 import { decodeStoredEntry } from '../op-log/persistence/operation-log-store-rows';
 import type { StoredOperationLogEntry } from '../op-log/persistence/operation-log-store-rows';
-import type { OperationSyncCapable } from '../op-log/sync-providers/provider.interface';
 import { SyncProviderId } from '../op-log/sync-providers/provider.const';
 import { SyncProviderManager } from '../op-log/sync-providers/provider-manager.service';
-import { pinSuperSyncCursor } from '../op-log/sync-providers/super-sync/assistant-cursor-observation';
 import type { SuperSyncPrivateCfg } from '../op-log/sync-providers/super-sync/super-sync';
-import { WrappedProviderService } from '../op-log/sync-providers/wrapped-provider.service';
-import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
-import { readContiguousKrOps } from './assistant-kr-contiguous-read';
 import {
   exactRemoteLinks,
   invalidatesLocalLinks,
   matchesOwnEntry,
 } from './assistant-kr-exact-links';
 import type { KrLinkValue, KrOwnLink } from './assistant-kr-exact-links';
+import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
 import { ReceiptStore, sha256 } from './save-confirmation/receipt-store';
 import type { Receipt } from './save-confirmation/receipt-store';
-
-const matchesScope = (line: KrLine, config: SuperSyncPrivateCfg | null): boolean => {
-  if (!config?.isEncryptionEnabled || config.accessToken.length > 8192) return false;
-  const url = new URL(config.baseUrl || SUPER_SYNC_DEFAULT_BASE_URL);
-  if (url.protocol !== 'https:' || url.href !== line.httpsOrigin + '/') return false;
-  const claims = config.accessToken
-    .split('.')[1]
-    ?.replaceAll('-', '+')
-    .replaceAll('_', '/');
-  if (!claims) return false;
-  const decoded: unknown = JSON.parse(atob(claims));
-  return (
-    !!decoded &&
-    typeof decoded === 'object' &&
-    'userId' in decoded &&
-    typeof decoded.userId === 'number' &&
-    Number.isSafeInteger(decoded.userId) &&
-    String(decoded.userId) === line.accountId
-  );
-};
 
 export interface KrLinkEvidence {
   readonly clientId: string;
@@ -64,24 +39,10 @@ export class AssistantKrLinkProofService {
   private readonly _opLog = inject(OperationLogStoreService);
   private readonly _receipts = inject(ReceiptStore);
   private readonly _providers = inject(SyncProviderManager);
-  private readonly _wrapped = inject(WrappedProviderService);
-  private readonly _crypto = inject(OperationEncryptionService);
+  private readonly _reader = inject(AssistantKrAuthenticatedReadService);
 
-  async bind(line: KrLine): Promise<(() => boolean) | undefined> {
-    const active = this._providers.getActiveProvider();
-    const epoch = this._providers.syncEpoch;
-    const configEpoch = this._providers.configEpoch;
-    const isCurrent = (): boolean =>
-      active === this._providers.getActiveProvider() &&
-      epoch === this._providers.syncEpoch &&
-      configEpoch === this._providers.configEpoch;
-    if (active?.id !== SyncProviderId.SuperSync) return undefined;
-    try {
-      const config = await this._providers.getProviderConfig(SyncProviderId.SuperSync);
-      return isCurrent() && matchesScope(line, config) ? isCurrent : undefined;
-    } catch {
-      return undefined;
-    }
+  bind(line: KrLine): Promise<(() => boolean) | undefined> {
+    return this._reader.bind(line);
   }
 
   async read(
@@ -108,34 +69,14 @@ export class AssistantKrLinkProofService {
       const links = await this._ownLinks(clientId, values, receipts);
       if (!links || !isBound()) return undefined;
       const config = await this._providers.getProviderConfig(SyncProviderId.SuperSync);
-      const provider = await this._wrapped.getOperationSyncCapable(active, {
-        fenceEpoch: this._providers.syncEpoch,
-      });
-      if (provider?.providerMode !== 'superSyncOps' || !isBound() || !config)
-        return undefined;
-      const key = await provider.getEncryptKey?.();
-      if (!key || key !== config.encryptKey || !isBound()) return undefined;
-
-      // Pin the applied cursor before fetching. It is local catch-up evidence;
-      // the authenticated pages independently establish the account and cut.
-      const applied = await provider.getLastServerSeq();
-      const cursorIsCurrent = pinSuperSyncCursor(active, applied);
-      if (!cursorIsCurrent || applied <= 0) return undefined;
+      if (!config || !isBound()) return undefined;
+      const expected = exactRemoteLinks(links);
+      const history = await this._reader.readOwn(line, isBound, expected);
+      if (!history || !expected.complete() || !history.isCurrent()) return undefined;
       let invalidated = false;
-      const isCurrent = (): boolean => !invalidated && isBound() && cursorIsCurrent();
-      const expected = exactRemoteLinks(
-        links,
-        (ops) => this._crypto.decryptOperations(ops, key),
-        (id) => this._opLog.getOpById(id),
-      );
-      const head = await readContiguousKrOps(provider, isCurrent, expected.verify);
-      if (head !== applied || !expected.complete() || !isCurrent()) return undefined;
-      const refreshHead = async (): Promise<boolean> => {
-        if (!isCurrent()) return false;
-        const ok = await this._sameHead(provider, head).catch(() => false);
-        if (!ok) invalidated = true;
-        return ok && isCurrent();
-      };
+      const isCurrent = (): boolean => !invalidated && history.isCurrent();
+      const refreshHead = async (): Promise<boolean> =>
+        isCurrent() && (await history.refreshHead());
       const prepareLocalCheck = async (): Promise<AssistantEvidenceGuard | undefined> => {
         if (!isCurrent()) return undefined;
         try {
@@ -152,7 +93,7 @@ export class AssistantKrLinkProofService {
       return {
         clientId,
         links: links.map(({ link }) => link),
-        head,
+        head: history.head,
         isCurrent,
         refreshHead,
         prepareLocalCheck,
@@ -160,20 +101,6 @@ export class AssistantKrLinkProofService {
     } catch {
       return undefined;
     }
-  }
-
-  private async _sameHead(
-    provider: OperationSyncCapable,
-    head: number,
-  ): Promise<boolean> {
-    const page = await provider.downloadOps(head, undefined, 1);
-    return (
-      page.latestSeq === head &&
-      !page.gapDetected &&
-      page.snapshotVectorClock === undefined &&
-      !page.hasMore &&
-      page.ops.length === 0
-    );
   }
 
   private async _ownLinks(

@@ -2,21 +2,17 @@ import { deepEqual, extractEntityFromPayload } from '@sp/sync-core';
 import type { KrExactLink } from '../../../electron/assistant-exchange/kr-host-protocol';
 import {
   ActionType,
-  assertValidFullStatePayload,
-  extractFullStateFromPayload,
   isFullStateOpType,
   isMultiEntityPayload,
   OpType,
 } from '../op-log/core/operation.types';
 import type { Operation, OperationLogEntry } from '../op-log/core/operation.types';
-import type { SyncOperation } from '../op-log/sync-providers/provider.interface';
 import { syncOpToOperation } from '../op-log/sync/operation-sync.util';
 import { getOpEntityIds } from '../op-log/util/get-op-entity-ids.util';
-import type { PluginUserDataState } from './plugin-persistence.model';
+import type { KrOwnPageCheck } from './assistant-kr-authenticated-reader';
 import type { Receipt } from './save-confirmation/receipt-store';
 
 const WIPE_ENTITY = 'sp-telos:meta:wipe';
-const PROTECTED_ENTITY_PREFIX = 'sp-telos:assistant-';
 
 export interface KrLinkValue {
   readonly entityId: string;
@@ -81,86 +77,24 @@ export const invalidatesLocalLinks = (
       links.some(({ link }) => key === link.entityId && entry.seq > link.seq),
   );
 
-const initialPluginData = (payload: unknown): PluginUserDataState | undefined => {
-  assertValidFullStatePayload(payload, 'KR initial import');
-  const state = extractFullStateFromPayload(payload);
-  if (
-    'appDataComplete' in payload &&
-    (state === payload || Object.keys(payload).length !== 1)
-  ) {
-    return undefined;
-  }
-  const items = state['pluginUserData'];
-  if (!Array.isArray(items)) return undefined;
-  const seen = new Set<string>();
-  const data: PluginUserDataState = [];
-  for (const item of items as unknown[]) {
-    if (
-      typeof item !== 'object' ||
-      item === null ||
-      Array.isArray(item) ||
-      Object.keys(item).length !== 2 ||
-      !('id' in item) ||
-      typeof item.id !== 'string' ||
-      !item.id ||
-      !('data' in item) ||
-      typeof item.data !== 'string' ||
-      seen.has(item.id) ||
-      item.id === WIPE_ENTITY ||
-      item.id.startsWith(PROTECTED_ENTITY_PREFIX)
-    ) {
-      return undefined;
-    }
-    seen.add(item.id);
-    data.push({ id: item.id, data: item.data });
-  }
-  return data;
-};
-
-const matchesObservedImport = (
-  local: OperationLogEntry,
-  remote: Operation,
-  data: PluginUserDataState,
-  firstOwnSeq: number,
-): boolean =>
-  local.seq < firstOwnSeq &&
-  local.rejectedAt === undefined &&
-  local.reducerRejectedAt === undefined &&
-  (local.source === 'local'
-    ? local.syncedAt !== undefined
-    : local.applicationStatus === 'applied' || local.applicationStatus === undefined) &&
-  local.op.opType === remote.opType &&
-  local.op.clientId === remote.clientId &&
-  local.op.schemaVersion === remote.schemaVersion &&
-  deepEqual(initialPluginData(local.op.payload), data);
-
 export const exactRemoteLinks = (
   own: readonly KrOwnLink[],
-  decrypt: (page: SyncOperation[]) => Promise<SyncOperation[]>,
-  readLocalOp: (id: string) => Promise<OperationLogEntry | undefined>,
-): { verify: (page: SyncOperation[]) => Promise<boolean>; complete: () => boolean } => {
+): KrOwnPageCheck & { complete(): boolean } => {
   const linksById = new Map(own.map((item) => [item.link.opId, item]));
   const verified = new Set<string>();
   const touched = new Set<string>();
-
-  const verify = async (page: SyncOperation[]): Promise<boolean> => {
-    const decoded = await decrypt(page);
-    for (const [index, raw] of decoded.entries()) {
-      const op = syncOpToOperation(raw);
-      if (isFullStateOpType(op.opType)) {
-        const data = initialPluginData(op.payload);
-        if (!data || linksById.has(op.id)) return false;
-        // The source journal may no longer retain the import, even at an applied head.
-        const local = await readLocalOp(op.id);
-        if (local && !matchesObservedImport(local, op, data, own[0].link.seq))
-          return false;
+  const verify: KrOwnPageCheck['verify'] = (page, decodedOwn) => {
+    for (const observed of page) {
+      const awaited = linksById.get(observed.opId);
+      if (observed.kind === 'initial-import') {
+        if (awaited) return false;
         continue;
       }
-      const awaited = linksById.get(op.id);
       if (awaited) {
+        const decoded = decodedOwn.get(observed.opId);
+        if (!decoded || awaited !== own[verified.size]) return false;
+        const op = syncOpToOperation(decoded);
         if (
-          awaited !== own[verified.size] ||
-          page[index]?.isPayloadEncrypted !== true ||
           !hasExactWrapper(op, awaited.link) ||
           op.clientId !== awaited.receipt.clientId ||
           op.schemaVersion !== awaited.op.schemaVersion ||
@@ -172,12 +106,22 @@ export const exactRemoteLinks = (
         verified.add(op.id);
         touched.add(awaited.link.entityId);
         touched.add(WIPE_ENTITY);
-      } else if (touchedKeys(op).some((key) => touched.has(key))) {
+      } else if (
+        observed.changes.some((change) =>
+          touched.has(
+            'sp-telos:' + (change.kind === 'put' ? change.value.key : change.key),
+          ),
+        )
+      ) {
         return false;
       }
     }
     return true;
   };
 
-  return { verify, complete: () => verified.size === own.length };
+  return {
+    opIds: new Set(linksById.keys()),
+    verify,
+    complete: () => verified.size === own.length,
+  };
 };

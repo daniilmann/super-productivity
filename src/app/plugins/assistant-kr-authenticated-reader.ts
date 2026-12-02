@@ -1,0 +1,123 @@
+import { isFullStateOpType } from '../op-log/core/operation.types';
+import type {
+  OperationSyncCapable,
+  SyncOperation,
+} from '../op-log/sync-providers/provider.interface';
+import { readPositionedKrOps } from './assistant-kr-contiguous-read';
+import { isUuid } from './assistant-kr-journal-projection';
+import { krWirePosition, verifyKrInitialStock } from './assistant-kr-readback-format';
+import type {
+  KrInitialStock,
+  KrReadbackLine,
+  KrServerOperation,
+  KrServerReadback,
+} from './assistant-kr-readback-ports';
+import {
+  initialPluginData,
+  readKrStockChanges,
+  readKrStockValues,
+} from './assistant-kr-stock-read';
+
+type Download = Pick<OperationSyncCapable, 'downloadOps'>;
+
+export interface KrOwnPageCheck {
+  readonly opIds: ReadonlySet<string>;
+  verify(
+    page: readonly KrServerOperation[],
+    own: ReadonlyMap<string, SyncOperation>,
+  ): boolean;
+}
+
+export const readAuthenticatedKrHistory = async (
+  provider: Download,
+  context: {
+    readonly line: KrReadbackLine;
+    readonly applied: number;
+    readonly initial?: KrInitialStock;
+    readonly isCurrent: () => boolean;
+    decrypt(ops: SyncOperation[]): Promise<SyncOperation[]>;
+  },
+  checkOwnPage?: KrOwnPageCheck,
+): Promise<KrServerReadback | undefined> => {
+  const { applied, initial, line } = context;
+  if (!Number.isSafeInteger(applied) || applied < 1) return undefined;
+  try {
+    let initialSeen = false;
+    const operations: KrServerOperation[] = [];
+    const head = await readPositionedKrOps(provider, context.isCurrent, async (wire) => {
+      if (
+        wire.some(
+          ({ serverSeq, op }) =>
+            serverSeq > applied ||
+            !isUuid(op.id) ||
+            !op.clientId ||
+            op.isPayloadEncrypted !== true ||
+            typeof op.payload !== 'string',
+        )
+      )
+        return false;
+
+      const positions = await Promise.all(wire.map(krWirePosition));
+      if (!context.isCurrent()) return false;
+      const decoded = await context.decrypt(wire.map(({ op }) => op));
+      if (!context.isCurrent() || decoded.length !== positions.length) return false;
+      const page: KrServerOperation[] = [];
+      for (const [index, op] of decoded.entries()) {
+        const position = positions[index];
+        if (op.id !== position.opId || op.isPayloadEncrypted !== false) return false;
+        if (isFullStateOpType(op.opType)) {
+          const values = await readKrStockValues(initialPluginData(op.payload));
+          if (!(await verifyKrInitialStock(initial, line, position, values)))
+            return false;
+          // The pinned Telos working-reference reader admits only official clean genesis.
+          if (initial?.kind !== 'clean-pairing') return false;
+          initialSeen = true;
+          page.push({ ...position, kind: 'initial-import', encrypted: true, values });
+        } else {
+          page.push({
+            ...position,
+            kind: 'delta',
+            clientId: op.clientId,
+            changes: await readKrStockChanges(op),
+          });
+        }
+        if (!context.isCurrent()) return false;
+      }
+      if (checkOwnPage) {
+        const own = new Map<string, SyncOperation>();
+        for (const [index, op] of decoded.entries()) {
+          const observed = page[index];
+          if (
+            observed.kind === 'delta' &&
+            observed.changes.length &&
+            checkOwnPage.opIds.has(op.id)
+          ) {
+            own.set(op.id, op);
+          }
+        }
+        if (!checkOwnPage.verify(page, own)) return false;
+      }
+      for (const operation of page) operations.push(operation);
+      return true;
+    });
+    if (head !== applied || !!initial !== initialSeen || !context.isCurrent())
+      return undefined;
+    return { line, head, operations };
+  } catch {
+    return undefined;
+  }
+};
+
+export const hasSameKrHead = async (
+  provider: Download,
+  head: number,
+): Promise<boolean> => {
+  const page = await provider.downloadOps(head, undefined, 1);
+  return (
+    page.latestSeq === head &&
+    !page.gapDetected &&
+    page.snapshotVectorClock === undefined &&
+    !page.hasMore &&
+    page.ops.length === 0
+  );
+};

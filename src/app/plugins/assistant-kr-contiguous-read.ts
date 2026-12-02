@@ -6,6 +6,7 @@ import {
 import { ActionType, isFullStateOpType, OpType } from '../op-log/core/operation.types';
 import type {
   OperationSyncCapable,
+  ServerSyncOperation,
   SyncOperation,
 } from '../op-log/sync-providers/provider.interface';
 
@@ -24,11 +25,14 @@ const isInitialImport = (op: SyncOperation): boolean =>
   op.isPayloadEncrypted === true &&
   typeof op.payload === 'string';
 
-/** Snapshot metadata may accompany position 1. The callback verifies the operation. */
-export const readContiguousKrOps = async (
-  provider: OperationSyncCapable,
+export type KrWireRow = Pick<ServerSyncOperation, 'serverSeq' | 'op'>;
+type Download = Pick<OperationSyncCapable, 'downloadOps'>;
+
+/** Snapshot metadata may accompany position 1. Keep the original operation at its position. */
+export const readPositionedKrOps = async (
+  provider: Download,
   isCurrent: () => boolean,
-  verify: (ops: SyncOperation[]) => Promise<boolean>,
+  verify: (ops: KrWireRow[]) => Promise<boolean>,
 ): Promise<number | undefined> => {
   const seen = new Set<string>();
   let cursor = 0;
@@ -51,7 +55,7 @@ export const readContiguousKrOps = async (
     const startsWithImport =
       cursor === 0 && first.serverSeq === 1 && isInitialImport(first.op);
     if (result.snapshotVectorClock !== undefined && !startsWithImport) return undefined;
-    const ops: SyncOperation[] = [];
+    const ops: KrWireRow[] = [];
     for (const { op, serverSeq } of result.ops) {
       if (
         serverSeq !== ++cursor ||
@@ -64,7 +68,7 @@ export const readContiguousKrOps = async (
         return undefined;
       }
       seen.add(op.id);
-      ops.push(op);
+      ops.push({ op, serverSeq });
     }
     const expectsMore = cursor < head;
     if (result.hasMore !== expectsMore || !(await verify(ops)) || !isCurrent()) {
@@ -74,3 +78,10 @@ export const readContiguousKrOps = async (
   }
   return undefined;
 };
+
+export const readContiguousKrOps = (
+  provider: Download,
+  isCurrent: () => boolean,
+  verify: (ops: SyncOperation[]) => Promise<boolean>,
+): Promise<number | undefined> =>
+  readPositionedKrOps(provider, isCurrent, (page) => verify(page.map(({ op }) => op)));
