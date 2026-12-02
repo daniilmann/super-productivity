@@ -17,10 +17,14 @@
     ></script>
     <script
       defer
+      src="./surface-view.js"
+    ></script>
+    <script
+      defer
       src="./renderer.js"
     ></script>
   </head>
-  <body>
+  <body id="assistant-surface">
     <h1>Ассистент Planner</h1>
     <p
       id="status"
@@ -33,7 +37,9 @@
       id="key-result"
       hidden
     >
-      <span id="key-result-label"></span>
+      <span id="key-result-label"
+        >Ключевой результат: <span id="key-result-statement"></span
+      ></span>
       <button
         id="remove-key-result"
         type="button"

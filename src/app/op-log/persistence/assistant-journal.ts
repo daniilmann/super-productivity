@@ -254,34 +254,55 @@ export class AssistantJournal {
     );
   }
 
-  recover(query: AssistantAttemptRecovery): Promise<AssistantAttemptStatus> {
-    const { attemptId, proposalId, scope, offered, decision } = query;
+  recover(
+    queries: readonly AssistantAttemptRecovery[],
+  ): Promise<AssistantAttemptStatus[]> {
     return this._db.transaction(
       [STORE_NAMES.META, STORE_NAMES.CLIENT_ID, STORE_NAMES.OPS],
       'readonly',
-      async (tx) => {
-        const unknown = unknownAssistantAttempt(attemptId);
-        const entry = await findAttempt(tx, attemptId);
-        if (!entry || entry.result.state === 'begin') return unknown;
-        const { plan } = entry;
-        if (
-          plan.proposalId !== proposalId ||
-          !matchesScope(plan, scope) ||
-          plan.httpsOrigin !== scope.httpsOrigin ||
-          plan.accountId !== scope.accountId ||
-          (await tx.get<string>(STORE_NAMES.CLIENT_ID, SINGLETON_KEY)) !== plan.clientId
-        )
-          return unknown;
-        const [hasOffer, hasDecision] = await Promise.all([
-          matchesRecoveryLink(tx, plan.offered, plan.clientId, offered),
-          matchesRecoveryLink(tx, plan.decision, plan.clientId, decision),
-        ]);
-        if (!hasOffer || !hasDecision) return unknown;
-        if (entry.result.state === 'failed' && !(await plannedRowsAreAbsent(tx, plan)))
-          return unknown;
-        return toStatus(entry);
-      },
+      (tx) => Promise.all(queries.map((query) => this._recover(tx, query))),
     );
+  }
+
+  private async _recover(
+    tx: OpLogTx,
+    {
+      attemptId,
+      proposalId,
+      scope,
+      offered,
+      decision,
+      fact,
+      outcome,
+    }: AssistantAttemptRecovery,
+  ): Promise<AssistantAttemptStatus> {
+    const unknown = unknownAssistantAttempt(attemptId);
+    const entry = await findAttempt(tx, attemptId);
+    if (!entry || entry.result.state === 'begin') return unknown;
+    const { plan } = entry;
+    if (
+      plan.proposalId !== proposalId ||
+      !matchesScope(plan, scope) ||
+      plan.httpsOrigin !== scope.httpsOrigin ||
+      plan.accountId !== scope.accountId ||
+      (await tx.get<string>(STORE_NAMES.CLIENT_ID, SINGLETON_KEY)) !== plan.clientId
+    )
+      return unknown;
+    const committed = entry.result.state === 'committed';
+    if (committed ? !fact || !outcome : !!fact || !!outcome) return unknown;
+    const links = [
+      matchesRecoveryLink(tx, plan.offered, plan.clientId, offered),
+      matchesRecoveryLink(tx, plan.decision, plan.clientId, decision),
+    ];
+    if (fact && outcome) {
+      links.push(
+        matchesRecoveryLink(tx, plan.fact, plan.clientId, fact),
+        matchesRecoveryLink(tx, plan.outcome, plan.clientId, outcome),
+      );
+    } else {
+      links.push(plannedRowsAreAbsent(tx, plan));
+    }
+    return (await Promise.all(links)).every(Boolean) ? toStatus(entry) : unknown;
   }
 
   recordRefusal(

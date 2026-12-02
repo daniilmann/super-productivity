@@ -1,12 +1,8 @@
-import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { app } from 'electron';
-import type {
-  AssistantExchangePorts,
-  AssistantRecipient,
-  AssistantScope,
-} from './consent-broker';
+import type { AssistantExchangePorts, AssistantRecipient } from './consent-broker';
 import type { AssistantRuntime } from './host';
 import { jcs, sha256 } from './kr-format';
 import type { KrLine } from './kr-host-protocol';
@@ -23,21 +19,12 @@ interface NativeKeychain {
 }
 
 const getScopeDigest = (
-  scope: Readonly<AssistantScope>,
   recipient: Readonly<AssistantRecipient>,
-): string =>
-  createHash('sha256')
-    .update(
-      JSON.stringify([
-        scope.profileId,
-        scope.generation,
-        recipient.providerId,
-        recipient.model,
-        recipient.url,
-        recipient.method,
-      ]),
-    )
-    .digest('hex');
+  trustBinding?: string,
+): string | undefined =>
+  trustBinding && /^[0-9a-f]{64}$/.test(trustBinding)
+    ? sha256(jcs(['planner-assistant-provider-v2', trustBinding, recipient]))
+    : undefined;
 
 const loadKeychain = (): NativeKeychain | undefined => {
   if (process.platform !== 'darwin' || process.type !== 'browser' || !app.isPackaged) {
@@ -68,8 +55,10 @@ export const createMacAssistantRuntime = <
 
   return {
     ...transport,
-    readCredential: (scope, recipient) => {
-      const bytes = native.readCredential(getScopeDigest(scope, recipient));
+    readCredential: (_scope, recipient, trustBinding) => {
+      const account = getScopeDigest(recipient, trustBinding);
+      if (!account) return Promise.resolve(undefined);
+      const bytes = native.readCredential(account);
       try {
         return Promise.resolve(bytes?.toString('utf8'));
       } finally {
@@ -77,13 +66,13 @@ export const createMacAssistantRuntime = <
       }
     },
     credentialSetup: {
-      confirmPresence: (scope, recipient, signal) =>
+      confirmPresence: (_scope, recipient, signal, trustBinding) =>
         new Promise((resolve) => {
-          if (signal.aborted || attempts.has(signal)) {
+          const account = getScopeDigest(recipient, trustBinding);
+          if (!account || signal.aborted || attempts.has(signal)) {
             resolve(false);
             return;
           }
-          const account = getScopeDigest(scope, recipient);
           const token = native.beginPresence(account, (approved) => {
             resolve(approved);
           });
@@ -102,12 +91,12 @@ export const createMacAssistantRuntime = <
             { once: true },
           );
         }),
-      writeCredential: (scope, recipient, credential, signal) => {
+      writeCredential: (_scope, recipient, credential, signal, trustBinding) => {
         const attempt = attempts.get(signal);
         if (
           signal.aborted ||
           !attempt ||
-          attempt.account !== getScopeDigest(scope, recipient)
+          attempt.account !== getScopeDigest(recipient, trustBinding)
         ) {
           throw new Error('Assistant credential unavailable');
         }

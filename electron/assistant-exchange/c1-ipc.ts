@@ -2,6 +2,8 @@ import type { WebFrameMain } from 'electron';
 import type { AssistantDialogue } from './assistant-dialogue';
 import type { C1Drafts } from './c1-drafts';
 import type { AssistantConsentBroker } from './consent-broker';
+import { isUuid } from './kr-format';
+import { hasOnlyFields } from './dialogue-response';
 import type {
   AssistantC1Api,
   AssistantC1Availability,
@@ -14,6 +16,7 @@ interface C1CommandPorts {
   drafts: C1Drafts;
   recoverMeasurements: (
     sender: WebFrameMain,
+    attemptId?: string,
   ) => ReturnType<AssistantC1Api['recoverMeasurements']>;
   getAvailability: () => Promise<AssistantC1Availability>;
   setCredential: (credential: string) => Promise<boolean>;
@@ -38,14 +41,17 @@ export const createC1Commands = ({
   const preview = (
     sender: WebFrameMain,
     text: string,
-  ): Promise<AssistantC1Preview | undefined> | AssistantC1Preview =>
-    dialogue
-      ? drafts.preview(sender, text)
-      : {
-          preview: drafts.hasKeyResult()
-            ? undefined
-            : broker?.createPreview(sender, text),
-        };
+    transferRef?: string | null,
+  ): Promise<AssistantC1Preview | undefined> | AssistantC1Preview => {
+    if (dialogue) return drafts.preview(sender, text, transferRef);
+    if (transferRef !== undefined) {
+      broker?.revokeCurrentPreview();
+      return {};
+    }
+    return {
+      preview: drafts.hasKeyResult() ? undefined : broker?.createPreview(sender, text),
+    };
+  };
   const handlers = new Map<string, C1Command>([
     ['initialize-draft', withoutArgs(drafts.initialize)],
     ['retry-draft-read', withoutArgs(drafts.retryRead)],
@@ -58,11 +64,34 @@ export const createC1Commands = ({
       }),
     ],
     ['availability', getAvailability],
-    ['recover-measurements', withoutArgs(recoverMeasurements)],
+    [
+      'recover-measurements',
+      (sender, value, hasNoExtra) => {
+        if (!hasNoExtra) return undefined;
+        if (value === undefined) return recoverMeasurements(sender);
+        return isUuid(value) ? recoverMeasurements(sender, value) : undefined;
+      },
+    ],
     ['dialogue', (sender) => dialogue?.getDialogue(sender)],
     [
       'preview',
-      (sender, value) => (typeof value === 'string' ? preview(sender, value) : undefined),
+      (sender, value, hasNoExtra) => {
+        if (!hasNoExtra) return undefined;
+        if (typeof value === 'string') return preview(sender, value);
+        if (
+          hasOnlyFields(value, ['text', 'transferRef']) &&
+          typeof value.text === 'string'
+        ) {
+          return preview(
+            sender,
+            value.text,
+            isUuid(value.transferRef) ? value.transferRef : null,
+          );
+        }
+        drafts.cancel(sender);
+        broker?.revokeCurrentPreview();
+        return undefined;
+      },
     ],
     [
       'cancel',

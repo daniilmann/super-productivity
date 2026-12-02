@@ -2,6 +2,37 @@ import { assistantScope } from './assistant-binding';
 import type { AssistantMeasurementSnapshot } from './measurement-package';
 import type { AssistantScope } from './consent-broker';
 import { hasOnlyFields, isDialogueText } from './dialogue-response';
+import { isKrRef } from './kr-format';
+import { sameSnapshot } from './kr-records';
+
+interface KrTransfer {
+  readonly ref: string;
+  readonly krRef: string;
+  readonly snapshot: AssistantMeasurementSnapshot;
+}
+
+interface KrTransferPort {
+  get: (ref: string) => KrTransfer | undefined;
+  register: (krRef: string, snapshot: AssistantMeasurementSnapshot) => string | undefined;
+  clear: () => void;
+}
+
+export const createKrTransfer = (isLive: () => boolean): KrTransferPort => {
+  let transfer: KrTransfer | undefined;
+  return {
+    get: (ref: string) => (transfer?.ref === ref ? transfer : undefined),
+    register: (krRef: string, snapshot: AssistantMeasurementSnapshot) => {
+      if (!isLive() || !isKrRef(krRef)) return undefined;
+      transfer ??= { ref: randomUUID(), krRef, snapshot };
+      return transfer.krRef === krRef && sameSnapshot(transfer.snapshot, snapshot)
+        ? transfer.ref
+        : undefined;
+    },
+    clear: () => {
+      transfer = undefined;
+    },
+  };
+};
 
 export interface AssistantDraftInput {
   text: string;
@@ -95,6 +126,15 @@ export const readDialogueSources = async (
         return false;
       }
     }
+    if (kind === 'transfer' && krSnapshot) {
+      const parent = parents.length === 1 ? sources.get(parents[0]) : undefined;
+      if (
+        parent?.kind !== 'key-result' ||
+        parent.text !== text ||
+        !sameSnapshot(krSnapshot, parent.krSnapshot)
+      )
+        return false;
+    }
     ancestors.delete(ref);
     sources.set(ref, {
       kind,
@@ -137,3 +177,4 @@ export const matchesDialogueSources = (
   }
   return true;
 };
+import { randomUUID } from 'node:crypto';

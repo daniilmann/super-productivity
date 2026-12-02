@@ -218,9 +218,18 @@ export class AssistantCommitHostService {
     );
   }
 
-  async recover(query: AssistantAttemptRecovery): Promise<AssistantAttemptStatus> {
+  async recover(
+    queries: readonly AssistantAttemptRecovery[],
+    isCurrent: () => boolean,
+  ): Promise<AssistantAttemptStatus[] | undefined> {
     const journal = await this._opLog.assistantJournal();
-    return this._lock.request(LOCK_NAMES.OPERATION_LOG, () => journal.recover(query));
+    return this._lock.request(LOCK_NAMES.OPERATION_LOG, async () => {
+      if (!isCurrent()) return undefined;
+      const results = await journal.recover(queries);
+      // Linearize the list against Angular's projection while the durable cut
+      // is still protected. Neither document IPC nor network runs in this lock.
+      return isCurrent() ? results : undefined;
+    });
   }
 
   /** Caller proves the old executor has stopped. Storage checks both reserved op IDs. */

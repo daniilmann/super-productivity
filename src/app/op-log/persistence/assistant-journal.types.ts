@@ -75,4 +75,6 @@ export interface AssistantAttemptRecovery {
   readonly attemptId: string;
   readonly offered: { readonly entityId: string; readonly wrapper: string };
   readonly decision: { readonly entityId: string; readonly wrapper: string };
+  readonly fact?: AssistantAttemptRecovery['offered'];
+  readonly outcome?: AssistantAttemptRecovery['offered'];
 }

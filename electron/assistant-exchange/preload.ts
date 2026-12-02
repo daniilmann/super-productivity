@@ -26,10 +26,12 @@ const api: AssistantC1Api = {
     ipcRenderer.invoke('assistant-exchange:c1', 'availability') as ReturnType<
       AssistantC1Api['availability']
     >,
-  preview: (text) =>
-    ipcRenderer.invoke('assistant-exchange:c1', 'preview', text) as ReturnType<
-      AssistantC1Api['preview']
-    >,
+  preview: (text, transferRef) =>
+    ipcRenderer.invoke(
+      'assistant-exchange:c1',
+      'preview',
+      transferRef === undefined ? text : { text, transferRef },
+    ) as ReturnType<AssistantC1Api['preview']>,
   cancel: () =>
     ipcRenderer.invoke('assistant-exchange:c1', 'cancel') as ReturnType<
       AssistantC1Api['cancel']
@@ -60,10 +62,12 @@ const api: AssistantC1Api = {
       'measurement-status',
       attemptId,
     ) as ReturnType<AssistantC1Api['measurementStatus']>,
-  recoverMeasurements: () =>
-    ipcRenderer.invoke('assistant-exchange:c1', 'recover-measurements') as ReturnType<
-      AssistantC1Api['recoverMeasurements']
-    >,
+  recoverMeasurements: (attemptId) =>
+    ipcRenderer.invoke(
+      'assistant-exchange:c1',
+      'recover-measurements',
+      attemptId,
+    ) as ReturnType<AssistantC1Api['recoverMeasurements']>,
   setCredential: (credential) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',

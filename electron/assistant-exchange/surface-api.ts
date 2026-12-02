@@ -8,6 +8,7 @@ import type {
   AssistantMeasurementChoice,
   AssistantMeasurementPreview,
   AssistantMeasurementReceipt,
+  AssistantRecoveredMeasurement,
 } from './measurement-package';
 
 export type AssistantC1Availability = AssistantAvailability & {
@@ -27,7 +28,7 @@ export interface AssistantC1Draft {
 
 export interface AssistantC1InitialDraft extends AssistantC1Draft {
   hasDialogue: boolean;
-  selection?: { label?: string };
+  selection?: { label?: string; transferRef?: string };
 }
 
 export interface AssistantC1Preview {
@@ -42,7 +43,10 @@ export interface AssistantC1Api {
   removeKeyResult: () => Promise<void>;
   dialogue: () => Promise<AssistantDialogueView | undefined>;
   availability: () => Promise<AssistantC1Availability | undefined>;
-  preview: (text: string) => Promise<AssistantC1Preview | undefined>;
+  preview: (
+    text: string,
+    transferRef?: string | null,
+  ) => Promise<AssistantC1Preview | undefined>;
   cancel: () => Promise<void>;
   send: (id: string) => Promise<AssistantDialogueStatus | undefined>;
   status: (id: string) => Promise<AssistantDialogueStatus | undefined>;
@@ -55,6 +59,8 @@ export interface AssistantC1Api {
   measurementStatus: (
     attemptId: string,
   ) => Promise<AssistantMeasurementReceipt | undefined>;
-  recoverMeasurements: () => Promise<AssistantMeasurementReceipt[] | undefined>;
+  recoverMeasurements: (
+    attemptId?: string,
+  ) => Promise<AssistantRecoveredMeasurement[] | undefined>;
   setCredential: (credential: string) => Promise<boolean | undefined>;
 }

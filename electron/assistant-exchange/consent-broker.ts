@@ -58,6 +58,7 @@ export interface AssistantExchangePorts {
   readCredential: (
     scope: Readonly<AssistantScope>,
     recipient: Readonly<AssistantRecipient>,
+    trustBinding?: string,
   ) => Promise<string | undefined>;
   serializeTurn: (text: string) => string;
   post: (

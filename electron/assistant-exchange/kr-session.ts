@@ -7,7 +7,7 @@ import type {
 } from './dialogue-api';
 import { createKrCommitFlow } from './kr-commit-flow';
 import type { KrPrepared } from './kr-commit-flow';
-import type { ReadAssistantSource } from './dialogue-provenance';
+import { createKrTransfer, type ReadAssistantSource } from './dialogue-provenance';
 import type { KrDocumentExit, KrOffer, RequestKrDocument } from './kr-document';
 import { fitsRecord, isKrRef, jcs, readRecord, sameRecord, sha256 } from './kr-format';
 import type { KrHostChannel } from './kr-host-channel';
@@ -25,6 +25,7 @@ import type {
   AssistantMeasurementPorts,
   AssistantMeasurementReceipt,
   AssistantMeasurementSnapshot,
+  AssistantRecoveredMeasurement,
 } from './measurement-package';
 
 interface RegisteredOffer {
@@ -44,9 +45,10 @@ interface Attempt {
 
 interface KrSession {
   readonly measurements: AssistantMeasurementPorts;
-  recover: (krRef: string) => Promise<AssistantMeasurementReceipt[] | undefined>;
+  recover: (krRef: string) => Promise<AssistantRecoveredMeasurement[] | undefined>;
   readonly registerOffered: AssistantDialogueRuntime['registerOffered'];
   readonly readSource: ReadAssistantSource;
+  readonly transferRef: ReturnType<typeof createKrTransfer>['register'];
   exit(request: KrDocumentExit): unknown;
   close(): void;
 }
@@ -71,6 +73,7 @@ export const createKrSession = (
   const appending = new Map<string, KrPrepared>();
   const attempts = new Map<string, Attempt>();
   const recovering = new Set<string>();
+  const transfer = createKrTransfer(isLive);
   let recovery: ReturnType<KrSession['recover']> | undefined;
 
   const readSnapshot = (
@@ -83,14 +86,22 @@ export const createKrSession = (
   const readSource: ReadAssistantSource = async (scope, ref) => {
     if (scope.profileId !== line.profileId || scope.generation !== line.generation)
       return undefined;
-    const krSnapshot = await readSnapshot(ref);
-    if (!isLive() || !krSnapshot) return undefined;
+    const source = transfer.get(ref);
+    const krSnapshot = await readSnapshot(source?.krRef ?? ref);
+    if (
+      !isLive() ||
+      !krSnapshot ||
+      (source && !sameSnapshot(source.snapshot, krSnapshot))
+    )
+      return undefined;
     const record = readRecord(krSnapshot.bytes);
     const statement = record?.['statement'];
     if (record?.['kind'] !== 'kr' || typeof statement !== 'string') {
       return undefined;
     }
-    return { kind: 'key-result', text: statement, parentRefs: [], krSnapshot };
+    return source
+      ? { kind: 'transfer', text: statement, parentRefs: [source.krRef], krSnapshot }
+      : { kind: 'key-result', text: statement, parentRefs: [], krSnapshot };
   };
 
   const registerOffered: AssistantDialogueRuntime['registerOffered'] = async (
@@ -390,6 +401,7 @@ export const createKrSession = (
       })),
     registerOffered,
     readSource,
+    transferRef: transfer.register,
     exit,
     close: (): void => {
       owners.clear();
@@ -398,6 +410,7 @@ export const createKrSession = (
       offered.clear();
       attempts.clear();
       recovering.clear();
+      transfer.clear();
       host.close();
     },
   };

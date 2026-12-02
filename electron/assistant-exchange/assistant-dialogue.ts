@@ -183,6 +183,9 @@ export const createAssistantDialogue = (
       !sources ||
       !isCurrent() ||
       (draft.krRef !== undefined && sources.get(draft.krRef)?.kind !== 'key-result') ||
+      (draft.transferRef !== undefined &&
+        (sources.get(draft.transferRef)?.kind !== 'transfer' ||
+          sources.get(draft.transferRef)?.text !== draft.text)) ||
       !history.every((previous) => matchesDialogueSources(previous.sources, sources))
     ) {
       return undefined;

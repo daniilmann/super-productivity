@@ -44,7 +44,7 @@ import {
   readKrSnapshot,
 } from './assistant-kr-journal-projection';
 
-import { readKrRecovery, readKrRecoveryCandidates } from './assistant-kr-recovery';
+import { createKrRecoveryReader } from './assistant-kr-recovery';
 
 const PREFIX = 'sp-telos:';
 
@@ -54,6 +54,7 @@ interface DesktopSession {
   readonly proofs: Map<string, Admission>;
   readonly attempts: Map<string, ActiveAttempt>;
   readonly claimed: Set<string>;
+  readonly recovery: ReturnType<typeof createKrRecoveryReader>;
   isCurrent(): boolean;
 }
 
@@ -117,6 +118,12 @@ export class AssistantKrDesktopHostService {
         proofs: new Map(),
         attempts: new Map(),
         claimed: new Set(),
+        recovery: createKrRecoveryReader(
+          command.line,
+          this._entities,
+          (entityId) => this._ordinary.hasPendingWrite(entityId),
+          (queries, current) => this._commit.recover(queries, current),
+        ),
         isCurrent,
       };
       return true;
@@ -144,18 +151,12 @@ export class AssistantKrDesktopHostService {
       case 'journal':
         return this._journal(command.proposalId, isLive);
       case 'recoveryCandidates':
-        return readKrRecoveryCandidates(
+        return session.recovery.candidates(
           command.krRef,
-          session.line.lineId,
-          this._entities,
           () => isLive() && this._canRead(),
         );
       case 'recover':
-        return readKrRecovery(command, session.line, {
-          raw: (key) => this._raw(key),
-          isCurrent: (exact) => isLive() && this._matches(exact),
-          read: (query) => this._commit.recover(query),
-        });
+        return session.recovery.recover(command, () => isLive() && this._canRead());
       case 'append':
         return this._append(command.append, isLive);
       case 'links':

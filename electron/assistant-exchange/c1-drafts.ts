@@ -3,6 +3,7 @@ import type { AssistantDialogue } from './assistant-dialogue';
 import { readDialogueSources } from './dialogue-provenance';
 import type { ReadAssistantSource } from './dialogue-provenance';
 import type { AssistantScope } from './consent-broker';
+import type { AssistantMeasurementSnapshot } from './measurement-model';
 import type {
   AssistantDraftReadResult,
   AssistantDraftStore,
@@ -24,6 +25,10 @@ interface AssistantMemoryDraft {
 interface C1DraftPorts {
   dialogue?: AssistantDialogue;
   readSource?: ReadAssistantSource;
+  transferRef?: (
+    krRef: string,
+    snapshot: AssistantMeasurementSnapshot,
+  ) => string | undefined;
   scope: Readonly<AssistantScope>;
   krRef?: string;
   store?: AssistantDraftStore;
@@ -37,6 +42,7 @@ export interface C1Drafts {
   preview: (
     sender: WebFrameMain,
     text: string,
+    transferRef?: string | null,
   ) => Promise<AssistantC1Preview | undefined>;
   cancel: (sender: WebFrameMain) => void;
   hasKeyResult: () => boolean;
@@ -47,6 +53,7 @@ export interface C1Drafts {
 export const createC1Drafts = ({
   dialogue,
   readSource,
+  transferRef,
   scope,
   krRef: initialKrRef,
   store,
@@ -55,6 +62,7 @@ export const createC1Drafts = ({
 }: C1DraftPorts): C1Drafts => {
   let krRef = initialKrRef;
   let inputVersion = 0;
+  let internalSource: string | null | undefined;
   let cancelVersion = 0;
   let admitted: { input: AssistantOwnerInput; version: number } | undefined;
   let attemptedRead = false;
@@ -123,7 +131,7 @@ export const createC1Drafts = ({
 
   const selection = async (
     sender: WebFrameMain,
-  ): Promise<{ label?: string } | undefined> => {
+  ): Promise<AssistantC1InitialDraft['selection']> => {
     const selected = krRef;
     if (!selected) {
       return undefined;
@@ -135,7 +143,12 @@ export const createC1Drafts = ({
     if (!isCurrent()) {
       return undefined;
     }
-    return source?.kind === 'key-result' ? { label: source.text } : {};
+    return source?.kind === 'key-result'
+      ? {
+          label: source.text,
+          transferRef: source.krSnapshot && transferRef?.(selected, source.krSnapshot),
+        }
+      : {};
   };
 
   const persist = async (
@@ -167,8 +180,20 @@ export const createC1Drafts = ({
   const preview = async (
     sender: WebFrameMain,
     text: string,
+    pasted?: string | null,
   ): Promise<AssistantC1Preview | undefined> => {
     const version = ++inputVersion;
+    if (pasted !== undefined) {
+      internalSource =
+        internalSource === undefined || internalSource === pasted ? pasted : null;
+    } else if (text === '') {
+      internalSource = undefined;
+    }
+    if (internalSource === null) {
+      dialogue?.cancel(sender);
+      return { warning: getWarning() };
+    }
+    const source = internalSource;
     const cancellation = cancelVersion;
     const isCurrent = (): boolean => isLive(sender) && inputVersion === version;
     const isPreviewCurrent = (): boolean => isCurrent() && cancelVersion === cancellation;
@@ -177,8 +202,13 @@ export const createC1Drafts = ({
       ?.turns.flatMap(({ response, turnId }) =>
         response && !excludedHistory.has(turnId) ? [turnId] : [],
       );
-    const result = await dialogue?.updateDraft(sender, { text, krRef, historyTurnIds });
-    if (result && isPreviewCurrent()) {
+    const result = await dialogue?.updateDraft(sender, {
+      text,
+      krRef,
+      historyTurnIds,
+      transferRef: source,
+    });
+    if (result && isPreviewCurrent() && source === undefined) {
       const input = krRef === undefined ? { text } : { text, krRef };
       const draft = { input, version };
       admitted = draft;

@@ -61,6 +61,11 @@ export interface AssistantMeasurementReceipt {
   };
 }
 
+export interface AssistantRecoveredMeasurement extends AssistantMeasurementReceipt {
+  readonly decidedAt: number;
+  readonly proposedValue: number;
+}
+
 export interface AssistantMeasurementPorts {
   /** Read-only preflight for the exact decision. */
   validateMeasurementChoice?: (

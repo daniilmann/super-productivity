@@ -22,8 +22,9 @@ const c1Turns = getC1Element('dialogue-turns', HTMLElement);
 const c1Draft = getC1Element('draft', HTMLTextAreaElement);
 const c1DraftWarning = getC1Element('draft-warning', HTMLElement);
 const c1DraftAction = getC1Element('draft-action', HTMLButtonElement);
+const c1Surface = getC1Element('assistant-surface', HTMLElement);
 const c1Selection = getC1Element('key-result', HTMLElement);
-const c1SelectionLabel = getC1Element('key-result-label', HTMLElement);
+const c1SelectionStatement = getC1Element('key-result-statement', HTMLElement);
 const c1RemoveKeyResult = getC1Element('remove-key-result', HTMLButtonElement);
 const c1Status = getC1Element('status', HTMLElement);
 const c1Preview = getC1Element('preview', HTMLElement);
@@ -37,43 +38,12 @@ const c1Credential = getC1Element('credential', HTMLInputElement);
 const c1SaveCredential = getC1Element('save-credential', HTMLButtonElement);
 
 const c1Manual = 'Ручная работа доступна в основном окне.';
-const c1Recovery = getC1Element('measurement-recovery', HTMLElement);
-const c1Recovered = getC1Element('recovered-measurements', HTMLElement);
-const c1CheckRecovered = getC1Element('check-recovered-measurements', HTMLButtonElement);
-const c1RecoveryMessages = {
-  failed: 'Измерение не внесено.',
-  unknown: 'Исход предыдущего внесения неизвестен.',
-  committed: 'Измерение записано.',
-  pending: 'Внесение ожидает подтверждения.',
-};
-const c1HasSelection = (): boolean => !c1Selection.hidden;
-
-const recoverC1Measurements = async (recheck = true): Promise<void> => {
-  if (!c1DialogueView || !c1HasSelection() || c1CheckRecovered.disabled) return;
-  c1CheckRecovered.disabled = true;
-  try {
-    const receipts = await c1Api.recoverMeasurements().catch(() => undefined);
-    if (!c1HasSelection()) return;
-    const items = (receipts ?? [{ status: 'unknown' } as const]).map(({ status }) => {
-      const item = document.createElement('li');
-      item.textContent = c1RecoveryMessages[status];
-      return item;
-    });
-    const unknown = !receipts || receipts.some(({ status }) => status === 'unknown');
-    c1Recovered.replaceChildren(...items);
-    c1Recovery.hidden = items.length === 0;
-    c1CheckRecovered.hidden = !unknown;
-    if (unknown && recheck)
-      window.setTimeout(() => void recoverC1Measurements(false), 800);
-  } finally {
-    c1CheckRecovered.disabled = false;
-  }
-};
-
-c1CheckRecovered.addEventListener('click', (event) => {
-  if (event.isTrusted) void recoverC1Measurements(false);
+const { c1SurfaceView } = window as C1SurfaceWindow;
+const c1Recovery = c1SurfaceView?.createRecovery(c1Api, c1Manual, {
+  section: getC1Element('measurement-recovery', HTMLElement),
+  list: getC1Element('recovered-measurements', HTMLElement),
+  check: getC1Element('check-recovered-measurements', HTMLButtonElement),
 });
-
 const { c1DialogueView } = window as C1DialogueWindow;
 const c1Measurements =
   c1DialogueView &&
@@ -117,6 +87,7 @@ let c1Binding: string | undefined;
 let c1HasDialogue = false;
 let c1Warning: C1DraftWarning | undefined;
 let c1PollTimer: ReturnType<typeof setTimeout> | undefined;
+let c1TransferRef: string | undefined;
 
 const showC1Error = (): void => {
   c1Send.disabled = true;
@@ -171,7 +142,7 @@ const showC1Preview = (preview: C1Preview): void => {
   c1Send.disabled = !c1Available;
 };
 
-const prepareC1Preview = async (): Promise<void> => {
+const prepareC1Preview = async (transferRef?: string | null): Promise<void> => {
   const version = ++c1Version;
   const inputVersion = ++c1InputVersion;
   clearC1Preview();
@@ -180,7 +151,7 @@ const prepareC1Preview = async (): Promise<void> => {
   if (c1Warning === 'replace-required') {
     showC1DraftWarning();
   }
-  const result = await c1Api.preview(draft).catch(() => undefined);
+  const result = await c1Api.preview(draft, transferRef).catch(() => undefined);
   if (result && inputVersion === c1InputVersion) {
     showC1DraftWarning(result.warning);
   }
@@ -281,6 +252,15 @@ const scheduleC1Status = (bindingId: string, version: number): void => {
 };
 
 c1Draft.addEventListener('input', () => void prepareC1Preview().catch(showC1Error));
+c1SurfaceView?.bindClipboard({
+  surface: c1Surface,
+  draft: c1Draft,
+  statement: c1SelectionStatement,
+  getTransfer: () => (c1Selection.hidden ? undefined : c1TransferRef),
+  prepare: (ref) => {
+    void prepareC1Preview(ref).catch(showC1Error);
+  },
+});
 c1DraftAction.addEventListener('click', (event) => {
   if (event.isTrusted) {
     void retryC1Draft();
@@ -294,8 +274,8 @@ c1RemoveKeyResult.addEventListener('click', (event) => {
   ++c1InputVersion;
   clearC1Preview();
   c1Selection.hidden = true;
-  c1Recovery.hidden = true;
-  c1Recovered.replaceChildren();
+  c1TransferRef = undefined;
+  c1Recovery?.clear();
   c1Measurements?.clearPreview();
   c1Draft.focus();
   void c1Api
@@ -392,12 +372,10 @@ const initializeC1 = async (): Promise<void> => {
     }
     c1HasDialogue = initial.hasDialogue;
     if (initial.selection) {
-      c1SelectionLabel.textContent =
-        initial.selection.label === undefined
-          ? 'Выбранный ключевой результат недоступен.'
-          : `Ключевой результат: ${initial.selection.label}`;
+      c1TransferRef = initial.selection.transferRef;
+      c1SelectionStatement.textContent = initial.selection.label ?? 'недоступен.';
       c1Selection.hidden = false;
-      void recoverC1Measurements();
+      c1Recovery?.show();
     }
     applyC1Restore(initial, version);
     await refreshC1Availability();

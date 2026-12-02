@@ -144,7 +144,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `e2e/electron/assistant-dialogue.fork.spec.ts` and
   `e2e/electron/assistant-dialogue-test-app.cjs` — Main contract and native C1
   scenario using a synthetic adapter and a test-only parent window.
-- `electron/assistant-exchange/mac-keychain.ts` and `fork/native/mac-keychain.mm` —
+- `electron/assistant-exchange/{credential-setup,mac-keychain}.ts` and
+  `fork/native/mac-keychain.mm` —
   optional macOS main-process Keychain port for the pinned C1 recipient, with system
   presence for credential setup.
   `electron/assistant-post-revocation.fork.test.cjs` covers revocation around POST.
@@ -165,9 +166,14 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   child window, and revokes both documents when either loses its binding. The production
   entry needs a trusted profile source and a pinned archive.
 - `electron/assistant-exchange/draft-channel.ts`, `c1-drafts.ts`, `host.ts`, `surface-api.ts`,
-  `preload.ts`, `renderer.ts`, and `index.html` in the same directory connect C1 to the
+  `preload.ts`, `renderer.ts`, `surface-view.ts`, and `index.html` in the same directory connect C1 to the
   verified Telos DraftStore. The private channel carries only admitted owner input and
   its optional key-result reference. C1 can remove the selected key result in place.
+  C1 clipboard copies carry a private provenance type. Only a selected KR statement
+  can obtain a session-local reference, resolved against the closed document in Main.
+  Internal transfers stay in the current dialogue and are excluded from DraftStore.
+  The native provider credential account uses the full current trust binding,
+  including the verified ZIP digest, signer, SuperSync line and recipient.
   The trusted profile can supply a confirmed wipe boundary for a previous generation.
   `e2e/electron/assistant-draft.fork.spec.ts` checks durability across Electron processes.
 - `fork/release-route.mjs` and `fork/release-route.test.mjs` — tag validation, release routing,
@@ -201,8 +207,11 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   attempt's operation references. The recovery adapters are
   `src/app/plugins/assistant-kr-recovery.ts` and
   `src/app/op-log/persistence/assistant-journal-operations.ts`.
-  Recovery uses the existing journal and displays
-  the local disposition. The journal records a proven transaction abort only
+  Angular holds one immutable projection across the closed-document reads and
+  reads all attempts in one local journal transaction. It rechecks visibility
+  before releasing the journal lock. C1 identifies each local result by the
+  proposed value, decision time and original attempt ID.
+  The journal records a proven transaction abort only
   after the original owner has been consumed and both reserved IDs are absent.
 - `src/app/op-log/sync-providers/super-sync/assistant-cursor-observation.ts` and
   `src/app/plugins/assistant-kr-{contiguous-read,exact-links,readback.service}.ts` —

@@ -9,37 +9,24 @@ import {
   assistantUnavailable,
   createAssistantConsentBroker,
   createAssistantDialogue,
-  getPinnedAssistantRecipient,
-  isSameAssistantRecipient,
   isSameAssistantScope,
 } from './consent-broker';
 import type {
   AssistantExchangePorts,
-  AssistantRecipient,
   AssistantScope,
   AssistantSurface,
 } from './consent-broker';
 import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createC1Drafts } from './c1-drafts';
 import { createC1Commands } from './c1-ipc';
+import {
+  bindAssistantCredentialRead,
+  createAssistantCredentialSetup,
+} from './credential-setup';
+import type { AssistantCredentialSetup } from './credential-setup';
 import type { AssistantDraftStore } from './draft-channel';
-import type { AssistantMeasurementReceipt } from './measurement-model';
-import { createMacAssistantRuntime } from './mac-keychain';
-import type { AssistantC1Availability } from './surface-api';
-
-interface AssistantCredentialSetup {
-  confirmPresence: (
-    scope: Readonly<AssistantScope>,
-    recipient: Readonly<AssistantRecipient>,
-    signal: AbortSignal,
-  ) => Promise<boolean>;
-  writeCredential: (
-    scope: Readonly<AssistantScope>,
-    recipient: Readonly<AssistantRecipient>,
-    credential: string,
-    signal: AbortSignal,
-  ) => void | Promise<void>;
-}
+import type { AssistantMeasurementSnapshot } from './measurement-model';
+import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
 
 export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntime) & {
   credentialSetup?: AssistantCredentialSetup;
@@ -50,7 +37,12 @@ interface AssistantDialogueContext {
   verifiedDocument?: {
     drafts?: AssistantDraftStore;
     runtime?: AssistantRuntime;
-    recover?: (krRef: string) => Promise<AssistantMeasurementReceipt[] | undefined>;
+    getTrustBinding?: () => string | undefined;
+    recover?: (krRef: string) => ReturnType<AssistantC1Api['recoverMeasurements']>;
+    transferRef?: (
+      krRef: string,
+      snapshot: AssistantMeasurementSnapshot,
+    ) => string | undefined;
     revokeKr?: () => void;
   };
 }
@@ -84,6 +76,7 @@ const RESOURCE_URLS = new Set([
   PAGE_URL,
   pathToFileURL(join(__dirname, 'renderer.js')).href,
   pathToFileURL(join(__dirname, 'dialogue-view.js')).href,
+  pathToFileURL(join(__dirname, 'surface-view.js')).href,
   pathToFileURL(join(__dirname, 'surface.css')).href,
 ]);
 
@@ -147,7 +140,12 @@ export const createAssistantExchange = (
     context,
     lifetime,
   ) => {
-    const runtime = context?.verifiedDocument?.runtime ?? defaultRuntime;
+    const verifiedDocument = context?.verifiedDocument;
+    const getTrustBinding = verifiedDocument?.getTrustBinding;
+    const runtime = bindAssistantCredentialRead(
+      verifiedDocument?.runtime ?? defaultRuntime,
+      getTrustBinding,
+    );
     const verifiedScope = getVerifiedScope();
     if (!canOpenAssistant(parent, verifiedScope) || lifetime?.signal.aborted) {
       return false;
@@ -162,7 +160,7 @@ export const createAssistantExchange = (
     const krRef = context?.krRef;
     if (
       lastDraft &&
-      (context?.verifiedDocument ||
+      (verifiedDocument ||
         lastDraft.parent !== parent ||
         lastDraft.parentFrame !== parentFrame ||
         !isSameAssistantScope(lastDraft.scope, scope) ||
@@ -174,12 +172,11 @@ export const createAssistantExchange = (
     let frame: WebFrameMain | undefined;
     let starting = true;
     let revoked = false;
-    let changingCredential: AbortController | undefined;
 
     const markRevoked = (): void => {
       revoked = true;
       frame = undefined;
-      changingCredential?.abort();
+      credentials.cancel();
       dialogue?.revoke();
     };
 
@@ -193,7 +190,11 @@ export const createAssistantExchange = (
 
     const getLiveSurface = (): AssistantSurface | undefined => {
       const currentScope = getVerifiedScope();
-      if (!currentScope || !isSameAssistantScope(scope, currentScope)) {
+      if (
+        !currentScope ||
+        !isSameAssistantScope(scope, currentScope) ||
+        (getTrustBinding && !getTrustBinding())
+      ) {
         markRevoked();
       }
       if (
@@ -213,7 +214,7 @@ export const createAssistantExchange = (
     };
 
     const getAvailableSurface = (): AssistantSurface | undefined =>
-      changingCredential ? undefined : getLiveSurface();
+      credentials.pending() ? undefined : getLiveSurface();
     const dialogue =
       runtime && 'readSource' in runtime
         ? createAssistantDialogue({ ...runtime, getLiveSurface: getAvailableSurface })
@@ -228,10 +229,11 @@ export const createAssistantExchange = (
     const drafts = createC1Drafts({
       dialogue,
       readSource: runtime && 'readSource' in runtime ? runtime.readSource : undefined,
+      transferRef: verifiedDocument?.transferRef,
       scope,
       krRef,
-      store: context?.verifiedDocument?.drafts,
-      memory: context?.verifiedDocument
+      store: verifiedDocument?.drafts,
+      memory: verifiedDocument
         ? undefined
         : {
             restore: lastDraft?.text,
@@ -245,61 +247,40 @@ export const createAssistantExchange = (
       isLive: (sender) => getAvailableSurface()?.senderFrame === sender,
     });
 
-    const setCredential = async (credential: string): Promise<boolean> => {
-      const setup = runtime?.credentialSetup;
-      const recipient = runtime && getPinnedAssistantRecipient(runtime.getRecipient);
-      if (!setup || !recipient || changingCredential || !credential.trim()) {
-        return false;
-      }
-      const attempt = new AbortController();
-      changingCredential = attempt;
-      context?.verifiedDocument?.revokeKr?.();
-      broker?.revokeCurrentPreview();
-      dialogue?.revoke();
-      try {
-        if (!(await setup.confirmPresence({ ...scope }, recipient, attempt.signal))) {
-          return false;
-        }
-        const currentRecipient = getPinnedAssistantRecipient(runtime.getRecipient);
-        if (
-          !getLiveSurface() ||
-          !currentRecipient ||
-          !isSameAssistantRecipient(recipient, currentRecipient) ||
-          attempt.signal.aborted
-        ) {
-          return false;
-        }
-        await setup.writeCredential({ ...scope }, recipient, credential, attempt.signal);
-        return !!getLiveSurface();
-      } catch {
-        return false;
-      } finally {
-        attempt.abort();
-        changingCredential = undefined;
-      }
-    };
+    const credentials = createAssistantCredentialSetup({
+      runtime,
+      scope,
+      getTrustBinding,
+      isLive: () => !!getLiveSurface(),
+      onBegin: () => {
+        verifiedDocument?.revokeKr?.();
+        broker?.revokeCurrentPreview();
+        dialogue?.revoke();
+      },
+    });
 
     const getAvailability = async (): Promise<AssistantC1Availability> => ({
       ...((await (dialogue ?? broker)?.getAvailability()) ??
         assistantUnavailable('adapter-unavailable')),
-      canSetCredential:
-        !!runtime?.credentialSetup && !!getPinnedAssistantRecipient(runtime.getRecipient),
+      canSetCredential: credentials.available(),
     });
 
     const runCommand = createC1Commands({
       dialogue,
       broker,
       drafts,
-      recoverMeasurements: async (sender) => {
-        const recover = context?.verifiedDocument?.recover;
+      recoverMeasurements: async (sender, attemptId) => {
+        const recover = verifiedDocument?.recover;
         if (!krRef || !drafts.hasKeyResult() || !recover) return [];
         const result = await recover(krRef).catch(() => undefined);
-        return getAvailableSurface()?.senderFrame === sender && drafts.hasKeyResult()
+        if (getAvailableSurface()?.senderFrame !== sender || !drafts.hasKeyResult())
+          return [];
+        return !attemptId || result?.some((receipt) => receipt.attemptId === attemptId)
           ? result
-          : [];
+          : undefined;
       },
       getAvailability,
-      setCredential,
+      setCredential: credentials.set,
     });
     contents.ipc.handle(
       'assistant-exchange:c1',
@@ -309,7 +290,7 @@ export const createAssistantExchange = (
           !sender ||
           event.sender !== contents ||
           sender !== getLiveSurface()?.senderFrame ||
-          changingCredential
+          credentials.pending()
         ) {
           return undefined;
         }
@@ -392,9 +373,5 @@ export const createAssistantExchange = (
     },
   };
 };
-
-export const createMacAssistantExchange = (
-  transport: Omit<AssistantExchangePorts, 'readCredential'>,
-): AssistantExchange => createAssistantExchange(createMacAssistantRuntime(transport));
 
 export const assistantExchange = createAssistantExchange();

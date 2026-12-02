@@ -20,7 +20,9 @@ export const isJournalKey = (key: string): boolean =>
     (prefix) => key.startsWith(prefix) && isUuid(key.slice(prefix.length)),
   );
 
-const readJournalHead = (bytes: string): { ver: string; status?: string } | undefined => {
+export const readJournalHead = (
+  bytes: string,
+): { ver: string; status?: string } | undefined => {
   const value: unknown = JSON.parse(bytes);
   if (
     !value ||
