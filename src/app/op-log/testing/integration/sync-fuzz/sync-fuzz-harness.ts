@@ -66,6 +66,7 @@ import {
 } from '../../../../features/tasks/store/task.reducer';
 import {
   freshDeviceField,
+  operationLogSharedFields,
   weeklyDeviceFields,
 } from '../../../../features/tasks/weekly-planning/weekly-sync-fuzz-profile';
 import { timeTrackingFeature } from '../../../../features/time-tracking/store/time-tracking.reducer';
@@ -269,13 +270,7 @@ const STORE_SIGNAL =
  * need no entry; signals, BehaviorSubjects and plain values do.
  */
 const SHARED_FIELDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  OperationLogStoreService: {
-    _adapter: ROUTED,
-    _db: ROUTED,
-    _initPromise: ROUTED,
-    // Its methods close over the routed adapter, without retaining a device or op row.
-    _acknowledgement: ROUTED,
-  },
+  OperationLogStoreService: operationLogSharedFields(ROUTED),
   ArchiveStoreService: { _adapter: ROUTED, _db: ROUTED, _initPromise: ROUTED },
   // The Recently deleted trash is device-local and write-only here: no reducer,
   // sync path or oracle reads it, so devices sharing it changes nothing compared.

@@ -176,7 +176,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/op-log/persistence/weekly-restore-evidence.ts` — binds the complete set of accepted participants to the operation and its SHA-256 digest and scopes local progress to the operation log.
 - `src/app/op-log/persistence/weekly-ops-freshness.ts` — transactional pruning watermark and schema-compatible read through the op-log adapter.
 - `src/app/op-log/persistence/weekly-ops-freshness.service.ts` — installed baseline evidence, weekly admission check and the local cache-write guard.
-- `src/app/features/tasks/weekly-planning/weekly-sync-fuzz-profile.ts` — per-device frontier, installed basis and clock for synthetic test profiles.
+- `src/app/features/tasks/weekly-planning/weekly-sync-fuzz-profile.ts` — per-device frontier, installed basis and clock, and shared store fields routed to the current synthetic device.
 - `src/app/op-log/persistence/weekly-live-projection.ts` — synchronous observation of the reduced action and the normalized task projection.
 - `src/app/op-log/persistence/weekly-restore-archive-transaction.ts` — checks unfinished archive parts and verifies the checkpoint in each part's write transaction. Unresolved participants keep their copies while confirmed removals commit.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`

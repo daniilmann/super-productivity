@@ -12,6 +12,16 @@ export const weeklyDeviceFields = [
   [ServerClock, ['_correction', '_weeklyClock']],
 ] as const;
 
+export const operationLogSharedFields = (
+  routed: string,
+): Readonly<Record<string, string>> => ({
+  _adapter: routed,
+  _db: routed,
+  _initPromise: routed,
+  // Its methods close over the routed adapter, without retaining a device or op row.
+  _acknowledgement: routed,
+});
+
 export const freshDeviceField = (value: unknown): unknown =>
   value instanceof WeeklyClock
     ? new WeeklyClock({ wallNow: Date.now, monotonicNow: () => performance.now() })
