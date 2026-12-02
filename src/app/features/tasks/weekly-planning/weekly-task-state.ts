@@ -6,6 +6,7 @@ import type { WeeklyDoneDateOrigin } from './weekly-task-done-date';
 
 export type WeeklyState = 'cancelled' | 'closed' | 'planned' | 'backlog';
 export type WeeklyOperation = Readonly<{ clientId: string; opId: string }>;
+export type WeeklyPriorityOrigin = WeeklyOperation & Readonly<{ generation?: number }>;
 export type WeeklyRank = Readonly<{
   m: number;
   idM: WeeklyOperation | null;
@@ -39,11 +40,11 @@ export const isKnownWeeklyPlanning = (
 export type WeeklyReturnNotes = Readonly<
   Record<string, Readonly<{ noteId: string; revision: WeeklyOperation; reason: string }>>
 >;
-export type WeeklyFieldOrigins = Readonly<
-  Partial<Record<'title' | 'priority', WeeklyOperation>> & {
-    doneDate?: WeeklyDoneDateOrigin;
-  }
->;
+export type WeeklyFieldOrigins = Readonly<{
+  title?: WeeklyOperation;
+  priority?: WeeklyPriorityOrigin;
+  doneDate?: WeeklyDoneDateOrigin;
+}>;
 
 export interface WeeklyTime {
   nowUtc: number;

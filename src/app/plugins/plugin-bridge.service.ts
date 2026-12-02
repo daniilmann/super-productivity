@@ -912,7 +912,7 @@ export class PluginBridgeService implements OnDestroy {
     }
 
     if (Object.keys(otherUpdates).length > 0) {
-      this._taskService.update(taskId, otherUpdates, !!options?.isIgnoreShortSyntax);
+      await this._taskService.update(taskId, otherUpdates, options?.isIgnoreShortSyntax);
     }
 
     PluginLog.log('PluginBridge: Task updated successfully', { taskId });
@@ -1282,7 +1282,8 @@ export class PluginBridgeService implements OnDestroy {
   }
 
   /**
-   * Batch update tasks in chunks to prevent oversized operation payloads.
+   * Batch update tasks for a project
+   * Large batches are automatically chunked to prevent oversized operation payloads
    */
   async batchUpdateForProject(request: BatchUpdateRequest): Promise<BatchUpdateResult> {
     request = projectBatch.readPublicBatchRequest(request);

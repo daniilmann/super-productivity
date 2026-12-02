@@ -22,10 +22,10 @@ import { LockService } from '../op-log/sync/lock.service';
 type ExecuteActiveWeeklyCommand = (
   command: Extract<
     WeeklyTaskCommand,
-    { kind: Parameters<WeeklyTaskService['executeActiveLifecycle']>[0]['kind'] }
+    { kind: Parameters<WeeklyTaskService['executeActiveCommand']>[0]['kind'] }
   >,
-  admission: Parameters<WeeklyTaskService['executeActiveLifecycle']>[1],
-) => ReturnType<WeeklyTaskService['executeActiveLifecycle']>;
+  admission: Parameters<WeeklyTaskService['executeActiveCommand']>[1],
+) => ReturnType<WeeklyTaskService['executeActiveCommand']>;
 
 interface Reservation {
   readonly fingerprint: Promise<string | undefined>;
@@ -108,7 +108,7 @@ export class WeeklyTaskCommandRegistry {
     enqueue: WeeklyEnqueue,
     isCurrent: () => boolean,
     apply: ExecuteActiveWeeklyCommand = (command, admission) =>
-      this.#tasks.executeActiveLifecycle(command, admission),
+      this.#tasks.executeActiveCommand(command, admission),
   ): Promise<WeeklyIntentReply> {
     requireCurrent(isCurrent);
     const { intent, mode } = readWeeklyIntentRequest(request);
@@ -221,7 +221,6 @@ export class WeeklyTaskCommandRegistry {
     if (previous) throw new UnprovenWeeklyReceipt();
 
     if (
-      command.kind === 'setPriority' ||
       command.kind === 'setReturnReason' ||
       (command.kind === 'reopen' && command.restoreToken !== undefined)
     ) {

@@ -7,7 +7,7 @@ import {
   compareWeeklyRanks,
   hasUnsupportedWeeklyFormat,
   isKnownWeeklyPlanning,
-  type WeeklyOperation,
+  type WeeklyPriorityOrigin,
   type WeeklyRank,
   type WeeklyResult,
   type WeeklyReturnNotes,
@@ -121,7 +121,7 @@ const mergeNotes = (
 type IndependentField = 'title' | 'priority';
 type FieldValue<K extends IndependentField> = {
   value: Task[K];
-  origin: WeeklyOperation | null;
+  origin: WeeklyPriorityOrigin | null;
 };
 
 const fieldValue = <K extends IndependentField>(task: Task, field: K): FieldValue<K> => ({
@@ -136,14 +136,21 @@ const chooseField = <K extends IndependentField>(
   allowLegacyValue: boolean,
   allowOmittedPriority: boolean,
 ): FieldValue<K> => {
-  const origin = candidate.weeklyFieldOrigins?.[field] ?? null;
+  const origin: WeeklyPriorityOrigin | null =
+    candidate.weeklyFieldOrigins?.[field] ?? null;
   const value = candidate[field];
+  const generationOrder =
+    field === 'priority'
+      ? (origin?.generation ?? 0) - (current.origin?.generation ?? 0)
+      : 0;
+  const legacyPriorityClear =
+    field === 'priority' &&
+    origin?.generation === undefined &&
+    (allowOmittedPriority || Object.hasOwn(candidate, field));
   const hasRankedValue =
     origin !== null &&
-    compareOperations(origin, current.origin) > 0 &&
-    (value !== undefined ||
-      (field === 'priority' &&
-        (allowOmittedPriority || Object.hasOwn(candidate, field))));
+    (generationOrder || compareOperations(origin, current.origin)) > 0 &&
+    (value !== undefined || legacyPriorityClear);
   const hasLegacyValue =
     allowLegacyValue && origin === null && current.origin === null && value !== undefined;
   if (!hasRankedValue && !hasLegacyValue) return current;

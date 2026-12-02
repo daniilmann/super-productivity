@@ -29,7 +29,7 @@ export const WEEKLY_TASK_OVERVIEW_METHOD = 'getWeeklyTaskOverview';
 const MAX_TASK_ID_LENGTH = 256;
 const readPermits = new WeakMap<object, () => boolean>();
 
-type ApplyActiveCommand = WeeklyTaskService['executeActiveLifecycle'];
+type ApplyActiveCommand = WeeklyTaskService['executeActiveCommand'];
 type Admission = NonNullable<Parameters<ApplyActiveCommand>[1]>;
 type ForkTaskMethods = {
   applyWeeklyTaskCommand: (
@@ -108,13 +108,13 @@ export const createForkTaskMethods = (
   ) => {
     const admission = permit && permits.get(permit);
     if (!admission?.isCurrent()) throw new Error('weeklyTaskUnavailable');
-    if (command.kind === 'setPriority' || command.kind === 'setReturnReason') {
+    if (command.kind === 'setReturnReason') {
       throw new Error('unsupportedFormat');
     }
     if (permit) permits.delete(permit);
     const { opId } = await injector
       .get(WeeklyTaskService)
-      .executeActiveLifecycle(command, admission);
+      .executeActiveCommand(command, admission);
     return { state: 'accepted', ref: { opId, resultId: admission.receipt.resultId } };
   };
   return {

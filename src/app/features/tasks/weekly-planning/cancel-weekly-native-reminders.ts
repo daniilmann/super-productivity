@@ -16,7 +16,7 @@ export const cancelWeeklyNativeReminders = (
   task: Task | undefined,
   outcome: WeeklyActiveOutcome,
 ): void => {
-  if (outcome.kind === 'editDoneOn') return;
+  if (outcome.kind !== 'close' && outcome.kind !== 'cancel') return;
   const { fields, reminderCleanup } = outcome;
   // The reducer installs this exact planning object only when the outcome wins.
   if (!task || !reminderCleanup || task.weeklyPlanning !== fields.weeklyPlanning) return;

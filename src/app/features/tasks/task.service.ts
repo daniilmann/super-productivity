@@ -106,7 +106,7 @@ import { DeletedTaskIssueSidecarService } from '../issue/two-way-sync/deleted-ta
 import { TimeBlockDeleteSidecarService } from '../calendar-integration/time-block/time-block-delete-sidecar.service';
 import { getDeadlineAutoPlanFields } from './util/get-deadline-auto-plan-fields';
 import { TaskTimeSyncService } from './task-time-sync.service';
-import * as nativeLifecycle from './weekly-planning/native-task-lifecycle';
+import * as native from './weekly-planning/native-task-lifecycle';
 
 @Injectable({
   providedIn: 'root',
@@ -126,8 +126,8 @@ export class TaskService {
   private readonly _timeBlockDeleteSidecar = inject(TimeBlockDeleteSidecarService);
   private readonly _archiveTaskPromisesById = new Map<string, Promise<void>>();
   private readonly _taskTimeSync = inject(TaskTimeSyncService);
-  private readonly _nativeLifecycle = nativeLifecycle.injectNativeTaskLifecycle(
-    (id) => this._taskEntities()[id],
+  private readonly _nativeActions = native.injectNativeTaskActions(() =>
+    this._taskEntities(),
   );
 
   currentTaskId$: Observable<string | null> = this._store.pipe(
@@ -514,40 +514,12 @@ export class TaskService {
     this._store.dispatch(TaskSharedActions.deleteTasks({ taskIds, tasks }));
   }
 
-  update(
-    id: string,
-    changedFields: Partial<Task>,
-    isIgnoreShortSyntax = false,
-  ): Promise<boolean> | undefined {
-    if (Object.prototype.hasOwnProperty.call(changedFields, 'timeSpentOnDay')) {
+  update(id: string, fields: Partial<Task>, skipSyntax = false): native.NativeTaskResult {
+    if (Object.prototype.hasOwnProperty.call(fields, 'timeSpentOnDay')) {
       this._taskTimeSync.flushOne(id);
     }
 
-    const entities = this._taskEntities();
-    const task = entities[id];
-    const projectMoveSubTaskIds =
-      Object.prototype.hasOwnProperty.call(changedFields, 'projectId') &&
-      task &&
-      !task.parentId
-        ? unique([
-            ...task.subTaskIds,
-            ...Object.values(entities)
-              .filter(
-                (candidate): candidate is Task =>
-                  !!candidate && candidate.parentId === id,
-              )
-              .map((subTask) => subTask.id),
-          ])
-        : undefined;
-
-    this._store.dispatch(
-      TaskSharedActions.updateTask({
-        task: { id, changes: changedFields },
-        ...(projectMoveSubTaskIds !== undefined && { projectMoveSubTaskIds }),
-        ...(isIgnoreShortSyntax && { isIgnoreShortSyntax }),
-      }),
-    );
-    return undefined;
+    return this._nativeActions.update(id, fields, skipSyntax);
   }
 
   updateTags(task: Task, newTagIds: string[]): void {
@@ -1228,11 +1200,8 @@ export class TaskService {
     return this._store.pipe(select(selectTasksByTag, { tagId }));
   }
 
-  setDone(
-    id: string,
-    observe?: nativeLifecycle.ObserveNativeAutoClose,
-  ): Promise<boolean> | undefined {
-    return this._nativeLifecycle(id, true, observe);
+  setDone(id: string, observe?: native.ObserveNativeAutoClose): native.NativeTaskResult {
+    return this._nativeActions.setDoneState(id, true, observe);
   }
 
   markIssueUpdatesAsRead(id: string): void {
@@ -1240,10 +1209,10 @@ export class TaskService {
   }
 
   setUnDone(id: string): Promise<boolean> | undefined {
-    return this._nativeLifecycle(id, false);
+    return this._nativeActions.setDoneState(id, false);
   }
 
-  readonly toggleDoneWithAnimation = nativeLifecycle.createDoneAnimation((id, isDone) =>
+  readonly toggleDoneWithAnimation = native.createDoneAnimation((id, isDone) =>
     isDone ? this.setDone(id) : this.setUnDone(id),
   );
 
@@ -1306,7 +1275,7 @@ export class TaskService {
     const state = await this.taskFeatureState$.pipe(first()).toPromise();
     const { entities } = state;
     if (entities[id]) {
-      this.update(id, changedFields);
+      await this.update(id, changedFields);
     } else {
       await this.updateArchiveTask(id, changedFields);
     }

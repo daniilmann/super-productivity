@@ -10,7 +10,7 @@ import type {
   WeeklyTaskTimeStatus,
   WeeklyTaskWriteAvailability,
 } from '@super-productivity/plugin-api';
-import type { Task, TaskArchive, TaskState } from '../task.model';
+import type { Task, TaskArchive, TaskPriority, TaskState } from '../task.model';
 import { getTaskPriority } from '../task-priority.const';
 import { classifyCutoff, getProductWeek } from './week-calendar';
 import { applyAcceptedRestore, planRestore } from './weekly-restore-plan';
@@ -103,6 +103,26 @@ export const encodeLifecycle = (
   );
 };
 
+export const getPriorityTokenFields = (
+  task: Task,
+  location: Location,
+): readonly [
+  string,
+  Location,
+  TaskPriority | null,
+  ReturnType<typeof operationFields>,
+  number,
+] => {
+  const origin = task.weeklyFieldOrigins?.priority;
+  return [
+    task.id,
+    location,
+    getTaskPriority(task.priority),
+    operationFields(origin),
+    origin?.generation ?? 0,
+  ];
+};
+
 const getWriteAvailability = (
   writeEnabled: boolean,
   completeness: WeeklyTaskOverview['completeness'],
@@ -150,18 +170,13 @@ const projectRow = async (
   const planning = isKnownWeeklyPlanning(task.weeklyPlanning)
     ? task.weeklyPlanning
     : undefined;
-  const priority = getTaskPriority(task.priority);
+  const priorityFields = getPriorityTokenFields(task, location);
+  const [, , priority] = priorityFields;
   const lastReturn = projectReturn(task, time);
   const writeAvailability = rowWriteAvailability(task, time, availability);
   const [lifecycleToken, priorityToken] = await Promise.all([
     encodeLifecycle(encode, getWeeklyToken(task, location)),
-    encode(
-      'priority',
-      task.id,
-      location,
-      priority,
-      operationFields(task.weeklyFieldOrigins?.priority),
-    ),
+    encode('priority', ...priorityFields),
   ]);
   const availableActions: WeeklyTaskOverviewAction[] = [];
   if (writeAvailability.available) {

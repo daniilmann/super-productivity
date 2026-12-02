@@ -55,7 +55,8 @@ const outcomeJsonFor = (op: Operation): string | undefined => {
     return undefined;
   try {
     const payload = extractActionPayload(op.payload);
-    if (assertWeeklyActiveOperation(op.actionType, payload, op)) {
+    const outcome = assertWeeklyActiveOperation(op.actionType, payload, op);
+    if (outcome && outcome.origin !== 'native') {
       const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
       if (receipt || !Object.hasOwn(payload, 'weeklyCommandReceipt')) {
         return canonicalOutcome(payload['weeklyOutcome'], receipt);

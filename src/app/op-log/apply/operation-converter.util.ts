@@ -327,10 +327,11 @@ export const convertOpToAction = (
   actionPayload = addLegacyConvertToMainTaskDates(actionType, actionPayload, op);
   actionPayload = addLegacyUnscheduleDate(actionType, actionPayload, op);
   const checkedPayload = isRecord(actionPayload) ? actionPayload : undefined;
-  if (!assertWeeklyActiveOperation(actionType, checkedPayload, op)) {
+  const weeklyUpdate = assertWeeklyActiveOperation(actionType, checkedPayload, op);
+  if (!weeklyUpdate || weeklyUpdate.origin === 'native') {
     actionPayload = addReplaySafeDoneFields(actionType, actionPayload, op);
-    assertWeeklyBatchOperation(actionType, checkedPayload, op);
   }
+  if (!weeklyUpdate) assertWeeklyBatchOperation(actionType, checkedPayload, op);
   actionPayload = stripMalformedConvertToMainTaskParentTagIds(
     actionType,
     actionPayload,

@@ -60,7 +60,7 @@ import {
 } from './task-shared-helpers';
 import { plannerFeatureKey } from '../../../features/planner/store/planner.reducer';
 import {
-  mergeWeeklyActiveOutcome,
+  mergeWeeklyTaskUpdate,
   type WeeklyActiveOutcome,
 } from '../../../features/tasks/weekly-planning/weekly-active-outcome';
 import { blocksUnsupportedWeeklyUpdate } from '../../../features/tasks/weekly-planning/weekly-task-merge';
@@ -822,11 +822,9 @@ const handleUpdateTask = (
     return state;
   }
 
-  if (weeklyOutcome) {
-    const changes = mergeWeeklyActiveOutcome(currentTask, weeklyOutcome);
-    if (!changes) return state;
-    taskUpdate = { id: taskId, changes };
-  }
+  const merged = mergeWeeklyTaskUpdate(currentTask, taskUpdate.changes, weeklyOutcome);
+  if (!merged) return state;
+  taskUpdate = { id: taskId, changes: merged };
 
   let updatedState = state;
   const todayStr = state[appStateFeatureKey]?.todayStr ?? getDbDateStr();
@@ -942,7 +940,9 @@ const handleUpdateTask = (
     ? updateTimeSpentForTask(taskId, timeSpentOnDay, taskState)
     : taskState;
   taskState = updateTimeEstimateForTask(cleanedTaskUpdate, timeEstimate, taskState);
-  if (!weeklyOutcome) taskState = updateDoneOnForTask(cleanedTaskUpdate, taskState);
+  if (!weeklyOutcome || weeklyOutcome.origin === 'native') {
+    taskState = updateDoneOnForTask(cleanedTaskUpdate, taskState);
+  }
   taskState = taskAdapter.updateOne(
     {
       ...cleanedTaskUpdate,

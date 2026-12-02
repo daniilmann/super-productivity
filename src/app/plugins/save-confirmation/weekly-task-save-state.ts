@@ -15,7 +15,8 @@ import { readRestoreArchives } from '../../features/archive/weekly-restore-archi
 import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
 import {
   assertWeeklyActiveOperation,
-  readWeeklyActiveOutcome,
+  isReceiptedWeeklyOutcome,
+  type ReceiptedWeeklyOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
@@ -49,7 +50,7 @@ type Evidence = {
   lastSeq: number;
   prunedThrough: number | null;
   entry: OperationLogEntry;
-  outcome: ReturnType<typeof readWeeklyActiveOutcome>;
+  outcome: ReceiptedWeeklyOutcome;
   archived: boolean;
   proof?: WeeklyExactUpload;
 };
@@ -198,13 +199,13 @@ export class WeeklyTaskSaveState {
 
     const payload = extractActionPayload(entry.op.payload);
     const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
+    const outcome = assertWeeklyActiveOperation(entry.op.actionType, payload, entry.op);
     if (
       receipt?.pluginId !== WEEKLY_TASK_PLUGIN_ID ||
       receipt.resultId !== ref.resultId ||
-      !assertWeeklyActiveOperation(entry.op.actionType, payload, entry.op)
+      !isReceiptedWeeklyOutcome(outcome)
     )
       return undefined;
-    const outcome = readWeeklyActiveOutcome(payload['weeklyOutcome']);
     const [archives, proof] = await Promise.all([
       readRestoreArchives(this._archive),
       this._log.readWeeklyExactUpload(ref.opId),
@@ -243,27 +244,26 @@ export class WeeklyTaskSaveState {
     ) {
       return { state: 'unknown' };
     }
-    const {
-      entry,
-      outcome: { taskId, fields },
-      archived,
-      proof,
-    } = evidence;
+    const { entry, outcome, archived, proof } = evidence;
     if (entry.rejectedAt !== undefined || entry.reducerRejectedAt !== undefined)
       return { state: 'failed' };
     const { entities, isDataLoaded } = this._active();
     if (!isDataLoaded) return { state: 'unknown' };
+    const { taskId } = outcome;
     const task = Object.hasOwn(entities, taskId) ? entities[taskId] : undefined;
     if (!task || archived) return { state: 'superseded' };
     if (task.weeklyPlanning && !isKnownWeeklyPlanning(task.weeklyPlanning))
       return { state: 'unknown' };
-    if (
-      task.isDone !== fields.isDone ||
-      (task.doneOn ?? null) !== fields.doneOn ||
-      (task.wontDoOn ?? null) !== fields.wontDoOn ||
-      !deepEqual(task.weeklyPlanning, fields.weeklyPlanning)
-    )
-      return { state: 'superseded' };
+    const { kind, fields } = outcome;
+    const matches =
+      kind === 'setPriority'
+        ? task.priority === fields.priority &&
+          deepEqual(task.weeklyFieldOrigins?.priority, fields.weeklyFieldOrigins.priority)
+        : task.isDone === fields.isDone &&
+          (task.doneOn ?? null) === fields.doneOn &&
+          (task.wontDoOn ?? null) === fields.wontDoOn &&
+          deepEqual(task.weeklyPlanning, fields.weeklyPlanning);
+    if (!matches) return { state: 'superseded' };
 
     if (proof)
       return { state: 'saved', resultId: ref.resultId, savedAt: proof.confirmedAt };

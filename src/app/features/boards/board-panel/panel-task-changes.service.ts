@@ -14,6 +14,7 @@ import {
 } from '../../project/store/project.actions';
 import { unique } from '../../../util/unique';
 import { TaskBulkActionService } from '../../tasks/task-bulk-action.service';
+import { TaskService } from '../../tasks/task.service';
 import { getCalendarDateForDueDay } from '../boards.util';
 import { dateStrToUtcDate } from '../../../util/date-str-to-utc-date';
 import { getDeadlineAutoPlanFields } from '../../tasks/util/get-deadline-auto-plan-fields';
@@ -67,9 +68,7 @@ export class PanelTaskChangesService {
       ...(changes.priority !== undefined ? { priority: changes.priority } : {}),
     };
     if (Object.keys(updates).length > 0) {
-      this._store.dispatch(
-        TaskSharedActions.updateTask({ task: { id: task.id, changes: updates } }),
-      );
+      await this._injector.get(TaskService).update(task.id, updates);
     }
     if (changes.isUnschedule) {
       this._store.dispatch(

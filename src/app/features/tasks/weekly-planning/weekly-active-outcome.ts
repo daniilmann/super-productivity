@@ -2,6 +2,11 @@ import { deepEqual } from '@sp/sync-core';
 import { createEquals } from 'typia';
 import { ActionType, OpType, type Operation } from '../../../op-log/core/operation.types';
 import type { Task } from '../task.model';
+import {
+  assertPriorityOperation,
+  readPriorityOutcome,
+  type WeeklyPriorityOutcome,
+} from './weekly-priority-outcome';
 import { mergeWeeklyTaskLww } from './weekly-task-merge';
 import {
   doneDateChanges,
@@ -21,7 +26,7 @@ type Transition = Extract<
   { ok: true }
 >['value'];
 
-type WeeklyLifecycleOutcome = Transition & {
+export type WeeklyLifecycleOutcome = Transition & {
   kind: ActiveWeeklyIntent['kind'];
   fields: Transition['fields'] & { weeklyPlanning: WeeklyPlanning };
   reminderCleanup?: { remindAt: boolean; deadlineRemindAt: boolean };
@@ -36,7 +41,15 @@ export type WeeklyDoneDateOutcome = Pick<
   fields: { weeklyFieldOrigins: { doneDate: WeeklyDoneDateOrigin } };
 };
 
-export type WeeklyActiveOutcome = WeeklyLifecycleOutcome | WeeklyDoneDateOutcome;
+export type WeeklyActiveOutcome =
+  | WeeklyLifecycleOutcome
+  | WeeklyDoneDateOutcome
+  | WeeklyPriorityOutcome;
+export type ReceiptedWeeklyOutcome = Extract<WeeklyActiveOutcome, { requestId: string }>;
+
+export const isReceiptedWeeklyOutcome = (
+  outcome: WeeklyActiveOutcome | undefined,
+): outcome is ReceiptedWeeklyOutcome => outcome !== undefined && 'requestId' in outcome;
 
 type NativeChanges = Pick<Task, 'isDone' | 'doneOn' | 'wontDoOn'>;
 export const WEEKLY_ACTIVE_TASK_UPDATE_ACTION: string = ActionType.TASK_SHARED_UPDATE;
@@ -135,6 +148,8 @@ export const readWeeklyActiveOutcome = (value: unknown): WeeklyLifecycleOutcome 
 };
 
 export const readWeeklyTaskUpdateOutcome = (value: unknown): WeeklyActiveOutcome => {
+  const priority = readPriorityOutcome(value);
+  if (priority) return priority;
   if (!isWeeklyDoneDateOutcome(value)) return readWeeklyActiveOutcome(value);
   const { taskId, operation, acceptedAtUtc, fields } = value;
   const { doneDate } = fields.weeklyFieldOrigins;
@@ -164,15 +179,19 @@ export const assertWeeklyActiveOperation = (
   actionType: string,
   payload: Record<string, unknown> | undefined,
   op: Operation,
-): boolean => {
+): WeeklyActiveOutcome | undefined => {
   if (
     actionType !== WEEKLY_ACTIVE_TASK_UPDATE_ACTION ||
     !payload ||
     !Object.hasOwn(payload, 'weeklyOutcome')
   ) {
-    return false;
+    return undefined;
   }
   const outcome = readWeeklyTaskUpdateOutcome(payload['weeklyOutcome']);
+  if (outcome.kind === 'setPriority') {
+    assertPriorityOperation(payload, op, outcome);
+    return outcome;
+  }
   const { taskId, operation, acceptedAtUtc } = outcome;
   const expectedChanges =
     outcome.kind === 'editDoneOn'
@@ -194,7 +213,7 @@ export const assertWeeklyActiveOperation = (
   ) {
     throw new Error('Invalid weekly task operation');
   }
-  return true;
+  return outcome;
 };
 
 const mergeDoneDateOutcome = (
@@ -230,9 +249,9 @@ const mergeDoneDateOutcome = (
   return { ...changes, weeklyFieldOrigins };
 };
 
-export const mergeWeeklyActiveOutcome = (
+const mergeWeeklyActiveOutcome = (
   task: Task,
-  outcome: WeeklyActiveOutcome,
+  outcome: WeeklyLifecycleOutcome | WeeklyDoneDateOutcome,
 ): Partial<Task> | undefined => {
   if (outcome.kind === 'editDoneOn') return mergeDoneDateOutcome(task, outcome);
   const { fields, reminderCleanup } = outcome;
@@ -257,4 +276,29 @@ export const mergeWeeklyActiveOutcome = (
     ...(reminderCleanup?.remindAt && { remindAt: undefined }),
     ...(reminderCleanup?.deadlineRemindAt && { deadlineRemindAt: undefined }),
   };
+};
+
+export const mergeWeeklyTaskUpdate = (
+  task: Task,
+  changes: Partial<Task>,
+  outcome: WeeklyActiveOutcome | undefined,
+): Partial<Task> | undefined => {
+  if (!outcome) {
+    // A native DTO can echo an older value and its origin without writing a revision.
+    if (Object.hasOwn(changes, 'weeklyFieldOrigins')) {
+      changes = { ...changes, weeklyFieldOrigins: task.weeklyFieldOrigins };
+    }
+    if (task.weeklyFieldOrigins?.priority && Object.hasOwn(changes, 'priority')) {
+      return { ...changes, priority: task.priority };
+    }
+    return changes;
+  }
+  if (outcome.kind !== 'setPriority') return mergeWeeklyActiveOutcome(task, outcome);
+  const merged = mergeWeeklyTaskLww(task, outcome.fields, 'patch');
+  if (!merged.ok) throw new Error(`Weekly task update: ${merged.error}`);
+  const { priority, weeklyFieldOrigins } = merged.value;
+  if (outcome.origin === 'native') return { ...changes, priority, weeklyFieldOrigins };
+  return weeklyFieldOrigins?.priority === outcome.fields.weeklyFieldOrigins.priority
+    ? { priority, weeklyFieldOrigins }
+    : undefined;
 };

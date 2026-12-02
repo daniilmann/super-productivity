@@ -3,7 +3,7 @@ import type { ClientIdService } from '../../core/util/client-id.service';
 import type { LockService } from '../sync/lock.service';
 import {
   assertWeeklyActiveOperation,
-  readWeeklyActiveOutcome,
+  isReceiptedWeeklyOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import {
   readWeeklyCommandReceipt,
@@ -41,8 +41,9 @@ const readReceipt = (
   try {
     const payload = extractActionPayload(op.payload);
     const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
-    if (receipt && assertWeeklyActiveOperation(op.actionType, payload, op)) {
-      const { requestId } = readWeeklyActiveOutcome(payload['weeklyOutcome']);
+    const outcome = assertWeeklyActiveOperation(op.actionType, payload, op);
+    if (receipt && isReceiptedWeeklyOutcome(outcome)) {
+      const { requestId } = outcome;
       return { key: JSON.stringify([receipt.pluginId, requestId]), receipt };
     }
   } catch {

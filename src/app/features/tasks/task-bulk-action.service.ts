@@ -607,7 +607,7 @@ export class TaskBulkActionService {
       return;
     }
     await this._runSuppressed(() =>
-      tasks.forEach((t) => this._taskService.update(t.id, { priority })),
+      Promise.all(tasks.map((t) => this._taskService.update(t.id, { priority }))),
     );
     if (priority) {
       this._snack(

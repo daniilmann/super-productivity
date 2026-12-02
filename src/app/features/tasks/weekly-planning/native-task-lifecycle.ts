@@ -14,9 +14,10 @@ import type { Task } from '../task.model';
 import { getWeeklyToken } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
 import { WeeklyTaskService } from './weekly-task.service';
+import { injectNativeTaskUpdate, type ActiveTasks } from './native-task-priority';
 
 // Legacy actions dispatch synchronously. A weekly result settles after admission and capture.
-type NativeTaskResult = Promise<boolean> | undefined;
+export type NativeTaskResult = Promise<boolean> | undefined;
 export type { ObserveNativeAutoClose } from './native-auto-close-dispatch';
 
 const rejectedCaptures = new WeakSet<Promise<boolean>>();
@@ -39,7 +40,7 @@ const injectWeeklyTaskLifecycle = (): ((
       : undefined;
 };
 
-export const injectNativeTaskLifecycle = (
+const injectNativeTaskLifecycle = (
   readTask: (id: string) => Task | undefined,
 ): ((
   id: string,
@@ -76,6 +77,16 @@ export const injectNativeTaskLifecycle = (
     return result;
   };
 };
+
+export const injectNativeTaskActions = (
+  readTasks: () => ActiveTasks,
+): {
+  setDoneState: ReturnType<typeof injectNativeTaskLifecycle>;
+  update: ReturnType<typeof injectNativeTaskUpdate>;
+} => ({
+  setDoneState: injectNativeTaskLifecycle((id) => readTasks()[id]),
+  update: injectNativeTaskUpdate(readTasks),
+});
 
 const sameLifecycle = (current: Task, shown: Task): boolean =>
   deepEqual(getWeeklyToken(current, 'active'), getWeeklyToken(shown, 'active')) &&

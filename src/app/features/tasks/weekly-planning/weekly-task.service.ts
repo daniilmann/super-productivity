@@ -2,6 +2,7 @@ import { inject, Injectable, Injector } from '@angular/core';
 import { type Action, Store } from '@ngrx/store';
 import { deepEqual } from '@sp/sync-core';
 import type {
+  WeeklyTaskCommand,
   WeeklyTaskOverview,
   WeeklyTaskOverviewQuery,
 } from '@super-productivity/plugin-api';
@@ -24,19 +25,18 @@ import { uuidv7 } from '../../../util/uuid-v7';
 import { archiveTasks, readRestoreArchives } from '../../archive/weekly-restore-archive';
 import { selectTaskFeatureState } from '../store/task.selectors';
 import type { Task } from '../task.model';
-import { getProductWeek } from './week-calendar';
-import {
-  activeLifecycleChanges,
-  type WeeklyActiveOutcome,
-  type WeeklyDoneDateOutcome,
-} from './weekly-active-outcome';
+import { type WeeklyDoneDateOutcome } from './weekly-active-outcome';
 import {
   dispatchObservingAutoClose,
   type ObserveNativeAutoClose,
 } from './native-auto-close-dispatch';
 import { dispatchAndConfirm } from './weekly-batch-capture';
-import type { WeeklyBatchIdentity } from './weekly-batch-outcome';
 import type { WeeklyCommandReceipt } from './weekly-command-receipt';
+import { preparePriorityOutcome } from './weekly-priority-outcome';
+import {
+  prepareActiveLifecycle,
+  type PrepareWeeklyAction,
+} from './prepare-weekly-active-lifecycle';
 import {
   doneDateChanges,
   getDoneDateOrigin,
@@ -44,16 +44,16 @@ import {
 } from './weekly-task-done-date';
 import {
   encodeLifecycle,
+  getPriorityTokenFields,
   getWeeklyOverviewTime,
   projectWeeklyOverview,
   type WeeklyOverviewSources,
 } from './weekly-task-overview';
 import {
   getWeeklyToken,
+  hasUnsupportedWeeklyFormat,
   isCalendarWeek,
-  prepareWeeklyTransition,
   type ActiveWeeklyIntent,
-  type WeeklyTime,
 } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
 import { readWeeklyBarrier } from './weekly-shared-barrier';
@@ -64,8 +64,7 @@ type ActiveLifecycleCommand = ActiveWeeklyIntent & {
   requestId: string;
   expectedToken: string;
 };
-
-type PrepareWeeklyAction = (identity: WeeklyBatchIdentity, time: WeeklyTime) => Action;
+type PriorityCommand = Extract<WeeklyTaskCommand, { kind: 'setPriority' }>;
 
 interface ActiveCommandAdmission {
   readonly clientId: string;
@@ -130,8 +129,15 @@ export class WeeklyTaskService {
     await this._accept(writeEnabled, readCurrent, dispatch);
   }
 
-  async executeActiveLifecycle(
+  executeActiveLifecycle(
     command: ActiveLifecycleCommand,
+    admission?: ActiveCommandAdmission,
+  ): Promise<{ opId: string }> {
+    return this.executeActiveCommand(command, admission);
+  }
+
+  async executeActiveCommand(
+    command: ActiveLifecycleCommand | PriorityCommand,
     admission?: ActiveCommandAdmission,
   ): Promise<{ opId: string }> {
     const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
@@ -142,15 +148,19 @@ export class WeeklyTaskService {
       requested.kind === 'plan'
         ? { ...requested, week: { ...requested.week } }
         : requested;
-    if (intent.kind === 'plan' && !isCalendarWeek(intent.week)) {
+    if (intent.kind === 'plan' && !isCalendarWeek(intent.week))
       throw new Error('invalidInput');
-    }
     const store = this._injector.get<Store<RootState>>(Store);
     const readTask = this._readActiveTask(store, taskId);
+    const shown = readTask();
     // HMAC is asynchronous. Compare its exact input to the live token under the lock.
-    const shownToken = getWeeklyToken(readTask(), 'active');
-    const encodedToken = await encodeLifecycle(this._encodeOverviewToken, shownToken);
-
+    const shownToken = getWeeklyToken(shown, 'active');
+    const shownPriority =
+      intent.kind === 'setPriority' && getPriorityTokenFields(shown, 'active');
+    const [encodedToken, encodedPriority] = await Promise.all([
+      encodeLifecycle(this._encodeOverviewToken, shownToken),
+      shownPriority && this._encodeOverviewToken('priority', ...shownPriority),
+    ]);
     const committed = await this._accept(
       writeEnabled,
       () => {
@@ -161,13 +171,35 @@ export class WeeklyTaskService {
         ) {
           throw new Error('staleTask');
         }
-        return this._prepareActiveLifecycle(task, intent, requestId, admission);
+        if (intent.kind !== 'setPriority') {
+          return prepareActiveLifecycle(task, intent, requestId, admission?.receipt);
+        }
+        if (hasUnsupportedWeeklyFormat(task)) throw new Error('unsupportedFormat');
+        if (
+          encodedPriority !== intent.expectedPriorityToken ||
+          !deepEqual(getPriorityTokenFields(task, 'active'), shownPriority)
+        ) {
+          throw new Error('staleTask');
+        }
+        return (identity) => {
+          const weeklyOutcome = preparePriorityOutcome(
+            task,
+            intent.priority,
+            identity,
+            requestId,
+          );
+          return TaskSharedActions.updateTask({
+            task: { id: task.id, changes: weeklyOutcome.fields },
+            weeklyOutcome,
+            ...(admission && { weeklyCommandReceipt: admission.receipt }),
+          });
+        };
       },
       (action) => {
         store.dispatch(action);
       },
       admission,
-      true,
+      intent.kind !== 'setPriority',
     );
     if (!committed) throw new Error('staleTask');
     return committed;
@@ -191,7 +223,7 @@ export class WeeklyTaskService {
         }
         // A duplicate on this exact branch settles without a new write.
         if (task.isDone === isDone) return null;
-        return this._prepareActiveLifecycle(
+        return prepareActiveLifecycle(
           task,
           { kind: isDone ? 'close' : 'reopen' },
           undefined,
@@ -205,7 +237,7 @@ export class WeeklyTaskService {
 
   async executeNativeCancel(shownTask: Task, reason: string): Promise<void> {
     await this._acceptNative(shownTask, (task) =>
-      this._prepareActiveLifecycle(task, { kind: 'cancel', reason }),
+      prepareActiveLifecycle(task, { kind: 'cancel', reason }),
     );
   }
 
@@ -293,51 +325,6 @@ export class WeeklyTaskService {
       const task = Object.hasOwn(entities, taskId) ? entities[taskId] : undefined;
       if (!task) throw new Error('missingTask');
       return task;
-    };
-  }
-
-  private _prepareActiveLifecycle(
-    task: Task,
-    intent: ActiveWeeklyIntent,
-    requestId?: string,
-    admission?: ActiveCommandAdmission,
-    origin: WeeklyActiveOutcome['origin'] = 'manual',
-  ): PrepareWeeklyAction {
-    const expectedToken = getWeeklyToken(task, 'active');
-    return ({ clientId, opId }, time) => {
-      if (
-        intent.kind === 'plan' &&
-        !deepEqual(intent.week, getProductWeek(time.nowUtc))
-      ) {
-        throw new Error('staleWeek');
-      }
-      const result = prepareWeeklyTransition(task, intent, {
-        kind: origin,
-        operation: { clientId, opId },
-        requestId: requestId ?? opId,
-        expectedToken,
-        time,
-      });
-      if (!result.ok) throw new Error(result.error);
-      const { fields } = result.value;
-      if (!fields.weeklyPlanning) throw new Error('Missing prepared weekly planning');
-      const weeklyOutcome: WeeklyActiveOutcome = {
-        ...result.value,
-        kind: intent.kind,
-        origin,
-        fields: { ...fields, weeklyPlanning: fields.weeklyPlanning },
-        ...(fields.isDone && {
-          reminderCleanup: {
-            remindAt: typeof task.remindAt === 'number',
-            deadlineRemindAt: typeof task.deadlineRemindAt === 'number',
-          },
-        }),
-      };
-      return TaskSharedActions.updateTask({
-        task: { id: task.id, changes: activeLifecycleChanges(weeklyOutcome.fields) },
-        weeklyOutcome,
-        ...(admission && { weeklyCommandReceipt: admission.receipt }),
-      });
     };
   }
 

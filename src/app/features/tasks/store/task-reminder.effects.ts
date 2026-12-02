@@ -107,7 +107,7 @@ export class TaskReminderEffects {
         filter(({ task }) => !!task.changes.isDone),
         concatMap(({ task, weeklyOutcome }) => {
           const task$ = this._taskService.getByIdOnce$(task.id as string);
-          if (!weeklyOutcome) return task$;
+          if (!weeklyOutcome || weeklyOutcome.origin === 'native') return task$;
           if (!this._isAndroidWebView) return EMPTY;
           return task$.pipe(
             tap((current) => cancelWeeklyNativeReminders(current, weeklyOutcome)),
