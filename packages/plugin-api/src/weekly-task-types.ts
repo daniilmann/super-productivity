@@ -4,6 +4,9 @@ export interface WeeklyTaskOverviewQuery {
 
 export interface WeeklyPluginMethods {
   getWeeklyTaskOverview(query?: WeeklyTaskOverviewQuery): Promise<WeeklyTaskOverview>;
+  applyWeeklyTaskCommand(command: WeeklyTaskCommand): Promise<AcceptedRef>;
+  getWeeklyTaskSaveState(ref: AcceptedRef['ref']): Promise<WeeklyTaskSaveState>;
+  sendWeeklyTaskIntent?: WeeklyIframeMethods['sendWeeklyTaskIntent'];
 }
 
 export type WeeklyTaskOverviewState = 'backlog' | 'planned' | 'closed' | 'cancelled';
@@ -149,12 +152,14 @@ export type WeeklyTaskSaveState = Readonly<{ sync: 'ok' | 'error' | 'offline' }>
     | Readonly<{ state: 'saved'; savedAt: number; resultId: string }>
   );
 
-export interface WeeklyIframeMethods extends WeeklyPluginMethods {
+export interface WeeklyIframeMethods extends Pick<
+  WeeklyPluginMethods,
+  'getWeeklyTaskOverview' | 'getWeeklyTaskSaveState'
+> {
   sendWeeklyTaskIntent(
     request: WeeklyIntentRequest,
     messageId: string,
   ): Promise<WeeklyIntentReply>;
-  getWeeklyTaskSaveState(ref: AcceptedRef['ref']): Promise<WeeklyTaskSaveState>;
 }
 
 export interface WeeklyMessageContext {

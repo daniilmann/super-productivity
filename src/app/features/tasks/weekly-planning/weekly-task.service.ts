@@ -20,7 +20,7 @@ import { OperationWriteFlushService } from '../../../op-log/sync/operation-write
 import { ServerClock } from '../../../plugins/save-confirmation/server-clock';
 import { TaskSharedActions } from '../../../root-store/meta/task-shared.actions';
 import { uuidv7 } from '../../../util/uuid-v7';
-import { archiveTasks } from '../../archive/weekly-restore-archive';
+import { archiveTasks, readRestoreArchives } from '../../archive/weekly-restore-archive';
 import { selectTaskFeatureState } from '../store/task.selectors';
 import type { Task } from '../task.model';
 import { getProductWeek } from './week-calendar';
@@ -39,6 +39,7 @@ import {
 } from './weekly-task-overview';
 import {
   getWeeklyToken,
+  isCalendarWeek,
   prepareWeeklyTransition,
   type ActiveWeeklyIntent,
   type WeeklyTime,
@@ -130,6 +131,9 @@ export class WeeklyTaskService {
       requested.kind === 'plan'
         ? { ...requested, week: { ...requested.week } }
         : requested;
+    if (intent.kind === 'plan' && !isCalendarWeek(intent.week)) {
+      throw new Error('invalidInput');
+    }
     const store = this._injector.get(Store);
     const active = store.selectSignal(selectTaskFeatureState);
     const readTask = (): Task | undefined => {
@@ -193,6 +197,7 @@ export class WeeklyTaskService {
         store.dispatch(action);
       },
       admission,
+      true,
     );
   }
 
@@ -201,6 +206,7 @@ export class WeeklyTaskService {
     readCurrent: () => PrepareWeeklyAction,
     dispatch: (action: Action) => void,
     admission?: ActiveCommandAdmission,
+    requireArchives = false,
   ): Promise<{ opId: string }> {
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
@@ -213,8 +219,13 @@ export class WeeklyTaskService {
       if (!hasBarrier()) throw new Error('Weekly task write has no shared barrier');
       await this._flush.flushPendingWrites();
       if (!hasBarrier()) throw new Error('Weekly task write has no shared barrier');
-      const committed = await this._locks.request(LOCK_NAMES.OPERATION_LOG, async () => {
+      const acceptCurrent = async (): Promise<{ opId: string } | false> => {
         if (this._flush.hasPendingWrites()) return false;
+        if (requireArchives) {
+          await readRestoreArchives(this._injector.get(ArchiveDbAdapter)).catch(() => {
+            throw new Error('incompleteSnapshot');
+          });
+        }
         const basis = freshness.installedBasis;
         const clientId = await this._clientIds.loadCommittedClientId();
         if (!clientId) throw new Error('Weekly task write has no committed client');
@@ -244,7 +255,12 @@ export class WeeklyTaskService {
         }
         await dispatchAndConfirm(action, dispatch);
         return { opId: identity.opId };
-      });
+      };
+      const committed = await this._locks.request(LOCK_NAMES.OPERATION_LOG, () =>
+        requireArchives
+          ? this._locks.request(LOCK_NAMES.TASK_ARCHIVE, acceptCurrent)
+          : acceptCurrent(),
+      );
       if (committed) return committed;
     }
     throw new Error('Could not admit the weekly task write ahead of pending writes');

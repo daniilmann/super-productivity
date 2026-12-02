@@ -2,6 +2,7 @@ import type { Injector } from '@angular/core';
 import type {
   AcceptedRef,
   WeeklyIntentRequest,
+  WeeklyPluginMethods,
   WeeklyTaskSaveState as SaveState,
   WeeklyTaskOverview,
   WeeklyTaskOverviewQuery,
@@ -25,17 +26,17 @@ type ApplyActiveCommand = WeeklyTaskService['executeActiveLifecycle'];
 type Admission = NonNullable<Parameters<ApplyActiveCommand>[1]>;
 type ForkTaskMethods = {
   applyWeeklyTaskCommand: (
-    command: Parameters<ApplyActiveCommand>[0],
-    permit: object,
-  ) => ReturnType<ApplyActiveCommand>;
+    command: Parameters<WeeklyPluginMethods['applyWeeklyTaskCommand']>[0],
+    permit?: object,
+  ) => Promise<AcceptedRef>;
   bindWeeklyTaskMessage: (
     request: WeeklyIntentRequest,
     isCurrent: () => boolean,
   ) => WeeklyContextFactory;
   getWeeklyTaskSaveState: (
     ref: AcceptedRef['ref'],
-    permit: object,
-    respond: (result: SaveState) => void,
+    permit?: object,
+    respond?: (result: SaveState) => void,
   ) => Promise<SaveState>;
   getSyncedDataSaveState: ReturnType<typeof bindSaveState>;
   getWeeklyTaskOverview: (
@@ -90,10 +91,16 @@ export const createForkTaskMethods = (
     command,
     permit,
   ) => {
-    const admission = permits.get(permit);
+    const admission = permit && permits.get(permit);
     if (!admission?.isCurrent()) throw new Error('weeklyTaskUnavailable');
-    permits.delete(permit);
-    return injector.get(WeeklyTaskService).executeActiveLifecycle(command, admission);
+    if (command.kind === 'setPriority' || command.kind === 'setReturnReason') {
+      throw new Error('unsupportedFormat');
+    }
+    if (permit) permits.delete(permit);
+    const { opId } = await injector
+      .get(WeeklyTaskService)
+      .executeActiveLifecycle(command, admission);
+    return { state: 'accepted', ref: { opId, resultId: admission.receipt.resultId } };
   };
   return {
     applyWeeklyTaskCommand,
@@ -113,11 +120,11 @@ export const createForkTaskMethods = (
             }
             return injector
               .get(WeeklyTaskCommandRegistry)
-              .run(pluginId, request, enqueue, isCurrent, (command, admission) => {
+              .run(pluginId, request, enqueue, isCurrent, async (command, admission) => {
                 if (!admission) throw new Error('weeklyTaskUnavailable');
                 const permit = {};
                 permits.set(permit, admission);
-                return applyWeeklyTaskCommand(command, permit);
+                return (await applyWeeklyTaskCommand(command, permit)).ref;
               });
           },
         };

@@ -258,7 +258,7 @@ export const isValidWeeklyReason = (reason: string): boolean =>
   reason.trim().length > 0 &&
   encoder.encode(JSON.stringify(reason)).length <= MAX_REASON_BYTES;
 
-const isCalendarWeek = (week: WeekBounds): boolean => {
+export const isCalendarWeek = (week: WeekBounds): boolean => {
   const { startUtc, endUtc, zone, endDate } = week;
   if (
     !Number.isSafeInteger(startUtc) ||

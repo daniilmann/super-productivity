@@ -19,7 +19,13 @@ import { WeeklyCommandLog } from '../op-log/persistence/weekly-command-log';
 import { WeeklyOpsFreshness } from '../op-log/persistence/weekly-ops-freshness.service';
 import { LockService } from '../op-log/sync/lock.service';
 
-type ExecuteActiveWeeklyCommand = WeeklyTaskService['executeActiveLifecycle'];
+type ExecuteActiveWeeklyCommand = (
+  command: Extract<
+    WeeklyTaskCommand,
+    { kind: Parameters<WeeklyTaskService['executeActiveLifecycle']>[0]['kind'] }
+  >,
+  admission: Parameters<WeeklyTaskService['executeActiveLifecycle']>[1],
+) => ReturnType<WeeklyTaskService['executeActiveLifecycle']>;
 
 interface Reservation {
   readonly fingerprint: Promise<string | undefined>;

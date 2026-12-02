@@ -1,4 +1,7 @@
-import type { WeeklyMessageHandler } from '@super-productivity/plugin-api';
+import type {
+  WeeklyMessageHandler,
+  WeeklyPluginMethods,
+} from '@super-productivity/plugin-api';
 import {
   BatchUpdateRequest,
   BatchUpdateResult,
@@ -33,8 +36,6 @@ import {
   SnackCfg,
   Tag,
   Task,
-  WeeklyTaskOverview,
-  WeeklyTaskOverviewQuery,
 } from '@super-productivity/plugin-api';
 import { PluginBridgeService } from './plugin-bridge.service';
 import { PluginLog } from '../core/log';
@@ -59,6 +60,9 @@ export class PluginAPI implements PluginAPIInterface {
   #hookHandlers = new Map<string, Map<Hooks, Array<PluginHookHandler<Hooks>>>>();
   #messageHandler?: WeeklyMessageHandler;
   #boundMethods: ReturnType<typeof PluginBridgeService.prototype.createBoundMethods>;
+  readonly getWeeklyTaskOverview: WeeklyPluginMethods['getWeeklyTaskOverview'];
+  readonly applyWeeklyTaskCommand: WeeklyPluginMethods['applyWeeklyTaskCommand'];
+  readonly getWeeklyTaskSaveState: WeeklyPluginMethods['getWeeklyTaskSaveState'];
 
   /**
    * Logger instance for this plugin
@@ -93,6 +97,9 @@ export class PluginAPI implements PluginAPIInterface {
       this.#pluginId,
       this.#manifest,
     );
+    this.getWeeklyTaskOverview = this.#boundMethods.getWeeklyTaskOverview;
+    this.applyWeeklyTaskCommand = this.#boundMethods.applyWeeklyTaskCommand;
+    this.getWeeklyTaskSaveState = this.#boundMethods.getWeeklyTaskSaveState;
 
     // Set executeNodeScript if available
     if (this.#boundMethods.executeNodeScript) {
@@ -363,10 +370,6 @@ export class PluginAPI implements PluginAPIInterface {
 
   getSyncedDataSaveState(keys: string[]): Promise<SaveState> {
     return this.#boundMethods.getSyncedDataSaveState(keys);
-  }
-
-  getWeeklyTaskOverview(query?: WeeklyTaskOverviewQuery): Promise<WeeklyTaskOverview> {
-    return this.#boundMethods.getWeeklyTaskOverview(query);
   }
 
   async getConfig(): Promise<any> {

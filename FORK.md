@@ -88,6 +88,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 24 | Record proof of a weekly task outcome from a fresh SuperSync upload response in the row's acknowledgement transaction | `src/app/op-log/core/types/sync-results.types.ts`; `src/app/op-log/persistence/{acknowledge-operations.util,operation-log-store-rows,operation-log-store.service}.ts`; `src/app/op-log/sync/{operation-log-sync,operation-log-upload}.service.ts` | permanent | `weekly-exact-upload.fork.spec.ts` |
 | 25 | Carry the weekly command receipt beside the active outcome in the existing task update payload | `src/app/root-store/meta/task-shared.actions.ts` | permanent | `weekly-task-command-registry.fork.spec.ts` |
 | 26 | Deliver contextual weekly intents to the mounted runner and poll exact task upload evidence through the document port | `src/app/plugins/{plugin-api,plugin-bridge.service,plugin-runner}.ts`; `packages/plugin-api/src/types.ts` | permanent | `weekly-task-document.fork.spec.ts`; `weekly-task-save-state.fork.spec.ts`; `weekly-task-command-registry.fork.spec.ts` |
+| 27 | Delegate the three weekly core methods to the host port and expose the optional iframe sender in the public API | `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `packages/plugin-api/src/weekly-task-types.ts` | permanent | Plugin API typecheck and mounted weekly document smoke |
 
 ## Upstream change budget
 
