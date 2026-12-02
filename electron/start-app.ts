@@ -55,16 +55,15 @@ let isDisableTray = false;
 let forceDarkTray = false;
 let isStartMinimized = false;
 
-if (IS_DEV) {
-  log('Starting in DEV Mode!!!');
-}
-
 const appIN: App = app;
 
 let mainWin: BrowserWindow;
+let isCreatingMainWin = false;
 let idleTimeHandler: IdleTimeHandler;
 
 export const startApp = (): void => {
+  if (IS_DEV) log('Starting in DEV Mode!!!');
+
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
   initializeProtocolHandling(IS_DEV, app, () => mainWin);
 
@@ -134,15 +133,6 @@ export const startApp = (): void => {
       log('Start minimized');
     }
 
-    if (val && val.includes('--user-data-dir=')) {
-      const customUserDir = val
-        .replace('--user-data-dir=', '')
-        .trim()
-        .replace(/[\/\\]+$/, ''); // Remove trailing slashes
-      log('Using custom directory for user data', customUserDir);
-      app.setPath('userData', customUserDir);
-    }
-
     if (val && val.includes('--custom-url=')) {
       customUrl = val.replace('--custom-url=', '').trim();
       log('Using custom url', customUrl);
@@ -152,9 +142,6 @@ export const startApp = (): void => {
       isShowDevTools = true;
     }
   });
-
-  // On snap, main.ts already moved userData to the common dir, before the
-  // single-instance lock (#11049).
 
   if (process.platform === 'linux') {
     // Pin the .desktop filename rather than letting Electron infer it. Since
@@ -331,10 +318,10 @@ export const startApp = (): void => {
   appIN.on('activate', () => {
     // On OS X it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
-    if (mainWin === null) {
-      createMainWin();
-    } else {
+    if (mainWin && !mainWin.isDestroyed()) {
       showApp();
+    } else if (appIN.isReady()) {
+      void createMainWin();
     }
   });
 
@@ -501,14 +488,20 @@ export const startApp = (): void => {
 
   // eslint-disable-next-line prefer-arrow/prefer-arrow-functions
   async function createMainWin(): Promise<void> {
-    mainWin = await createWindow({
-      app,
-      IS_DEV,
-      ICONS_FOLDER,
-      quitApp,
-      customUrl,
-      isStartMinimized,
-    });
+    if (isCreatingMainWin || (mainWin && !mainWin.isDestroyed())) return;
+    isCreatingMainWin = true;
+    try {
+      mainWin = await createWindow({
+        app,
+        IS_DEV,
+        ICONS_FOLDER,
+        quitApp,
+        customUrl,
+        isStartMinimized,
+      });
+    } finally {
+      isCreatingMainWin = false;
+    }
 
     initPluginOAuth(mainWin);
 

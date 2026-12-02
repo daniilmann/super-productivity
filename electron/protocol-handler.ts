@@ -4,6 +4,7 @@ import * as path from 'path';
 import { IPC } from './shared-with-frontend/ipc-events.const';
 import { getIsAppReady } from './main-window';
 import { showOrFocus, toggleWindowVisibility } from './various-shared';
+import { resolveUserDataDirOverride } from './user-data-dir';
 
 export const PROTOCOL_NAME = 'superproductivity';
 export const PROTOCOL_PREFIX = `${PROTOCOL_NAME}://`;
@@ -151,11 +152,9 @@ export const initializeProtocolHandling = (
   if (IS_DEV && process.defaultApp) {
     if (process.argv.length >= 2) {
       const launchArgsForProtocol = [path.resolve(process.argv[1])];
-      const userDataDirArg = process.argv.find((arg) =>
-        arg.startsWith('--user-data-dir='),
-      );
-      if (userDataDirArg) {
-        launchArgsForProtocol.push(userDataDirArg);
+      const userDataDir = resolveUserDataDirOverride(process.argv);
+      if (userDataDir) {
+        launchArgsForProtocol.push(`--user-data-dir=${userDataDir}`);
       }
 
       appInstance.setAsDefaultProtocolClient(PROTOCOL_NAME, process.execPath, [

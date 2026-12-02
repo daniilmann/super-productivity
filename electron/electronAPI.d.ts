@@ -39,6 +39,7 @@ export interface ElectronAPI {
 
   // INVOKE
   // ------
+  /** Native barrier evidence for the packaged app's main document. */
   hasWeeklyProfileBarrier?(): Promise<boolean>;
   getUserDataPath(): Promise<string>;
 

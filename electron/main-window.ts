@@ -55,6 +55,7 @@ import { isAppOriginUrl } from './navigation-guard';
 import { assertSecureWebPreferences } from './web-preferences-guard';
 import { isAllowedSessionPermission } from './session-permissions';
 import { applyJiraImageAuth } from './jira-image-auth';
+import { bindWeeklyProfileWindow } from './weekly-profile-barrier.main';
 
 // Long enough to outlast a resize or move gesture, so a drag records one
 // sample rather than one per frame.
@@ -427,6 +428,7 @@ export const createWindow = async ({
   // will-navigate) can compare against the actual app origin, not a derived
   // guess. Any URL change here automatically tightens the guard.
   appLoadedUrl = url;
+  bindWeeklyProfileWindow(mainWin, customUrl || IS_DEV ? undefined : url);
 
   mainWin.loadURL(url).then(() => {
     // Set window title for dev mode

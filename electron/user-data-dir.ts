@@ -1,10 +1,22 @@
 import type { App } from 'electron';
-import { join } from 'path';
+import { isAbsolute, join } from 'path';
+
+const USER_DATA_DIR_PREFIX = '--user-data-dir=';
+
+export const resolveUserDataDirOverride = (argv: readonly string[]): string | undefined =>
+  argv.reduce<string | undefined>((dir, arg) => {
+    const candidate = arg.startsWith(USER_DATA_DIR_PREFIX)
+      ? arg.slice(USER_DATA_DIR_PREFIX.length).trim()
+      : '';
+    if (!isAbsolute(candidate)) return dir;
+    const trimmed = candidate.replace(/[\/\\]+$/, '');
+    return isAbsolute(trimmed) ? trimmed : candidate;
+  }, undefined);
 
 /**
  * The snap userData dir: $SNAP_USER_COMMON, which survives refreshes, instead
  * of the per-revision $SNAP_USER_DATA default. Undefined outside snap and when
- * `--user-data-dir` is passed (start-app.ts applies that one).
+ * a valid `--user-data-dir` override is passed.
  */
 export const resolveSnapUserDataDir = ({
   argv,
@@ -17,7 +29,7 @@ export const resolveSnapUserDataDir = ({
   platform: NodeJS.Platform;
   appName: string;
 }): string | undefined => {
-  if (argv.some((val) => val.includes('--user-data-dir='))) {
+  if (resolveUserDataDirOverride(argv)) {
     return undefined;
   }
   if (platform === 'linux' && env.SNAP && env.SNAP_USER_COMMON) {

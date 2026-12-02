@@ -25,6 +25,7 @@ import {
   createJiraPreloadApiConsumer,
   toPayloadOnlyIpcListener,
 } from './shared-with-frontend/preload-api';
+import { hasWeeklyProfileBarrier } from './weekly-profile-barrier.preload';
 
 let pluginNodeExecutionApiConsumed = false;
 
@@ -48,6 +49,7 @@ const ea: ElectronAPI = {
 
   // INVOKE
   // ------
+  hasWeeklyProfileBarrier,
   getUserDataPath: () => _invoke('GET_PATH', 'userData') as Promise<string>,
   getBackupPath: () => _invoke('GET_BACKUP_PATH') as Promise<string>,
   checkBackupAvailable: () =>
