@@ -1,6 +1,7 @@
 import { CURRENT_SCHEMA_VERSION } from '@sp/shared-schema';
 import { clearSessionKeyCache, setArgon2ParamsForTesting } from '@sp/sync-core';
 import { convertOpToAction } from '../op-log/apply/operation-converter.util';
+import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
 import { Operation, OpType } from '../op-log/core/operation.types';
 import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
 import { readAuthenticatedKrHistory } from './assistant-kr-authenticated-reader';
@@ -57,7 +58,10 @@ describe('protected stock replay correspondence', () => {
   it('ties the replayed value to its authenticated readback position', async () => {
     setArgon2ParamsForTesting({ parallelism: 1, memorySize: 8, iterations: 1 });
     try {
-      const op = makeOp(upsertPluginUserData({ pluginUserData: item }), [descriptor]);
+      const action = upsertPluginUserData({ pluginUserData: item });
+      const captured = new OperationCaptureService().extractEntityChanges(action);
+      expect(captured).toEqual([]);
+      const op = makeOp(action, captured);
       const applied = pluginUserDataReducer([], convertOpToAction(op));
       const crypto = new OperationEncryptionService();
       const [wire] = await crypto.encryptOperations([op], 'synthetic secret');
