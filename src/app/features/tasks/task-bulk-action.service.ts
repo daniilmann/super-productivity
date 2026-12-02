@@ -30,7 +30,7 @@ import { truncate } from '../../util/truncate';
 import { remindOptionToMilliseconds } from './util/remind-option-to-milliseconds';
 import { getDeadlineAutoPlanFields } from './util/get-deadline-auto-plan-fields';
 import { playDoneSound } from './util/play-done-sound';
-import { injectSelectedTaskLifecycle } from './weekly-planning/native-task-lifecycle';
+import * as native from './weekly-planning/native-task-lifecycle';
 import {
   getTaskDeleteConfirmData,
   isTaskDeleteConfirmRequired,
@@ -91,13 +91,7 @@ export class TaskBulkActionService {
   private readonly _datePipe = inject(LocaleDatePipe);
 
   private readonly _taskEntities = this._store.selectSignal(selectTaskEntities);
-  private readonly _applySelectedLifecycle = injectSelectedTaskLifecycle(
-    (id) => this._taskEntities()[id],
-    (id, done, observe) => {
-      if (observe) return this._taskService.setDone(id, observe);
-      return done ? this._taskService.setDone(id) : this._taskService.setUnDone(id);
-    },
-  );
+  private readonly _bulkDone = native.bindBulkDone(this._taskEntities, this._taskService);
 
   /** See TaskMultiSelectService.isBulkFeedbackSuppressed. */
   readonly isFeedbackSuppressed = this._multiSelect.isBulkFeedbackSuppressed;
@@ -147,7 +141,7 @@ export class TaskBulkActionService {
     }
     const focusTargetId = this._getFocusTargetAfterRemoval();
     const { accepted, rejected } = await this._runSuppressed(() =>
-      this._applySelectedLifecycle(tasks, true),
+      this._bulkDone(tasks, true),
     );
     if (!accepted) return;
     await this._playDoneSoundOnce();
@@ -163,7 +157,7 @@ export class TaskBulkActionService {
     }
     const focusTargetId = this._getFocusTargetAfterRemoval();
     const { accepted, rejected } = await this._runSuppressed(() =>
-      this._applySelectedLifecycle(tasks, false),
+      this._bulkDone(tasks, false),
     );
     if (!accepted) return;
     if (!rejected) this._snack('UNDONE', accepted);
@@ -606,18 +600,19 @@ export class TaskBulkActionService {
       this._snackNothingToDo();
       return;
     }
-    await this._runSuppressed(() =>
-      Promise.all(tasks.map((t) => this._taskService.update(t.id, { priority }))),
+    const count = await this._runSuppressed(() =>
+      native.applyPriorities(tasks, priority, this._taskService),
     );
+    if (!count) return;
     if (priority) {
       this._snack(
         'PRIORITY_SET',
-        tasks.length,
+        count,
         { priority: this._translateService.instant(TASK_PRIORITY_LABEL_KEY[priority]) },
         'priority_high',
       );
     } else {
-      this._snack('PRIORITY_CLEARED', tasks.length);
+      this._snack('PRIORITY_CLEARED', count);
     }
     this._finish();
   }

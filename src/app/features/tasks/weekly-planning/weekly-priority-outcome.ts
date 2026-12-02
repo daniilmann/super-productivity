@@ -72,7 +72,7 @@ export const assertPriorityOperation = (
 };
 
 export const preparePriorityOutcome = (
-  task: Task,
+  task: Pick<Task, 'id' | 'weeklyFieldOrigins'>,
   priority: Priority,
   { clientId, opId, acceptedAtUtc }: WeeklyBatchIdentity,
   requestId?: string,

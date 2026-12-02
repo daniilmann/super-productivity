@@ -23,6 +23,19 @@ import {
   WeeklyTaskCommandRegistry,
 } from './weekly-task-command-registry';
 import { WEEKLY_TASK_PLUGIN_ID, type WeeklyContextFactory } from './weekly-task-message';
+import type { Task } from '../features/tasks/task.model';
+import type { TaskService } from '../features/tasks/task.service';
+import { requireNativeTaskUpdate } from '../features/tasks/weekly-planning/native-priority-capture';
+
+export const updateNativeTask = (
+  service: Pick<TaskService, 'update'>,
+  id: string,
+  changes: Partial<Task>,
+  options?: { isIgnoreShortSyntax?: boolean },
+): Promise<void> =>
+  requireNativeTaskUpdate(changes, (patch) =>
+    service.update(id, patch, options?.isIgnoreShortSyntax),
+  );
 
 export { WEEKLY_TASK_PLUGIN_ID, type PluginMessageArgs } from './weekly-task-message';
 export const WEEKLY_TASK_OVERVIEW_METHOD = 'getWeeklyTaskOverview';

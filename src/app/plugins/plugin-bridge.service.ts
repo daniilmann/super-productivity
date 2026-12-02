@@ -62,7 +62,7 @@ import { selectNoteFeatureState } from '../features/note/store/note.reducer';
 import { selectTagFeatureState } from '../features/tag/store/tag.reducer';
 import { selectTaskByIdWithSubTaskData } from '../features/tasks/store/task.selectors';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
-import { createForkTaskMethods, type PluginMessageArgs } from './weekly-task-port';
+import * as forkTasks from './weekly-task-port';
 import { listPluginDataKeys, loadPluginPersistedData } from './plugin-data-reader';
 import { PluginConfigService } from './plugin-config.service';
 import { TaskArchiveService } from '../features/archive/task-archive.service';
@@ -291,14 +291,14 @@ export class PluginBridgeService implements OnDestroy {
     formatDate: (date: Date | string | number, format: PluginDateFormat) => string;
     getCurrentLanguage: () => string;
     log: ReturnType<typeof Log.withContext>;
-  } & ReturnType<typeof createForkTaskMethods> {
+  } & ReturnType<typeof forkTasks.createForkTaskMethods> {
     return {
       // Data persistence
       persistDataSynced: (dataStr: string, key?: string) =>
         this._persistDataSynced(pluginId, dataStr, key),
       loadPersistedData: (key?: string) =>
         loadPluginPersistedData(this._pluginUserPersistenceService, pluginId, key),
-      ...createForkTaskMethods(this._injector, pluginId),
+      ...forkTasks.createForkTaskMethods(this._injector, pluginId),
       listSyncedDataKeys: (prefix?: string) =>
         listPluginDataKeys(this._store, pluginId, prefix),
       getConfig: () => this._getConfig(pluginId),
@@ -912,7 +912,7 @@ export class PluginBridgeService implements OnDestroy {
     }
 
     if (Object.keys(otherUpdates).length > 0) {
-      await this._taskService.update(taskId, otherUpdates, options?.isIgnoreShortSyntax);
+      await forkTasks.updateNativeTask(this._taskService, taskId, otherUpdates, options);
     }
 
     PluginLog.log('PluginBridge: Task updated successfully', { taskId });
@@ -1989,7 +1989,7 @@ export class PluginBridgeService implements OnDestroy {
   /**
    * Send a message to a plugin's message handler
    */
-  async sendMessageToPlugin(...args: PluginMessageArgs): Promise<unknown> {
+  async sendMessageToPlugin(...args: forkTasks.PluginMessageArgs): Promise<unknown> {
     // Import and get the plugin runner service
     // Using dynamic import to avoid circular dependency at compile time
     const { PluginRunner } = await import('./plugin-runner');

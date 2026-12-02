@@ -6,6 +6,13 @@ import type { Operation } from '../../../op-log/core/operation.types';
 import type { PersistentAction } from '../../../op-log/core/persistent-action.interface';
 import type { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
 import {
+  getNativePriorityCapture,
+  loadNativePriorityClient,
+} from './native-priority-capture';
+import type { Task } from '../task.model';
+import { isReducerRejectedAction } from '../../../root-store/meta/reducer-failure-guard.meta-reducer';
+import { OpLog } from '../../../core/log';
+import {
   readWeeklyTaskUpdateOutcome,
   WEEKLY_ACTIVE_TASK_UPDATE_ACTION,
 } from './weekly-active-outcome';
@@ -131,3 +138,96 @@ export const appendWeeklyBatch = async (
   }
   return true;
 };
+
+const clientForOperation = (
+  clients: ClientIdService,
+  native: ReturnType<typeof getNativePriorityCapture>,
+  identity: WeeklyBatchIdentity | undefined,
+): Promise<string> => {
+  if (identity) return verifyCommittedClient(clients, identity);
+  return native ? loadNativePriorityClient(clients) : clients.getOrGenerateClientId();
+};
+
+const prepareNativePriorityPayload = (
+  capture: ReturnType<typeof getNativePriorityCapture>,
+  payload: Record<string, unknown>,
+  clientId: string,
+): Record<string, unknown> => {
+  if (!capture) return payload;
+  const weeklyOutcome = capture.prepare(clientId);
+  const task = payload['task'] as { id: string; changes: Partial<Task> };
+  return {
+    ...payload,
+    task: { ...task, changes: { ...task.changes, ...weeklyOutcome.fields } },
+    weeklyOutcome,
+  };
+};
+
+const appendTaskOperation = async (
+  store: OperationLogStoreService,
+  op: Operation,
+  native: ReturnType<typeof getNativePriorityCapture>,
+  reserved: boolean,
+): Promise<boolean> => {
+  if (reserved) {
+    const appended = await appendWeeklyBatch(store, op);
+    try {
+      native?.finish(true);
+    } catch (error) {
+      OpLog.err('OperationLogEffects: Priority projection after commit failed', {
+        name: error instanceof Error ? error.name : undefined,
+      });
+    }
+    return appended;
+  }
+  await store.appendWithVectorClockOverwrite(op, 'local');
+  return true;
+};
+
+export const isRejectedCapture = (action: Action): boolean => {
+  if (!isReducerRejectedAction(action)) return false;
+  getNativePriorityCapture(action)?.finish(false);
+  return true;
+};
+
+export const finishFailedCapture = (action: Action): void => {
+  getCapture(action)?.finish(false);
+  getNativePriorityCapture(action)?.finish(false);
+};
+
+type OperationWrite = {
+  timestamp: number;
+  id: string | undefined;
+  reserved: boolean;
+  hasNativePriority: boolean;
+  client: (clients: ClientIdService) => Promise<string>;
+  payload: (
+    payload: Record<string, unknown>,
+    clientId: string,
+  ) => Record<string, unknown>;
+  append: (store: OperationLogStoreService, op: Operation) => Promise<boolean>;
+};
+
+export const writeIdentity = (action: PersistentAction): OperationWrite | undefined => {
+  const native = getNativePriorityCapture(action);
+  if (native && !native.accepted) {
+    native.finish(false);
+    return undefined;
+  }
+  const identity = identityForAction(action);
+  const reserved = !!(identity || native);
+  return {
+    timestamp: identity?.acceptedAtUtc ?? native?.timestamp ?? Date.now(),
+    id: identity?.opId ?? native?.id,
+    reserved,
+    hasNativePriority: !!native,
+    client: (clients: ClientIdService) => clientForOperation(clients, native, identity),
+    payload: (payload: Record<string, unknown>, clientId: string) =>
+      prepareNativePriorityPayload(native, payload, clientId),
+    append: (store: OperationLogStoreService, op: Operation) =>
+      appendTaskOperation(store, op, native, reserved),
+  };
+};
+
+export const reportDeferredPriorityFailure = (action: Action): void =>
+  getNativePriorityCapture(action)?.reportFailure();

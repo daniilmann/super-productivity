@@ -179,9 +179,9 @@ describe('regular priority edits after observing a different client', () => {
           const taskService = scope.get(TaskService);
           const start = await log.getLastSeq();
           expect(
-            await taskService.update(completed.id, { priority: 2, notes: 'Native edit' }),
-          ).toBeTrue();
-          expect(await taskService.update(completed.id, { priority: 1 })).toBeTrue();
+            taskService.update(completed.id, { priority: 2, notes: 'Native edit' }),
+          ).toBeUndefined();
+          expect(taskService.update(completed.id, { priority: 1 })).toBeUndefined();
           await flush.flushPendingWrites();
           const entries = await log.getOpsAfterSeq(start);
           expect(entries.map(({ op }) => op.actionType)).toEqual([

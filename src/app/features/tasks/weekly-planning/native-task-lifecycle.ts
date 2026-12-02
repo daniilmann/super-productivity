@@ -10,11 +10,13 @@ import {
 import { WeeklyCaptureRejected } from './weekly-batch-capture';
 import { SnackService } from '../../../core/snack/snack.service';
 import { T } from '../../../t.const';
-import type { Task } from '../task.model';
+import type { Task, TaskPriority } from '../task.model';
+import type { TaskService } from '../task.service';
 import { getWeeklyToken } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
 import { WeeklyTaskService } from './weekly-task.service';
 import { injectNativeTaskUpdate, type ActiveTasks } from './native-task-priority';
+import { confirmNativeTaskUpdate } from './native-priority-capture';
 
 // Legacy actions dispatch synchronously. A weekly result settles after admission and capture.
 export type NativeTaskResult = Promise<boolean> | undefined;
@@ -92,13 +94,9 @@ const sameLifecycle = (current: Task, shown: Task): boolean =>
   deepEqual(getWeeklyToken(current, 'active'), getWeeklyToken(shown, 'active')) &&
   (current.weeklyPlanning === undefined) === (shown.weeklyPlanning === undefined);
 
-export const injectSelectedTaskLifecycle = (
-  readTask: (id: string) => Task | undefined,
-  applyLegacy: (
-    id: string,
-    isDone: boolean,
-    observe?: ObserveNativeAutoClose,
-  ) => NativeTaskResult,
+export const bindBulkDone = (
+  readTasks: () => ActiveTasks,
+  service: Pick<TaskService, 'setDone' | 'setUnDone'>,
 ) => {
   const applyWeekly = injectWeeklyTaskLifecycle();
   const snack = inject(SnackService);
@@ -135,12 +133,16 @@ export const injectSelectedTaskLifecycle = (
           accepted++;
           continue;
         }
-        const task = readTask(shownTask.id);
+        const task = readTasks()[shownTask.id];
         if (!task || !sameLifecycle(task, shownTask)) {
           rejected++;
           continue;
         }
-        const legacy = applyLegacy(task.id, isDone, observeAutoClose);
+        const legacy = observeAutoClose
+          ? service.setDone(task.id, observeAutoClose)
+          : isDone
+            ? service.setDone(task.id)
+            : service.setUnDone(task.id);
         if (!legacy || (await legacy)) accepted++;
         else rejected++;
       } catch (error) {
@@ -206,3 +208,12 @@ export const applyTaskLifecyclesInOrder = async <T>(
   }
   return accepted;
 };
+
+export const applyPriorities = (
+  tasks: readonly Task[],
+  priority: TaskPriority | null,
+  service: Pick<TaskService, 'update'>,
+): Promise<number> =>
+  applyTaskLifecyclesInOrder(tasks, (task) =>
+    confirmNativeTaskUpdate({ priority }, (changes) => service.update(task.id, changes)),
+  );

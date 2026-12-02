@@ -48,6 +48,11 @@ export class ClientIdService {
   private _supOpsDbPromise: Promise<IDBPDatabase> | null = null;
   private _cachedClientId: string | null = null;
 
+  /** Candidate for synchronous capture. The writer verifies it under OPERATION_LOG. */
+  get cachedClientId(): string | null {
+    return this._cachedClientId;
+  }
+
   /**
    * Loads the client ID. Never throws — returns null on absence OR on a
    * transient IndexedDB read failure. Callers (hydrator, sync readers) treat

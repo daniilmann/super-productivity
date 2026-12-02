@@ -6,6 +6,10 @@ import {
 import { OperationCaptureService } from './operation-capture.service';
 import { OpLog } from '../../core/log';
 import { devError } from '../../util/dev-error';
+import {
+  acceptNativePriorityCapture,
+  getNativePriorityCapture,
+} from '../../features/tasks/weekly-planning/native-priority-capture';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ARCHITECTURAL DEBT: Module-Level State for Meta-Reducer Service Injection
@@ -235,6 +239,7 @@ export const acknowledgeDeferredAction = (action: PersistentAction): void => {
  */
 export const clearDeferredActions = (): void => {
   for (const action of deferredActions) {
+    getNativePriorityCapture(action)?.finish(false);
     deferredActionSet.delete(action);
   }
   deferredActions = [];
@@ -263,6 +268,7 @@ export const operationCaptureMetaReducer = <S, A extends Action = Action>(
   return (state: S | undefined, action: A): S => {
     // Call inner reducer first
     const afterState = reducer(state, action);
+    acceptNativePriorityCapture(action, state, afterState);
 
     // Only process persistent, non-remote actions
     if (isPersistentAction(action) && !(action as PersistentAction).meta.isRemote) {

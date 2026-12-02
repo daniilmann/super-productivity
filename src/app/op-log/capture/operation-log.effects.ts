@@ -41,7 +41,6 @@ import {
   isDeferredAction,
 } from './operation-capture.meta-reducer';
 import { ClientIdService } from '../../core/util/client-id.service';
-import { isReducerRejectedAction } from '../../root-store/meta/reducer-failure-guard.meta-reducer';
 import { SuperSyncStatusService } from '../sync/super-sync-status.service';
 import * as weeklyBatchCapture from '../../features/tasks/weekly-planning/weekly-batch-capture';
 
@@ -130,7 +129,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
             isPersistentAction(action) &&
             !action.meta.isRemote &&
             !isDeferredAction(action) &&
-            !isReducerRejectedAction(action),
+            !weeklyBatchCapture.isRejectedCapture(action),
         ),
         tap<PersistentAction>(weeklyBatchCapture.claimCapture),
         // concatMap for sequential, ordered processing (one write at a time).
@@ -196,7 +195,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
       await this.writeOperation(action, false, capture?.options);
       capture?.finish(true);
     } catch (e) {
-      capture?.finish(false);
+      weeklyBatchCapture.finishFailedCapture(action);
       // Already surfaced to the user inside writeOperation; swallow so the
       // shared effect stream is never torn down by a single failed write.
       // The optimistic NgRx change now has no durable op behind it — mark the
@@ -223,8 +222,9 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
     isDeferredWrite = false,
     options: WriteOperationOptions = {},
   ): Promise<void> {
-    const identity = weeklyBatchCapture.identityForAction(action);
-    const operationTimestamp = identity?.acceptedAtUtc ?? Date.now();
+    const write = weeklyBatchCapture.writeIdentity(action);
+    if (!write) return;
+    const operationTimestamp = write.timestamp;
 
     // Validate that at least one entity identifier exists for non-bulk operations
     // Bulk operations with entityType 'ALL' don't need specific entity IDs
@@ -243,7 +243,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
     if (!isBulkAllOperation && !hasValidEntityId && !hasValidEntityIds) {
       // No queue bookkeeping needed here: the effect wrapper's `finally`
       // decrements the pending counter for this action even on early return.
-      if (isDeferredWrite || identity) {
+      if (isDeferredWrite || write.reserved) {
         // Typed throw BEFORE devError: in dev builds devError itself can throw
         // a generic Error, which the deferred drain would misclassify as a
         // transient (retryable) failure. The drain logs the abandonment loudly.
@@ -289,9 +289,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         // getOrGenerateClientId() throws on a transient IndexedDB read failure
         // rather than minting a fresh id — the catch below treats that as a
         // retryable persistence failure.
-        const clientId = identity
-          ? await weeklyBatchCapture.verifyCommittedClient(this.clientIdService, identity)
-          : await this.clientIdService.getOrGenerateClientId();
+        const clientId = await write.client(this.clientIdService);
 
         // MULTI-TAB SAFETY: Clear vector clock cache to ensure fresh read after other tabs
         // may have written while we were waiting for the lock. Each tab has its own in-memory
@@ -310,7 +308,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
 
         const actionPayload = this.addReplayDateFieldsToActionPayload(
           action,
-          rawActionPayload,
+          write.payload(rawActionPayload, clientId),
           operationTimestamp,
         );
 
@@ -335,7 +333,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         const entityId = action.meta.entityId ?? entityIds?.[0];
 
         const op: Operation = {
-          id: identity?.opId ?? uuidv7(),
+          id: write.id ?? uuidv7(),
           // NgRx action.type is string, but it matches ActionType enum values
           actionType: action.type as ActionType,
           opType,
@@ -363,7 +361,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
           // (recordCriticalErrorTime) — that is fed by GlobalErrorHandler and the
           // validateState seam only; snackbar-surfaced conditions are out of scope
           // by design. See util/critical-error-signal.ts.
-          if (isDeferredWrite || identity) {
+          if (isDeferredWrite || write.reserved) {
             throw new PermanentDeferredWriteError(
               `Deferred action ${action.type} has an invalid payload.`,
             );
@@ -398,11 +396,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         // (one to SUP_OPS, one to pf.META_MODEL) into a single atomic transaction,
         // reducing disk I/O by ~50% on mobile devices.
         // The op.vectorClock already contains the incremented clock (from newClock above).
-        if (identity) {
-          if (!(await weeklyBatchCapture.appendWeeklyBatch(this.opLogStore, op))) return;
-        } else {
-          await this.opLogStore.appendWithVectorClockOverwrite(op, 'local');
-        }
+        if (!(await write.append(this.opLogStore, op))) return;
 
         // The op is durably committed past this point. Bookkeeping failures
         // below must NOT propagate: a throw would send the deferred retry loop
@@ -462,6 +456,8 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
       // 4.1.1 Error Handling for Optimistic Updates
       OpLog.err('OperationLogEffects: Failed to persist operation', e);
       if (e instanceof PermanentDeferredWriteError) {
+        if (!isDeferredWrite && write.hasNativePriority)
+          this.notifyUserAndTriggerRollback();
         // Deterministic invalidity, already surfaced via its own snack —
         // rethrow untouched so the deferred drain abandons instead of retrying.
         throw e;
@@ -821,6 +817,8 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         acknowledgeDeferredAction(action);
         continue;
       }
+
+      weeklyBatchCapture.reportDeferredPriorityFailure(action);
 
       if (lastError instanceof PermanentDeferredWriteError) {
         // The reducer already committed this action. Dropping it would leave

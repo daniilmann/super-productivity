@@ -5,10 +5,15 @@ import { ClientIdService } from '../../../core/util/client-id.service';
 import { TaskSharedActions } from '../../../root-store/meta/task-shared.actions';
 import { T } from '../../../t.const';
 import { unique } from '../../../util/unique';
-import { uuidv7 } from '../../../util/uuid-v7';
+import { updateTaskUi } from '../store/task.actions';
 import { getTaskPriority } from '../task-priority.const';
 import type { Task } from '../task.model';
-import { preparePriorityOutcome } from './weekly-priority-outcome';
+import {
+  createNativePriorityCapture,
+  loadNativePriorityClient,
+  needsNativeTaskConfirmation,
+  type PendingPriority,
+} from './native-priority-capture';
 import { hasUnsupportedWeeklyFormat } from './weekly-task-state';
 
 type Update = Parameters<typeof TaskSharedActions.updateTask>[0];
@@ -52,49 +57,52 @@ const taskUpdate = (
 export const injectNativeTaskUpdate = (readTasks: () => ActiveTasks): UpdateTask => {
   const store = inject(Store);
   const injector = inject(Injector);
+  const pending = new Map<string, PendingPriority>();
 
-  const capturePriority = async (
-    id: string,
+  const reject = (): false => {
+    injector
+      .get(SnackService)
+      .open({ type: 'ERROR', msg: T.GLOBAL_SNACK.ACTION_REJECTED });
+    return false;
+  };
+
+  const dispatchPriority = (
+    task: Task,
     changes: Partial<Task>,
     skipSyntax: boolean,
+    clientId?: string,
   ): Promise<boolean> => {
-    const clients = injector.get(ClientIdService);
-    try {
-      const clientId =
-        (await clients.loadCommittedClientId()) ??
-        (await clients.getOrGenerateClientId());
-      const entities = readTasks();
-      const task = entities[id];
-      if (!task || hasUnsupportedWeeklyFormat(task)) throw new Error('staleTask');
-      const acceptedAtUtc = Date.now();
-      const weeklyOutcome = preparePriorityOutcome(
-        task,
-        getTaskPriority(changes.priority),
+    const capture = createNativePriorityCapture(
+      task,
+      getTaskPriority(changes.priority),
+      clientId,
+      pending,
+      () => readTasks()[task.id],
+      (fields) => {
+        const projection = updateTaskUi({ task: { id: task.id, changes: fields } });
+        store.dispatch({
+          ...projection,
+          meta: { ...projection.meta, isPersistent: false },
+        });
+      },
+    );
+    const action = TaskSharedActions.updateTask({
+      ...taskUpdate(
+        task.id,
         {
-          clientId,
-          opId: uuidv7(),
-          acceptedAtUtc,
+          ...withoutPriority(changes),
+          ...(changes.isDone === true &&
+            changes.doneOn === undefined && { doneOn: capture.timestamp }),
+          ...capture.outcome?.fields,
         },
-      );
-      const captured = {
-        ...changes,
-        ...(changes.isDone === true &&
-          changes.doneOn === undefined && { doneOn: acceptedAtUtc }),
-        ...weeklyOutcome.fields,
-      };
-      store.dispatch(
-        TaskSharedActions.updateTask({
-          ...taskUpdate(id, captured, skipSyntax, entities),
-          weeklyOutcome,
-        }),
-      );
-      return true;
-    } catch {
-      injector
-        .get(SnackService)
-        .open({ type: 'ERROR', msg: T.GLOBAL_SNACK.ACTION_REJECTED });
-      return false;
-    }
+        skipSyntax,
+        readTasks(),
+      ),
+      ...(capture.outcome && { weeklyOutcome: capture.outcome }),
+    });
+    capture.bind(action);
+    store.dispatch(action);
+    return capture.committed;
   };
 
   return (id, changes, skipSyntax) => {
@@ -102,13 +110,29 @@ export const injectNativeTaskUpdate = (readTasks: () => ActiveTasks): UpdateTask
     const task = entities[id];
     const isWholeTask = Object.hasOwn(changes, 'id');
     if (
-      task &&
-      !hasUnsupportedWeeklyFormat(task) &&
       changes.priority !== undefined &&
       Object.hasOwn(changes, 'priority') &&
       !isWholeTask
     ) {
-      return capturePriority(id, { ...changes }, skipSyntax);
+      if (needsNativeTaskConfirmation(changes)) {
+        const patch = { ...changes };
+        return loadNativePriorityClient(injector.get(ClientIdService)).then(
+          (clientId) => {
+            const current = readTasks()[id];
+            return task &&
+              current?.created === task.created &&
+              !hasUnsupportedWeeklyFormat(current)
+              ? dispatchPriority(current, patch, skipSyntax, clientId)
+              : reject();
+          },
+          reject,
+        );
+      }
+      if (task && !hasUnsupportedWeeklyFormat(task)) {
+        const candidate = injector.get(ClientIdService).cachedClientId ?? undefined;
+        void dispatchPriority(task, changes, skipSyntax, candidate);
+        return undefined;
+      }
     }
     const patch = isWholeTask ? withoutPriority(changes) : changes;
     store.dispatch(

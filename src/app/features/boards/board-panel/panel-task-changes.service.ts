@@ -19,6 +19,7 @@ import { getCalendarDateForDueDay } from '../boards.util';
 import { dateStrToUtcDate } from '../../../util/date-str-to-utc-date';
 import { getDeadlineAutoPlanFields } from '../../tasks/util/get-deadline-auto-plan-fields';
 import { DateService } from '../../../core/date/date.service';
+import { requireNativeTaskUpdate } from '../../tasks/weekly-planning/native-priority-capture';
 
 /**
  * Writes what a task needs to match a board panel (`TaskMatchChanges`) with
@@ -68,7 +69,9 @@ export class PanelTaskChangesService {
       ...(changes.priority !== undefined ? { priority: changes.priority } : {}),
     };
     if (Object.keys(updates).length > 0) {
-      await this._injector.get(TaskService).update(task.id, updates);
+      await requireNativeTaskUpdate(updates, (patch) =>
+        this._injector.get(TaskService).update(task.id, patch),
+      );
     }
     if (changes.isUnschedule) {
       this._store.dispatch(
