@@ -9,12 +9,12 @@
  *      compiled dependency lives outside the files glob in electron-builder.yaml
  *      and is therefore missing from app.asar at runtime.
  *
- *   2. No bare require() targets a package that electron-builder.yaml lists as
- *      excluded from the asar (e.g. require('@noble/ciphers')). This catches
+ *   2. Bare require() targets matched by exclusions in electron-builder.yaml
+ *      resolve to files inside the actual archive. This catches
  *      the regression class where dev (running against on-disk node_modules)
  *      succeeds, but the packaged release crashes with MODULE_NOT_FOUND because
- *      the package was pruned out of app.asar. The exclusion list is parsed
- *      from electron-builder.yaml; keep that file as the single source of truth.
+ *      the package was pruned out of app.asar. The base exclusions select
+ *      which bare targets to check, including packages restored by a FileSet.
  *
  * Usage:
  *   node tools/verify-electron-requires.js <path/to/app.asar>
@@ -22,6 +22,7 @@
  * Exits 0 on success, 1 when violations are found, 2 on usage errors.
  */
 const fs = require('fs');
+const { createRequire } = require('node:module');
 const os = require('os');
 const path = require('path');
 
@@ -46,7 +47,7 @@ try {
   process.exit(2);
 }
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-verify-asar-'));
+const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sp-verify-asar-'));
 const errors = [];
 
 // Note: `electron/preload.js` is an esbuild bundle produced by
@@ -78,7 +79,7 @@ const collectRelativeRequires = (src) => {
 
 // Bare specifiers: anything that doesn't start with '.' or '/'. Built-ins
 // (fs, path, electron, etc.) and runtime deps both pass through here; the
-// exclusion check below is what flags forbidden ones.
+// exclusion check below selects which ones to resolve against the archive.
 const collectBareRequires = (src) => {
   const targets = [];
   const re = /\brequire\(\s*(['"])([^./'"][^'"\n]*)\1\s*\)/g;
@@ -89,8 +90,7 @@ const collectBareRequires = (src) => {
 
 // Parse `'!**/<name>/**'` entries from electron-builder.yaml. Multi-segment
 // patterns like '!**/@nx/nx-darwin-*/**' don't match this shape and are
-// intentionally skipped — only full-package exclusions count as "you can't
-// import this from electron/".
+// intentionally skipped — only full-package exclusions select bare targets.
 const parseExcludedPackages = (yamlPath) => {
   const text = fs.readFileSync(yamlPath, 'utf8');
   const re = /^\s*-\s*['"]!\*\*\/([^/'"*]+)\/\*\*['"]\s*$/gm;
@@ -167,8 +167,16 @@ try {
       for (const target of collectBareRequires(src)) {
         const hit = isExcludedBareRequire(target, excludedPackages);
         if (hit != null) {
+          try {
+            const resolved = createRequire(file).resolve(target);
+            if (isInsideTmp(resolved) && isInsideTmp(fs.realpathSync(resolved))) {
+              continue;
+            }
+          } catch {
+            // Report the same packaging failure for an unresolvable target.
+          }
           errors.push(
-            `${path.relative(tmp, file)}: require('${target}') targets '${hit}', which electron-builder.yaml excludes from app.asar — the packaged release will crash with MODULE_NOT_FOUND`,
+            `${path.relative(tmp, file)}: require('${target}') matches the '${hit}' exclusion in electron-builder.yaml and cannot resolve inside app.asar (possible MODULE_NOT_FOUND)`,
           );
         }
       }
@@ -189,12 +197,9 @@ if (errors.length) {
   console.error(
     '\nFix for excluded-package requires: either drop the require in electron/',
   );
-  console.error('or remove the matching `!**/<pkg>/**` line from electron-builder.yaml');
-  console.error('(and the two build/electron-builder.mas*.yaml siblings).');
+  console.error('or ship its runtime entry in the effective packaging config.');
   process.exit(1);
 }
 
-console.log(`OK: all require() targets under electron/ resolve cleanly in ${asarPath}`);
-console.log(
-  `     (${excludedPackages.size} package(s) checked against asar exclusion list)`,
-);
+console.log(`OK: checked require() targets under electron/ resolve inside ${asarPath}`);
+console.log(`     (${excludedPackages.size} base package exclusion(s))`);

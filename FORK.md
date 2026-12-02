@@ -76,6 +76,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 13 | Request the desktop assistant from the Plugin API with an optional key-result reference | `packages/plugin-api/src/types.ts`; `src/app/core/window-ea.d.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
 | 14 | Store assistant attempt markers and publish committed pairs through the local replay frontier | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/operation-log-store-rows.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts` | permanent | `npm run checkFile`; app type check |
 | 15 | Connect the protected KR host to the ordinary desktop main frame | `electron/start-app.ts`; `electron/preload.ts`; `src/app/app.component.ts` | permanent | `npm run checkFile`; Electron and Angular type checks |
+| 16 | Verify bare imports matching base exclusions against the packaged ASAR | `tools/verify-electron-requires.js` | permanent | macOS ASAR with the fork FileSet; fixture ASAR without the runtime entry |
 
 ## Upstream change budget
 
