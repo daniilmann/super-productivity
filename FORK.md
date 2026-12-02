@@ -75,6 +75,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 12 | Bind the assistant loader to the desktop window and expose a request to open it | `electron/start-app.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
 | 13 | Request the desktop assistant from the Plugin API with an optional key-result reference | `packages/plugin-api/src/types.ts`; `src/app/core/window-ea.d.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
 | 14 | Store assistant attempt markers and publish committed pairs through the local replay frontier | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/operation-log-store-rows.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts` | permanent | `npm run checkFile`; app type check |
+| 15 | Connect the protected KR host to the ordinary desktop main frame | `electron/start-app.ts`; `electron/preload.ts`; `src/app/app.component.ts` | permanent | `npm run checkFile`; Electron and Angular type checks |
 
 ## Upstream change budget
 
@@ -150,7 +151,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `electron/assistant-exchange/plugin-archive.ts`, `electron/assistant-exchange/plugin-archive-pin.json`,
   and `electron/assistant-plugin-archive.fork.test.cjs` — verify the complete ZIP against the
   packaged pin and provide the verified byte snapshot to a trusted loader.
-- `electron/assistant-exchange/plugin-{assets,entry,loader,preload}.ts`,
+- `electron/assistant-exchange/plugin-{assets,document,entry,loader,preload}.ts`,
   `electron/assistant-plugin-assets.fork.test.cjs`, and `e2e/electron/assistant-plugin-loader.cjs`
   — load `assistant.html` and its assets from `plugin-archive.zip` in a hidden
   WebContentsView with a persistent partition per verified profile and a fixed origin.
@@ -185,6 +186,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/op-log/persistence/assistant-journal{,.types}.ts` and
   `src/app/plugins/assistant-commit-host.service.ts` — assistant attempt journal in
   SUP_OPS, atomic local append, and post-commit replay.
+- `electron/assistant-exchange/kr-*.ts` and
+  `src/app/plugins/assistant-kr-{desktop-host,link-proof}.service.ts` — closed Telos
+  coordinator, exact originating receipts, prepared pairs and local commit replies.
+- `src/app/plugins/assistant-kr-journal-projection.ts` — exact Telos journal and persisted value reading.
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/reply-to-document-bound-call.ts` — binds assistant navigation
   and save-state replies to the requesting iframe document.

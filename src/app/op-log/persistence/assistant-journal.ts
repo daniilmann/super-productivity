@@ -14,6 +14,7 @@ import { TabSeqFrontierService } from './tab-seq-frontier.service';
 import { CURRENT_SCHEMA_VERSION } from './schema-migration.service';
 import {
   AssistantAttemptPlan,
+  AssistantAttemptScope,
   AssistantAttemptStatus,
   AssistantCommitAdmission,
   AssistantCommittedOutcome,
@@ -225,10 +226,21 @@ export class AssistantJournal {
     );
   }
 
-  status(attemptId: string): Promise<AssistantAttemptStatus> {
+  status(
+    attemptId: string,
+    scope?: AssistantAttemptScope,
+  ): Promise<AssistantAttemptStatus> {
     return this._db.transaction([STORE_NAMES.META], 'readonly', async (tx) => {
       const entry = await findAttempt(tx, attemptId);
-      return entry ? toStatus(entry) : unknownAssistantAttempt(attemptId);
+      if (
+        !entry ||
+        (scope &&
+          (entry.plan.lineId !== scope.lineId ||
+            entry.plan.profileId !== scope.profileId ||
+            entry.plan.generation !== scope.generation))
+      )
+        return unknownAssistantAttempt(attemptId);
+      return toStatus(entry);
     });
   }
 

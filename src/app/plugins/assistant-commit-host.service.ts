@@ -9,6 +9,7 @@ import { HydrationStateService } from '../op-log/apply/hydration-state.service';
 import { LOCK_NAMES } from '../op-log/core/operation-log.const';
 import {
   AssistantAttemptPlan,
+  AssistantAttemptScope,
   AssistantAttemptStatus,
   AssistantCommitAdmission,
   AssistantCommittedOutcome,
@@ -182,9 +183,14 @@ export class AssistantCommitHostService {
   }
 
   /** Recover the original result by ID, including before or after a restart. */
-  async status(attemptId: string): Promise<AssistantAttemptStatus> {
+  async status(
+    attemptId: string,
+    scope?: AssistantAttemptScope,
+  ): Promise<AssistantAttemptStatus> {
     const journal = await this._opLog.assistantJournal();
-    return this._lock.request(LOCK_NAMES.OPERATION_LOG, () => journal.status(attemptId));
+    return this._lock.request(LOCK_NAMES.OPERATION_LOG, () =>
+      journal.status(attemptId, scope),
+    );
   }
 
   /** Caller proves the old executor has stopped. Storage checks both reserved op IDs. */

@@ -192,7 +192,7 @@ export const createAssistantDialogue = (
       return undefined;
     }
 
-    const context = [];
+    const context: { ref: string; text: string }[] = [];
     const keyResult = draft.krRef && sources.get(draft.krRef);
     if (keyResult && draft.krRef) {
       context.push({ ref: draft.krRef, text: keyResult.text });
@@ -246,12 +246,14 @@ export const createAssistantDialogue = (
       if (!isCurrent() || !valid) {
         return { status: 'failed', reason: 'invalid-response' };
       }
+      const snapshot = request.sources.get(proposal.krRef)?.krSnapshot;
       const offer = await registerMeasurementOffer(
         ports,
         active.surface,
         bindingId,
         recipient,
         proposal,
+        snapshot && { text: request.draft.text, snapshot, isCurrent },
       );
       if (offer && isCurrent() && !active.offered.has(offer.proposalId)) {
         active.offered.set(offer.proposalId, offer);

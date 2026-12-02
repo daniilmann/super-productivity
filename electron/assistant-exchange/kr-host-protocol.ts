@@ -1,0 +1,88 @@
+import type {
+  AssistantAttemptPlan,
+  AssistantAttemptStatus,
+  AssistantOperationRef,
+  AssistantPreparedPair,
+} from '../../src/app/op-log/persistence/assistant-journal.types';
+import type { KrRecord } from './kr-document';
+import type {
+  AssistantMeasurementScope,
+  AssistantMeasurementSnapshot,
+} from './measurement-package';
+
+export const KR_HOST_REQUEST = 'assistant-kr-host:request';
+export const KR_HOST_REPLY = 'assistant-kr-host:reply';
+
+export interface KrLine extends AssistantMeasurementScope {
+  readonly httpsOrigin: string;
+  readonly accountId: string;
+}
+
+export interface KrExactLink extends AssistantOperationRef {
+  readonly wrapper: string;
+  readonly seq: number;
+}
+
+export interface KrLinks {
+  readonly clientId: string;
+  readonly schemaVersion: number;
+  readonly proofId: string;
+  readonly offered: KrExactLink;
+  readonly decision: KrExactLink;
+}
+
+export interface KrTarget {
+  readonly krRef: string;
+  readonly snapshot: AssistantMeasurementSnapshot;
+}
+
+export interface KrAppend {
+  readonly insert: KrRecord;
+  readonly parents: readonly KrRecord[];
+  readonly target?: KrTarget;
+}
+
+type KrWireOperation = Omit<AssistantPreparedPair['fact'], 'actionType' | 'opType'> & {
+  actionType: `${AssistantPreparedPair['fact']['actionType']}`;
+  opType: `${AssistantPreparedPair['fact']['opType']}`;
+};
+export type KrWirePair = {
+  readonly fact: KrWireOperation;
+  readonly outcome: KrWireOperation;
+};
+
+export type KrHostBegin =
+  | AssistantAttemptStatus
+  | {
+      readonly state: 'begin';
+      readonly attemptId: string;
+    };
+
+export interface KrHostOperations {
+  open: [{ line: KrLine }, boolean];
+  snapshot: [{ krRef: string }, AssistantMeasurementSnapshot];
+  journal: [{ proposalId: string }, readonly KrRecord[]];
+  append: [{ append: KrAppend }, boolean];
+  links: [{ offered: KrRecord; decision: KrRecord; target: KrTarget }, KrLinks];
+  begin: [{ plan: AssistantAttemptPlan; proofId: string }, KrHostBegin];
+  commit: [{ attemptId: string; pair: KrWirePair }, AssistantAttemptStatus];
+  refuse: [{ attemptId: string }, AssistantAttemptStatus];
+  status: [{ attemptId: string }, AssistantAttemptStatus];
+}
+
+export type KrHostOperation = keyof KrHostOperations;
+export type KrHostCommand =
+  | {
+      [K in KrHostOperation]: { operation: K } & KrHostOperations[K][0];
+    }[KrHostOperation]
+  | { operation: 'close' };
+export interface KrHostEnvelope {
+  readonly documentId: string;
+  readonly requestId: string;
+  readonly deadline: number;
+  readonly command: KrHostCommand;
+}
+
+export interface KrHostPreload {
+  connect(handler: (request: KrHostEnvelope) => Promise<unknown>): void;
+}

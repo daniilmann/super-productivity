@@ -17,6 +17,7 @@ import type {
   AssistantMeasurementPorts,
   AssistantMeasurementPreview,
   AssistantMeasurementReceipt,
+  AssistantMeasurementSnapshot,
   AssistantVerifiedMeasurement,
 } from './measurement-package';
 
@@ -52,6 +53,12 @@ interface AssistantRawReply {
   body: Uint8Array;
 }
 
+export interface AssistantOfferOrigin {
+  readonly text: string;
+  readonly snapshot: AssistantMeasurementSnapshot;
+  isCurrent(): boolean;
+}
+
 export interface AssistantDialogueRuntime
   extends
     Pick<AssistantExchangePorts, 'getRecipient' | 'readCredential'>,
@@ -64,6 +71,7 @@ export interface AssistantDialogueRuntime
   registerOffered: (
     offer: AssistantOfferedMeasurement,
     scope: Readonly<AssistantScope>,
+    origin?: AssistantOfferOrigin,
   ) => Promise<string | undefined> | Promise<void>;
   turnTimeoutMs?: number;
 }

@@ -1,13 +1,32 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AssistantDraftRequest, AssistantDraftResponse } from './draft-channel';
+import type { AssistantDraftRequest } from './draft-channel';
+import type { KrDocumentOperation, KrDocumentHost } from './kr-document';
+import type { AssistantMeasurementScope } from './measurement-package';
 
-type DraftHandler = (request: AssistantDraftRequest) => Promise<AssistantDraftResponse>;
+type DocumentRequest =
+  | AssistantDraftRequest
+  | (KrDocumentOperation & { scope: AssistantMeasurementScope });
+type DocumentHandler = (request: DocumentRequest) => Promise<unknown>;
 
 if (process.isMainFrame) {
-  let handler: DraftHandler | undefined;
+  let handler: DocumentHandler | undefined;
   let ready = false;
+  const exit = <K extends keyof KrDocumentHost>(
+    operation: K,
+    ...args: Parameters<KrDocumentHost[K]>
+  ): ReturnType<KrDocumentHost[K]> =>
+    (ready
+      ? ipcRenderer.invoke('assistant-plugin:kr-exit', { operation, args })
+      : Promise.resolve(undefined)) as ReturnType<KrDocumentHost[K]>;
+  const kr: KrDocumentHost = {
+    readOwnerTurn: (...args) => exit('readOwnerTurn', ...args),
+    readMeasurementSnapshot: (...args) => exit('readMeasurementSnapshot', ...args),
+    readJournal: (...args) => exit('readJournal', ...args),
+    appendJournal: (...args) => exit('appendJournal', ...args),
+  };
   contextBridge.exposeInMainWorld('telosAssistantDrafts', {
-    connect: (candidate: DraftHandler): void => {
+    kr,
+    connect: (candidate: DocumentHandler): void => {
       if (!ready && !handler && typeof candidate === 'function') {
         handler = candidate;
       }
@@ -19,11 +38,11 @@ if (process.isMainFrame) {
   });
   ipcRenderer.on(
     'assistant-plugin:draft-request',
-    (_event, id: string, request: AssistantDraftRequest) => {
+    (_event, id: string, request: DocumentRequest) => {
       if (!ready || !handler) {
         return;
       }
-      const reply = (result: AssistantDraftResponse): void => {
+      const reply = (result: unknown): void => {
         ipcRenderer.send('assistant-plugin:draft-reply', id, result);
       };
       const failure = (): void => {

@@ -28,6 +28,7 @@ class C1MeasurementList {
   private revision = 0;
   private available = false;
   private applying = false;
+  private statusPoll?: number;
 
   constructor(
     private readonly api: C1MeasurementApi,
@@ -191,9 +192,13 @@ class C1MeasurementList {
       const unlocked = this.available && !this.applying && !status;
       row.include.disabled = !unlocked;
       row.value.disabled = !unlocked;
-      row.check.hidden = !status;
+      row.check.hidden = status !== 'pending' && status !== 'unknown';
       if (status === 'pending') {
         row.outcome.textContent = 'Внесение ожидает подтверждения.';
+      } else if (status === 'committed') {
+        row.outcome.textContent = 'Записано, ждём синхронизацию.';
+      } else if (status === 'failed') {
+        row.outcome.textContent = `Измерение не внесено. ${this.manual}`;
       } else if (status === 'unknown') {
         row.outcome.textContent = `Исход внесения неизвестен. ${this.manual}`;
       } else if (ready.has(proposalId)) {
@@ -211,7 +216,20 @@ class C1MeasurementList {
     if (row) {
       row.receipt = receipt;
       row.submitted = undefined;
+      if (receipt.status === 'pending') this.pollPending();
     }
+  }
+
+  private pollPending(): void {
+    if (this.statusPoll !== undefined) return;
+    this.statusPoll = window.setTimeout(() => {
+      this.statusPoll = undefined;
+      for (const [proposalId, row] of this.rows) {
+        if (row.receipt?.status === 'pending' && !row.check.disabled) {
+          void this.checkStatus(proposalId);
+        }
+      }
+    }, 800);
   }
 
   private async apply(preview: C1MeasurementPreview): Promise<void> {

@@ -60,3 +60,8 @@ export const unknownAssistantAttempt = (attemptId: string): AssistantAttemptStat
   state: 'unknown',
   attemptId,
 });
+
+export type AssistantAttemptScope = Pick<
+  AssistantAttemptPlan,
+  'lineId' | 'profileId' | 'generation'
+>;

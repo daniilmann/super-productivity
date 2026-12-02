@@ -46,7 +46,11 @@ export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntim
 
 interface AssistantDialogueContext {
   krRef?: string;
-  verifiedDocument?: { drafts?: AssistantDraftStore };
+  verifiedDocument?: {
+    drafts?: AssistantDraftStore;
+    runtime?: AssistantRuntime;
+    revokeKr?: () => void;
+  };
 }
 
 interface AssistantWindowLifetime {
@@ -130,7 +134,7 @@ const createC1Window = (parent: BrowserWindow): BrowserWindow => {
 };
 
 export const createAssistantExchange = (
-  runtime?: AssistantRuntime,
+  defaultRuntime?: AssistantRuntime,
 ): AssistantExchange => {
   let revokeCurrent: (() => void) | undefined;
   let lastDraft: AssistantWindowDraft | undefined;
@@ -141,6 +145,7 @@ export const createAssistantExchange = (
     context,
     lifetime,
   ) => {
+    const runtime = context?.verifiedDocument?.runtime ?? defaultRuntime;
     const verifiedScope = getVerifiedScope();
     if (!canOpenAssistant(parent, verifiedScope) || lifetime?.signal.aborted) {
       return false;
@@ -246,6 +251,7 @@ export const createAssistantExchange = (
       }
       const attempt = new AbortController();
       changingCredential = attempt;
+      context?.verifiedDocument?.revokeKr?.();
       broker?.revokeCurrentPreview();
       dialogue?.revoke();
       try {

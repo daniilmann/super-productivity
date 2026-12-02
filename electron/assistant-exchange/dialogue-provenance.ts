@@ -1,4 +1,5 @@
 import { assistantScope } from './assistant-binding';
+import type { AssistantMeasurementSnapshot } from './measurement-package';
 import type { AssistantScope } from './consent-broker';
 import { hasOnlyFields, isDialogueText } from './dialogue-response';
 
@@ -13,6 +14,7 @@ export interface AssistantSource {
   kind: 'goal' | 'key-result' | 'transfer' | 'reply' | 'journal';
   text: string;
   parentRefs: readonly string[];
+  krSnapshot?: AssistantMeasurementSnapshot;
 }
 
 export type ReadAssistantSource = (
@@ -78,7 +80,7 @@ export const readDialogueSources = async (
     ) {
       return false;
     }
-    const { kind, text, parentRefs } = source;
+    const { kind, text, parentRefs, krSnapshot } = source;
     const parents = [...parentRefs];
     if (
       kind !== 'goal' &&
@@ -94,7 +96,12 @@ export const readDialogueSources = async (
       }
     }
     ancestors.delete(ref);
-    sources.set(ref, { kind, text, parentRefs: parents });
+    sources.set(ref, {
+      kind,
+      text,
+      parentRefs: parents,
+      ...(krSnapshot && { krSnapshot }),
+    });
     return true;
   };
 
@@ -120,6 +127,8 @@ export const matchesDialogueSources = (
       !latest ||
       latest.kind !== source.kind ||
       latest.text !== source.text ||
+      latest.krSnapshot?.bytes !== source.krSnapshot?.bytes ||
+      latest.krSnapshot?.wipeBytes !== source.krSnapshot?.wipeBytes ||
       latest.parentRefs.length !== source.parentRefs.length ||
       latest.parentRefs.some((parent, index) => parent !== source.parentRefs[index])
     ) {

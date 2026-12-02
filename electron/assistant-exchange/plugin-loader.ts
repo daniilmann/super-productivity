@@ -1,39 +1,40 @@
-import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { app, powerMonitor, protocol, WebContentsView } from 'electron';
-import type {
-  BrowserWindow,
-  Session,
-  WebContents,
-  WebFrameMain,
-  WebPreferences,
-} from 'electron';
+import { app, powerMonitor, protocol } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 import { getIsLocked, getIsQuiting } from '../shared-state';
-import { assertSecureWebPreferences } from '../web-preferences-guard';
 import { isSameAssistantScope } from './consent-broker';
 import type { AssistantScope } from './consent-broker';
-import { createAssistantDraftChannel, getAssistantDraftSession } from './draft-channel';
-import type { AssistantDraftStore } from './draft-channel';
 import { canOpenAssistant } from './host';
 import type { AssistantExchange } from './host';
-import { ASSISTANT_PLUGIN_PAGE, readAssistantPluginAssets } from './plugin-assets';
+import { createKrHostChannel } from './kr-host-channel';
+import type { KrLine } from './kr-host-protocol';
+import { jcs } from './kr-format';
+import type { KrAttestation } from './kr-pair';
+import { createKrSession } from './kr-session';
+import type { AssistantRuntime } from './host';
+import type { AssistantDialogueRuntime } from './dialogue-api';
+import { readAssistantPluginAssets } from './plugin-assets';
+import {
+  createAssistantPluginDocument,
+  ASSISTANT_PLUGIN_SCHEME,
+} from './plugin-document';
 
-const SCHEME = 'planner-assistant';
-const ORIGIN = `${SCHEME}://sp-telos`;
-const CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; " +
-  "frame-ancestors 'none'; form-action 'none'";
 const installedEntries = new WeakSet<WebContents>();
-const activeDraftSessions = new WeakSet<Session>();
 
 export const registerAssistantPluginScheme = (): void => {
   protocol.registerSchemesAsPrivileged([
-    { scheme: SCHEME, privileges: { standard: true, secure: true } },
+    { scheme: ASSISTANT_PLUGIN_SCHEME, privileges: { standard: true, secure: true } },
   ]);
 };
 
+export interface AssistantKrBinding {
+  readonly line: KrLine;
+  readonly signerId: string;
+  readonly publicKeySpki: string;
+}
+
 export interface AssistantProfilePort {
   getActiveScope: () => Readonly<AssistantScope> | undefined;
+  getKrBinding?: () => AssistantKrBinding | undefined;
   // Notify synchronously on every change (including removal or reactivation).
   onScopeChanged: (invalidate: () => void) => () => void;
   // The trusted profile supplies its durable, owner-confirmed wipe boundary.
@@ -45,13 +46,11 @@ export interface AssistantPluginPorts {
   readArchive: () => Promise<Uint8Array>;
   verifyArchive: (candidate: unknown) => Buffer | undefined;
   exchange: AssistantExchange;
-}
-
-interface AssistantPluginDocument {
-  isLive: () => boolean;
-  verify: () => Promise<boolean>;
-  getDraftStore: () => AssistantDraftStore | undefined;
-  close: () => void;
+  kr?: {
+    runtime: Pick<AssistantDialogueRuntime, 'getRecipient' | 'readCredential' | 'post'> &
+      Pick<AssistantRuntime, 'credentialSetup'>;
+    attestation(binding: AssistantKrBinding): KrAttestation | undefined;
+  };
 }
 
 export const installAssistantPluginEntry = (
@@ -86,9 +85,39 @@ export const installAssistantPluginEntry = (
   installedEntries.add(contents);
 };
 
+const readKrBinding = (
+  scope: Readonly<AssistantScope>,
+  getBinding?: AssistantProfilePort['getKrBinding'],
+): AssistantKrBinding | undefined => {
+  const binding = getBinding?.();
+  if (!binding) return undefined;
+  const {
+    line: { lineId, httpsOrigin, accountId, profileId, generation },
+    signerId,
+    publicKeySpki,
+  } = binding;
+  const line = { lineId, httpsOrigin, accountId, profileId, generation };
+  try {
+    const url = new URL(httpsOrigin);
+    if (
+      !isSameAssistantScope(scope, line) ||
+      url.protocol !== 'https:' ||
+      url.origin !== httpsOrigin ||
+      !lineId.trim() ||
+      !accountId.trim() ||
+      !signerId.trim() ||
+      !publicKeySpki.trim()
+    )
+      return undefined;
+    return { line, signerId, publicKeySpki };
+  } catch {
+    return undefined;
+  }
+};
+
 const createAssistantPluginLoader = (
   parent: BrowserWindow,
-  { profile, readArchive, verifyArchive, exchange }: AssistantPluginPorts,
+  { profile, readArchive, verifyArchive, exchange, kr }: AssistantPluginPorts,
 ): ((krRef?: string) => Promise<boolean>) => {
   const parentContents = parent.webContents;
   let active: Promise<boolean> | undefined;
@@ -106,6 +135,8 @@ const createAssistantPluginLoader = (
     const scope = { ...currentScope };
     const lifetime = new AbortController();
     let closeDocument: (() => void) | undefined;
+    let closeKr: (() => void) | undefined;
+    const parentFrame = parentContents.mainFrame;
     let unsubscribe: (() => void) | undefined;
 
     const getScope = (): AssistantScope | undefined => {
@@ -120,6 +151,7 @@ const createAssistantPluginLoader = (
         return;
       }
       lifetime.abort();
+      closeKr?.();
       closeDocument?.();
       unsubscribe?.();
       if (!parentContents.isDestroyed()) {
@@ -170,10 +202,55 @@ const createAssistantPluginLoader = (
       const getLiveScope = (): AssistantScope | undefined =>
         document.isLive() ? getScope() : undefined;
       if (await document.verify()) {
+        const binding = readKrBinding(scope, profile.getKrBinding);
+        const bindingBytes = binding && jcs(binding);
+        let krRevoked = false;
+        const isKrLive = (): boolean => {
+          const current = readKrBinding(scope, profile.getKrBinding);
+          return (
+            !krRevoked && !!getLiveScope() && !!current && jcs(current) === bindingBytes
+          );
+        };
+        const key = binding && kr?.attestation(binding);
+        let runtime: AssistantRuntime | undefined;
+        if (binding && key && kr && isKrLive()) {
+          const channel = createKrHostChannel(
+            parentContents,
+            parentFrame,
+            binding.line,
+            isKrLive,
+          );
+          const krSession = createKrSession(
+            binding.line,
+            key,
+            channel,
+            document.requestKr,
+            isKrLive,
+            lifetime.signal,
+          );
+          closeKr = () => {
+            krRevoked = true;
+            krSession.close();
+          };
+          document.setKrHost((request) => krSession.exit(request));
+          runtime = {
+            ...kr.runtime,
+            ...krSession.measurements,
+            readSource: krSession.readSource,
+            registerOffered: krSession.registerOffered,
+          };
+        }
         const opened = await exchange.open(
           parent,
           getLiveScope,
-          { krRef, verifiedDocument: { drafts: document.getDraftStore() } },
+          {
+            krRef,
+            verifiedDocument: {
+              drafts: document.getDraftStore(),
+              runtime,
+              revokeKr: closeKr,
+            },
+          },
           {
             signal: lifetime.signal,
             onClosed: revoke,
@@ -207,214 +284,5 @@ const createAssistantPluginLoader = (
       active = attempt;
     }
     return active;
-  };
-};
-
-const createAssistantPluginDocument = (
-  parent: BrowserWindow,
-  assets: ReturnType<typeof readAssistantPluginAssets>,
-  scope: Readonly<AssistantScope>,
-  getScope: () => AssistantScope | undefined,
-  revoke: () => void,
-  throughGeneration?: number,
-): AssistantPluginDocument => {
-  const page = `${ORIGIN}/${randomUUID()}/${ASSISTANT_PLUGIN_PAGE}`;
-  const assetUrl = (name: string): string =>
-    name === ASSISTANT_PLUGIN_PAGE ? page : `${ORIGIN}/${name}`;
-  const routes = new Map(Array.from(assets, ([name, asset]) => [assetUrl(name), asset]));
-  const localSession = getAssistantDraftSession(scope.profileId);
-  if (!getScope() || activeDraftSessions.has(localSession)) {
-    throw new Error('Assistant document session is unavailable');
-  }
-  const webPreferences: WebPreferences = {
-    session: localSession,
-    preload: join(__dirname, 'plugin-preload.js'),
-    sandbox: true,
-    contextIsolation: true,
-    nodeIntegration: false,
-    nodeIntegrationInSubFrames: false,
-    nodeIntegrationInWorker: false,
-    webSecurity: true,
-    webviewTag: false,
-    disableDialogs: true,
-    devTools: false,
-    spellcheck: false,
-  };
-  assertSecureWebPreferences(webPreferences, 'assistant-plugin');
-  localSession.setPermissionCheckHandler(() => false);
-  localSession.setPermissionRequestHandler((_contents, _permission, respond) => {
-    respond(false);
-  });
-  localSession.protocol.handle(SCHEME, (request) => {
-    const asset = routes.get(request.url);
-    if (!asset || request.method !== 'GET') {
-      return new Response(null, { status: 404 });
-    }
-    return new Response(asset.bytes, {
-      headers: [
-        ['Content-Type', asset.contentType],
-        ['Content-Security-Policy', CSP],
-        ['Cache-Control', 'no-store'],
-        ['X-Content-Type-Options', 'nosniff'],
-      ],
-    });
-  });
-  activeDraftSessions.add(localSession);
-  const removeRoutes = (): void => {
-    routes.clear();
-    localSession.webRequest.onBeforeRequest((_details, respond) => {
-      respond({ cancel: true });
-    });
-    localSession.protocol.unhandle(SCHEME);
-    activeDraftSessions.delete(localSession);
-  };
-
-  let view: WebContentsView;
-  try {
-    view = new WebContentsView({ webPreferences });
-    // Keep the verified document hidden for the lifetime of the user-facing C1.
-    view.setVisible(false);
-    parent.contentView.addChildView(view);
-  } catch (error) {
-    removeRoutes();
-    throw error;
-  }
-
-  const contents = view.webContents;
-  const contentsId = contents.id;
-  localSession.webRequest.onBeforeRequest(
-    ({ url, resourceType, webContentsId }, respond) => {
-      const allowed = resourceType === 'mainFrame' ? url === page : routes.has(url);
-      respond({
-        cancel: !allowed || (webContentsId !== undefined && webContentsId !== contentsId),
-      });
-    },
-  );
-  let frame: WebFrameMain | undefined;
-  let started = false;
-  let verified = false;
-  let hasDraftAdapter = false;
-  let closed = false;
-  let finishVerification: ((accepted: boolean) => void) | undefined;
-
-  const blockDownload = (event: Electron.Event): void => {
-    event.preventDefault();
-  };
-  localSession.on('will-download', blockDownload);
-
-  const close = (): void => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    frame = undefined;
-    finishVerification?.(false);
-    channel.close();
-    removeRoutes();
-    if (!parent.isDestroyed()) {
-      parent.contentView.removeChildView(view);
-    }
-    if (!contents.isDestroyed()) {
-      view.webContents.close({ waitForBeforeUnload: false });
-    }
-    localSession.off('will-download', blockDownload);
-  };
-  const blockNavigation = (event: Electron.Event): void => {
-    event.preventDefault();
-    revoke();
-  };
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  contents.on('will-attach-webview', (event) => {
-    event.preventDefault();
-  });
-  contents.on('will-frame-navigate', blockNavigation);
-  contents.on('will-redirect', blockNavigation);
-  contents.on('did-start-navigation', ({ url, isMainFrame, isSameDocument }) => {
-    if (started || !isMainFrame || isSameDocument || url !== page) {
-      revoke();
-    }
-    started = true;
-  });
-  contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame) => {
-    if (!closed && started && !frame && isMainFrame && url === page) {
-      frame = contents.mainFrame;
-    } else {
-      revoke();
-    }
-  });
-  contents.on('did-navigate-in-page', revoke);
-  contents.on('render-process-gone', revoke);
-  contents.once('destroyed', revoke);
-
-  const hasLiveFrame = (): boolean =>
-    !!frame &&
-    !closed &&
-    !!getScope() &&
-    !contents.isDestroyed() &&
-    contents.session === localSession &&
-    !frame.detached &&
-    contents.mainFrame === frame &&
-    frame.url === page;
-
-  const isLive = (): boolean => verified && hasLiveFrame();
-  const channel = createAssistantDraftChannel(
-    contents,
-    scope,
-    () => (isLive() && hasDraftAdapter ? frame : undefined),
-    throughGeneration,
-  );
-  return {
-    isLive,
-    getDraftStore: () => (isLive() && hasDraftAdapter ? channel.store : undefined),
-    verify: () =>
-      new Promise<boolean>((resolve) => {
-        let target: WebFrameMain | undefined;
-        const onReady = (
-          event: Electron.IpcMainEvent,
-          connected: unknown,
-          ...extra: unknown[]
-        ): void => {
-          if (
-            target &&
-            event.sender === contents &&
-            event.senderFrame === target &&
-            hasLiveFrame() &&
-            typeof connected === 'boolean' &&
-            extra.length === 0
-          ) {
-            hasDraftAdapter = connected;
-            finish(true);
-          }
-        };
-        const finish = (accepted: boolean): void => {
-          if (finishVerification !== finish) {
-            return;
-          }
-          clearTimeout(timeout);
-          contents.ipc.off('assistant-plugin:document-ready', onReady);
-          finishVerification = undefined;
-          verified = accepted;
-          resolve(accepted);
-        };
-        const timeout = setTimeout(() => {
-          finish(false);
-        }, 5_000);
-        finishVerification = finish;
-        contents.ipc.on('assistant-plugin:document-ready', onReady);
-        void contents
-          .loadURL(page)
-          .then(() => {
-            if (finishVerification !== finish || !frame || !hasLiveFrame()) {
-              finish(false);
-              return;
-            }
-            target = frame;
-            target.send('assistant-plugin:verify-document');
-          })
-          .catch(() => {
-            finish(false);
-          });
-      }),
-    close,
   };
 };

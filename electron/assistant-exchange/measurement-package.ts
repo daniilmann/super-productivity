@@ -1,80 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { assistantScope, MAX_TURN_BYTES } from './assistant-binding';
-import type { AssistantRecipient, AssistantScope } from './consent-broker';
-import type { AssistantDialogueRuntime } from './dialogue-api';
-import {
-  hasOnlyFields,
-  type AssistantMeasurement,
-  type AssistantQuoteRef,
-} from './dialogue-response';
+import { MAX_TURN_BYTES } from './assistant-binding';
+import { hasOnlyFields } from './dialogue-response';
+import type {
+  AssistantMeasurementConsent,
+  AssistantMeasurementPorts,
+  AssistantMeasurementPreview,
+  AssistantMeasurementReceipt,
+  AssistantMeasurementRow,
+  AssistantMeasurementScope,
+  AssistantMeasurementSnapshot,
+  AssistantVerifiedMeasurement,
+} from './measurement-model';
 
-export interface AssistantVerifiedMeasurement {
-  readonly proposalId: string;
-  readonly turnId: string;
-  readonly krRef: string;
-  readonly quoteRef: Readonly<AssistantQuoteRef>;
-  readonly value: number;
-}
-
-export type AssistantMeasurementScope = Readonly<AssistantScope> & {
-  readonly lineId: string;
-};
-
-export interface AssistantMeasurementSnapshot {
-  readonly bytes: string;
-  readonly wipeBytes: string | undefined;
-}
-
-export interface AssistantMeasurementChoice {
-  readonly proposalId: string;
-  readonly approvedValue: string;
-}
-
-export interface AssistantMeasurementRow extends AssistantMeasurementChoice {
-  readonly krRef: string;
-}
-
-export interface AssistantMeasurementPreview {
-  readonly bindingId: string;
-  readonly rows: readonly AssistantMeasurementRow[];
-}
-
-export interface AssistantMeasurementRequest extends AssistantMeasurementRow {
-  readonly scope: AssistantMeasurementScope;
-  readonly attemptId: string;
-  readonly snapshot: AssistantMeasurementSnapshot;
-}
-
-export interface AssistantMeasurementReceipt {
-  readonly proposalId: string;
-  readonly attemptId: string;
-  readonly status: 'pending' | 'unknown';
-}
-
-export interface AssistantMeasurementPorts {
-  /** Read-only preflight for the exact decision. */
-  validateMeasurementChoice?: (
-    scope: AssistantMeasurementScope,
-    proposalId: string,
-    approvedValue: string,
-  ) => Promise<boolean>;
-  readMeasurementSnapshot?: (
-    scope: AssistantMeasurementScope,
-    krRef: string,
-  ) => Promise<AssistantMeasurementSnapshot | undefined>;
-  applyMeasurement?: (
-    request: AssistantMeasurementRequest,
-  ) => Promise<AssistantMeasurementReceipt | undefined>;
-  readMeasurementAttempt?: (
-    scope: AssistantMeasurementScope,
-    attemptId: string,
-  ) => Promise<AssistantMeasurementReceipt | undefined>;
-}
+export * from './measurement-model';
 
 interface PendingPackage {
   readonly shown: AssistantMeasurementPreview;
   readonly snapshots: ReadonlyMap<string, AssistantMeasurementSnapshot>;
   readonly wipeBytes: string | undefined;
+  readonly reserved: AssistantMeasurementConsent['rows'];
 }
 
 interface MeasurementPackage {
@@ -115,49 +59,10 @@ const rowsMatch = (expected: AssistantMeasurementPreview, shown: unknown): boole
 const receiptFor = (
   { proposalId, attemptId }: AssistantMeasurementReceipt,
   receipt: AssistantMeasurementReceipt | undefined,
-): AssistantMeasurementReceipt => ({
-  proposalId,
-  attemptId,
-  status:
-    receipt?.proposalId === proposalId &&
-    receipt.attemptId === attemptId &&
-    receipt.status === 'pending'
-      ? 'pending'
-      : 'unknown',
-});
-
-export const measurementScope = ({
-  profileId,
-  generation,
-  lineId,
-}: AssistantScope): AssistantMeasurementScope | undefined =>
-  typeof lineId === 'string' && lineId.trim()
-    ? { profileId, generation, lineId }
-    : undefined;
-
-export const registerMeasurementOffer = async (
-  ports: Pick<AssistantDialogueRuntime, 'registerOffered'>,
-  surfaceScope: AssistantScope,
-  turnId: string,
-  { providerId, model }: AssistantRecipient,
-  { krRef, quoteRef, value }: AssistantMeasurement,
-): Promise<AssistantVerifiedMeasurement | undefined> => {
-  const scope = measurementScope(surfaceScope);
-  const proposalId = await ports.registerOffered(
-    {
-      turnId,
-      krRef,
-      quoteRef: { ...quoteRef },
-      value,
-      agent: { providerId, model },
-      offeredAtUtc: new Date().toISOString(),
-    },
-    scope ?? assistantScope(surfaceScope),
-  );
-  return scope && typeof proposalId === 'string' && proposalId.trim()
-    ? { proposalId, turnId, krRef, quoteRef: { ...quoteRef }, value }
-    : undefined;
-};
+): AssistantMeasurementReceipt =>
+  receipt?.proposalId === proposalId && receipt.attemptId === attemptId
+    ? { ...receipt }
+    : { proposalId, attemptId, status: 'unknown' };
 
 export const createMeasurementPackage = (
   scope: AssistantMeasurementScope,
@@ -168,6 +73,8 @@ export const createMeasurementPackage = (
   const {
     validateMeasurementChoice,
     readMeasurementSnapshot,
+    prepareMeasurement,
+    releaseMeasurement,
     applyMeasurement,
     readMeasurementAttempt,
   } = ports;
@@ -183,6 +90,7 @@ export const createMeasurementPackage = (
 
   const invalidate = (): void => {
     revision++;
+    pending?.reserved.forEach(({ attemptId }) => releaseMeasurement?.(attemptId));
     pending = undefined;
   };
 
@@ -306,7 +214,30 @@ export const createMeasurementPackage = (
       snapshots.set(krRef, snapshot);
     }
     const shown = { bindingId: randomUUID(), rows };
-    pending = { shown, snapshots, wipeBytes };
+    const reserved: AssistantMeasurementConsent['rows'][number][] = [];
+    for (const row of rows) {
+      const attemptId = randomUUID();
+      const snapshot = snapshots.get(row.krRef);
+      let preparedDigest: string | undefined;
+      try {
+        if (prepareMeasurement && snapshot) {
+          preparedDigest = await prepareMeasurement({
+            ...row,
+            attemptId,
+            scope,
+            snapshot,
+          });
+        }
+      } catch {
+        // The current preview must be complete before it can be shown.
+      }
+      reserved.push({ ...row, attemptId, ...(preparedDigest && { preparedDigest }) });
+      if (!isCurrent() || (prepareMeasurement && !preparedDigest)) {
+        reserved.forEach((item) => releaseMeasurement?.(item.attemptId));
+        return undefined;
+      }
+    }
+    pending = { shown, snapshots, wipeBytes, reserved };
     return structuredClone(shown);
   };
 
@@ -323,19 +254,24 @@ export const createMeasurementPackage = (
     const prior = consumed.get(bindingId);
     if (prior) {
       return rowsMatch(prior.shown, input)
-        ? prior.attempts.map(({ result }) => ({ ...result }))
+        ? Promise.all(
+            prior.attempts.map(
+              async ({ result }) => (await status(result.attemptId)) ?? { ...result },
+            ),
+          )
         : undefined;
     }
     const exact = pending;
     if (!exact || exact.shown.bindingId !== bindingId) {
       return undefined;
     }
-    invalidate();
     if (!rowsMatch(exact.shown, input)) {
+      invalidate();
       return undefined;
     }
-
-    const version = revision;
+    pending = undefined;
+    const version = ++revision;
+    const consent = { bindingId, atUtc: new Date().toISOString(), rows: exact.reserved };
     checking = true;
     const current = await readSnapshots(exact.shown.rows).finally(() => {
       checking = false;
@@ -347,25 +283,25 @@ export const createMeasurementPackage = (
         (snapshot) => snapshot !== undefined && snapshot.wipeBytes !== exact.wipeBytes,
       )
     ) {
+      exact.reserved.forEach(({ attemptId }) => releaseMeasurement?.(attemptId));
       return undefined;
     }
     const batch: Attempt[] = [];
     const replies: Promise<void>[] = [];
-    for (const row of exact.shown.rows) {
-      if (!stillAdmitted()) {
-        break;
-      }
+    for (const { attemptId, proposalId, krRef, approvedValue } of exact.reserved) {
+      const row = { proposalId, krRef, approvedValue };
       const snapshot = exact.snapshots.get(row.krRef);
       const live = current.get(row.krRef);
       if (
+        !stillAdmitted() ||
         !snapshot ||
         snapshot.bytes !== live?.bytes ||
         attemptedProposals.has(row.proposalId)
       ) {
+        releaseMeasurement?.(attemptId);
         continue;
       }
 
-      const attemptId = randomUUID();
       const result = {
         proposalId: row.proposalId,
         attemptId,
@@ -379,12 +315,15 @@ export const createMeasurementPackage = (
         (async () => {
           let reply: AssistantMeasurementReceipt | undefined;
           try {
-            reply = await applyMeasurement({
-              ...row,
-              scope: { ...scope },
-              attemptId,
-              snapshot: { ...snapshot },
-            });
+            reply = await applyMeasurement(
+              {
+                ...row,
+                scope: { ...scope },
+                attemptId,
+                snapshot: { ...snapshot },
+              },
+              consent,
+            );
           } catch {
             // A lost reply leaves the effect unknown. The attempt remains spent.
           }
@@ -418,7 +357,7 @@ export const createMeasurementPackage = (
     if (!isLive()) {
       return undefined;
     }
-    if (attempt.result === before) {
+    if (attempt.result === before && (reply || before.status === 'pending')) {
       attempt.result = receiptFor(before, reply);
     }
     return { ...attempt.result };

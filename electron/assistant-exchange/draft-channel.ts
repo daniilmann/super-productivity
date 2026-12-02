@@ -4,6 +4,7 @@ import type { Session } from 'electron';
 import type { WebContents, WebFrameMain } from 'electron';
 import { MAX_TURN_BYTES } from './assistant-binding';
 import type { AssistantScope } from './consent-broker';
+import type { KrDocumentOperation, RequestKrDocument } from './kr-document';
 import { hasOnlyFields, isDialogueText } from './dialogue-response';
 
 export interface AssistantOwnerInput {
@@ -68,7 +69,7 @@ export const createAssistantDraftChannel = (
   scope: Readonly<AssistantScope>,
   getLiveFrame: () => WebFrameMain | undefined,
   throughGeneration?: number,
-): { store: AssistantDraftStore; close: () => void } => {
+): { store: AssistantDraftStore; requestKr: RequestKrDocument; close: () => void } => {
   let sequence = 0;
   let closed = false;
   const pending = new Map<
@@ -96,7 +97,9 @@ export const createAssistantDraftChannel = (
   };
   contents.ipc.on('assistant-plugin:draft-reply', onReply);
 
-  const request = async (operation: DraftOperation): Promise<unknown> => {
+  const request = async (
+    operation: DraftOperation | KrDocumentOperation,
+  ): Promise<unknown> => {
     const frame = getLiveFrame();
     if (closed || !frame) {
       return undefined;
@@ -146,6 +149,8 @@ export const createAssistantDraftChannel = (
   };
 
   return {
+    requestKr: ((operation: KrDocumentOperation) =>
+      request(operation)) as RequestKrDocument,
     store: {
       read: async (krRef) =>
         (await prepare())

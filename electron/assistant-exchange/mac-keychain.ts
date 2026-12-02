@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { app } from 'electron';
@@ -8,6 +8,9 @@ import type {
   AssistantScope,
 } from './consent-broker';
 import type { AssistantRuntime } from './host';
+import { jcs, sha256 } from './kr-format';
+import type { KrLine } from './kr-host-protocol';
+import type { KrAttestation } from './kr-pair';
 
 interface NativeKeychain {
   readCredential: (account: string) => Buffer | undefined;
@@ -50,9 +53,13 @@ const loadKeychain = (): NativeKeychain | undefined => {
   }
 };
 
-export const createMacAssistantRuntime = (
-  transport: Omit<AssistantExchangePorts, 'readCredential'>,
-): AssistantRuntime | undefined => {
+export const createMacAssistantRuntime = <
+  Transport extends Pick<AssistantExchangePorts, 'getRecipient'>,
+>(
+  transport: Transport,
+):
+  | (Transport & Pick<AssistantRuntime, 'readCredential' | 'credentialSetup'>)
+  | undefined => {
   const native = loadKeychain();
   if (!native) {
     return undefined;
@@ -114,6 +121,40 @@ export const createMacAssistantRuntime = (
           bytes.fill(0);
         }
       },
+    },
+  };
+};
+
+/** PKCS#8 Ed25519 item provisioned under the independent registry's signer binding. */
+export const createMacKrAttestation = (
+  line: KrLine,
+  signerId: string,
+  publicKeySpki: string,
+): KrAttestation | undefined => {
+  const native = loadKeychain();
+  if (!native) return undefined;
+  const account = sha256(jcs(['planner-kr-attestation-v1', line, signerId]));
+  return {
+    signerId,
+    sign: (payload) => {
+      const bytes = native.readCredential(account);
+      if (!bytes) return undefined;
+      try {
+        const key = createPrivateKey({ key: bytes, format: 'der', type: 'pkcs8' });
+        if (
+          key.asymmetricKeyType !== 'ed25519' ||
+          createPublicKey(key)
+            .export({ format: 'der', type: 'spki' })
+            .toString('base64') !== publicKeySpki
+        ) {
+          return undefined;
+        }
+        return sign(null, payload, key).toString('base64');
+      } catch {
+        return undefined;
+      } finally {
+        bytes.fill(0);
+      }
     },
   };
 };

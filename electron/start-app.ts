@@ -66,8 +66,10 @@ const appIN: App = app;
 let mainWin: BrowserWindow;
 let idleTimeHandler: IdleTimeHandler;
 
-export const startApp = (): void => {
-  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry();
+export const startApp = (
+  ...assistant: Parameters<typeof createPackagedAssistantPluginEntry>
+): void => {
+  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry(...assistant);
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
   initializeProtocolHandling(IS_DEV, app, () => mainWin);
 
