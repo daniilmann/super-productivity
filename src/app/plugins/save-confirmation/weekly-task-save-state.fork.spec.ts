@@ -1,7 +1,13 @@
-import { createEnvironmentInjector, EnvironmentInjector, type Type } from '@angular/core';
+import { createEnvironmentInjector, EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
-import type { AcceptedRef } from '@super-productivity/plugin-api';
+import type {
+  AcceptedRef,
+  WeeklyDraftProbe,
+  WeeklySaveApplication,
+  WeeklySaveAttempt,
+  WeeklySaveCandidate,
+} from '@super-productivity/plugin-api';
 import { of } from 'rxjs';
 import { INBOX_PROJECT } from '../../features/project/project.const';
 import { DEFAULT_TASK } from '../../features/tasks/task.model';
@@ -11,40 +17,40 @@ import { WeeklyTaskService } from '../../features/tasks/weekly-planning/weekly-t
 import { WEEKLY_TASK_WRITE_ENABLED } from '../../features/tasks/weekly-planning/weekly-task-write-gate';
 import { WorkContextType } from '../../features/work-context/work-context.model';
 import { SyncWrapperService } from '../../imex/sync/sync-wrapper.service';
+import { LOCK_NAMES } from '../../op-log/core/operation-log.const';
 import { extractActionPayload } from '../../op-log/core/operation.types';
 import { SINGLETON_KEY, STORE_NAMES } from '../../op-log/persistence/db-keys.const';
 import { OperationLogStoreService } from '../../op-log/persistence/operation-log-store.service';
 import { fingerprintWeeklyActiveOutcome } from '../../op-log/persistence/weekly-exact-upload';
 import type { SyncStatusChangePayload } from '../../op-log/sync-providers/provider-manager.service';
 import { OperationLogUploadService } from '../../op-log/sync/operation-log-upload.service';
+import { OperationWriteFlushService } from '../../op-log/sync/operation-write-flush.service';
 import { SyncFuzzHarness } from '../../op-log/testing/integration/sync-fuzz/sync-fuzz-harness';
 import { allDataWasLoaded } from '../../root-store/meta/all-data-was-loaded.actions';
 import { TaskSharedActions } from '../../root-store/meta/task-shared.actions';
 import { IS_ONLINE$ } from '../../util/is-online.token';
 import { WeeklyTaskCommandRegistry } from '../weekly-task-command-registry';
 import { ServerClock } from './server-clock';
-import {
-  WeeklyTaskSaveState,
-  type WeeklyTaskSaveStateResult,
-} from './weekly-task-save-state';
+import { WeeklyTaskSaveState } from './weekly-task-save-state';
 
-interface WeeklyTaskSaveStateReader {
-  read(
+interface WeeklyTaskSaveStateApplication {
+  apply(
     ref: AcceptedRef['ref'],
+    candidate: WeeklySaveCandidate,
+    attempt: WeeklySaveAttempt,
     isCurrent: () => boolean,
-  ): Promise<WeeklyTaskSaveStateResult>;
+  ): Promise<WeeklySaveApplication>;
 }
 
 describe('WeeklyTaskSaveState', () => {
-  it('reports the accepted plan as pending until its operation is acknowledged', async () => {
+  it('applies the exact acknowledgement of an accepted plan with or without a matching draft', async () => {
     const harness = await SyncFuzzHarness.create();
     const source = await harness.addDevice('WeeklySaveState');
-    const saveStateType = WeeklyTaskSaveState as Type<WeeklyTaskSaveStateReader>;
     const scope = createEnvironmentInjector(
       [
         WeeklyTaskService,
         WeeklyTaskCommandRegistry,
-        saveStateType,
+        WeeklyTaskSaveState,
         { provide: WEEKLY_TASK_WRITE_ENABLED, useValue: true },
         { provide: IS_ONLINE$, useValue: of(true) },
         {
@@ -86,6 +92,7 @@ describe('WeeklyTaskSaveState', () => {
         const row = rows.find((candidate) => candidate.taskId === taskId);
         if (!row) throw new Error('Expected the task in the weekly overview');
 
+        const beforePlan = await log.getLastSeq();
         const isCurrent = (): boolean => true;
         const accepted = await scope.get(WeeklyTaskCommandRegistry).run(
           'sp-telos',
@@ -115,7 +122,7 @@ describe('WeeklyTaskSaveState', () => {
         if (!receipt) throw new Error('Expected the command receipt in OPS');
         expect(outcome.kind).toBe('plan');
         expect(receipt.resultId).toBe(ref.resultId);
-        const saveState = scope.get(saveStateType);
+        const saveState = scope.get(WeeklyTaskSaveState);
         expect<unknown>(await saveState.read(ref, isCurrent)).toEqual({
           state: 'pending',
           sync: 'ok',
@@ -143,12 +150,96 @@ describe('WeeklyTaskSaveState', () => {
         });
         expect(proof.confirmedAt).toBeGreaterThanOrEqual(uploadStartedAt);
         expect(proof.confirmedAt).toBeLessThanOrEqual(uploadFinishedAt);
-        expect<unknown>(await saveState.read(ref, isCurrent)).toEqual({
+        const readSaved = async (): Promise<WeeklySaveCandidate> => {
+          const result = await saveState.read(ref, isCurrent);
+          if (result.state !== 'saved') {
+            throw new Error(
+              `Expected the acknowledged plan to be saved, got ${result.state}`,
+            );
+          }
+          return result;
+        };
+        const savedWithoutDraft = await readSaved();
+        expect(savedWithoutDraft).toEqual({
           state: 'saved',
           sync: 'ok',
           resultId: ref.resultId,
           savedAt: proof.confirmedAt,
         });
+
+        const application: WeeklyTaskSaveStateApplication = saveState;
+        let checkedCurrentOnThisStack = false;
+        const isFormCurrent = (): boolean => {
+          checkedCurrentOnThisStack = true;
+          queueMicrotask(() => {
+            checkedCurrentOnThisStack = false;
+          });
+          return true;
+        };
+        let locksAtApply: Promise<LockManagerSnapshot> | undefined;
+        const applyWithoutDraft = jasmine
+          .createSpy<WeeklySaveAttempt['applySaved']>('applySaved without draft')
+          .and.callFake(() => {
+            expect(checkedCurrentOnThisStack).toBeTrue();
+            locksAtApply = navigator.locks.query();
+            return undefined;
+          });
+        const prepareWithoutDraft = jasmine
+          .createSpy<WeeklySaveAttempt['prepare']>('prepare without draft')
+          .and.resolveTo(null);
+        expect(
+          await application.apply(
+            ref,
+            savedWithoutDraft,
+            {
+              signal: new AbortController().signal,
+              isCurrent: isFormCurrent,
+              prepare: prepareWithoutDraft,
+              applySaved: applyWithoutDraft,
+            },
+            isCurrent,
+          ),
+        ).toEqual({ state: 'saved', draft: 'absent' });
+        expect(prepareWithoutDraft).toHaveBeenCalledTimes(1);
+        expect(applyWithoutDraft).toHaveBeenCalledOnceWith(savedWithoutDraft);
+        expect((await locksAtApply)?.held?.map(({ name }) => name)).toEqual(
+          jasmine.arrayContaining([LOCK_NAMES.OPERATION_LOG, LOCK_NAMES.TASK_ARCHIVE]),
+        );
+
+        const savedWithDraft = await readSaved();
+        const enqueueDelete = jasmine
+          .createSpy<() => boolean>('enqueueDelete')
+          .and.returnValue(true);
+        const applyWithDraft = jasmine
+          .createSpy<WeeklySaveAttempt['applySaved']>('applySaved with draft')
+          .and.returnValue(undefined);
+        const probe: WeeklyDraftProbe = (_signal, inspected) => {
+          inspected({ kind: 'matched', enqueueDelete });
+          expect(enqueueDelete).toHaveBeenCalledTimes(1);
+          expect(applyWithDraft).toHaveBeenCalledOnceWith(savedWithDraft);
+          expect(enqueueDelete).toHaveBeenCalledBefore(applyWithDraft);
+          return undefined;
+        };
+        expect(
+          await application.apply(
+            ref,
+            savedWithDraft,
+            {
+              signal: new AbortController().signal,
+              isCurrent,
+              prepare: () => Promise.resolve(probe),
+              applySaved: applyWithDraft,
+            },
+            isCurrent,
+          ),
+        ).toEqual({ state: 'saved', draft: 'deleteQueued' });
+        expect(enqueueDelete).toHaveBeenCalledTimes(1);
+        expect(applyWithDraft).toHaveBeenCalledOnceWith(savedWithDraft);
+
+        await TestBed.inject(OperationWriteFlushService).flushPendingWrites();
+        expect((await log.getOpsAfterSeq(beforePlan)).map(({ op }) => op.id)).toEqual([
+          ref.opId,
+        ]);
       });
     } finally {
       scope.destroy();
