@@ -233,6 +233,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   of the position. Stock `receivedAt` and page metadata are outside the digest.
   The original opaque payload and operation headers are included. Stock E2EE
   authenticates the payload; the account-bound HTTPS response supplies the headers.
+  The authenticated reader and `assistant-kr-stock-replay.fork.spec.ts` require
+  compound metadata to agree with the mutation applied by stock replay.
 - A stock `SYNC_IMPORT` at position 1 requires the independently held clean-pairing
   anchor. It commits to the source position and empty protected inventory. Gaps, missing
   keys, unknown protected effects and later full-state boundaries leave readback

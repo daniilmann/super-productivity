@@ -294,13 +294,17 @@ describe('authenticated protected KR history', () => {
 
   it('keeps complete compound effects at their original position and refuses partial effects', async () => {
     const fact = 'sp-telos:' + factKey;
-    const batch = (changes: unknown): SyncOperation =>
+    const batch = (
+      changes: unknown,
+      pluginUserData = { id: fact, data: 'compound bytes' },
+    ): SyncOperation =>
       op(1, {
         actionType: ActionType.PLUGIN_UPSERT_USER_DATA,
         opType: OpType.Update,
+        entityId: pluginUserData.id,
         entityIds: [fact],
         payload: {
-          actionPayload: { pluginUserData: { id: 'unrelated-plugin', data: 'ordinary' } },
+          actionPayload: { pluginUserData },
           entityChanges: changes,
         },
       });
@@ -315,6 +319,7 @@ describe('authenticated protected KR history', () => {
         batch([change]),
         batch([{ ...change, changes: { id: fact } }]),
         batch([{ ...change, changes: { id: fact, data: 'first' } }, change]),
+        batch([change], { id: 'unrelated-plugin', data: 'ordinary' }),
       ],
       key,
     );

@@ -227,8 +227,10 @@ export const readKrStockChanges = async (op: SyncOperation): Promise<KrStockChan
     const mutation = compoundMutation(change);
     if (!mutation) continue;
     if (
-      mutations.has(mutation.id) ||
-      (primary?.id === mutation.id && !sameMutation(primary, mutation))
+      !primary ||
+      primary.id !== mutation.id ||
+      !sameMutation(primary, mutation) ||
+      mutations.has(mutation.id)
     )
       throw new Error('Ambiguous protected effects');
     mutations.set(mutation.id, mutation);
