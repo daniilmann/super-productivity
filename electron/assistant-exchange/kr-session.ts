@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isSameAssistantScope } from './assistant-binding';
 import type {
   AssistantDialogueRuntime,
@@ -75,6 +76,7 @@ export const createKrSession = (
   const recovering = new Set<string>();
   const transfer = createKrTransfer(isLive);
   let recovery: ReturnType<KrSession['recover']> | undefined;
+  let execution: Promise<void> = Promise.resolve();
 
   const readSnapshot = (
     krRef: string,
@@ -275,14 +277,25 @@ export const createKrSession = (
       reservation: prepared.reservation,
     };
     attempts.set(attemptId, attempt);
-    void run(request, consent, prepared).then(
-      (result) => {
-        attempt.result = reconcile(attempt, result);
-      },
-      () => {
+    execution = execution.then(async () => {
+      if (!isLive()) return;
+      try {
+        attempt.result = reconcile(attempt, await run(request, consent, prepared));
+      } catch {
         attempt.result = reconcile(attempt);
-      },
-    );
+      }
+      // A late host reply can still commit. Do not start the next row until the
+      // original attempt has a durable result, or the whole session is revoked.
+      while (isLive() && attempt.result.status === 'unknown') {
+        try {
+          await delay(750, undefined, { signal });
+          const status = await host.request({ operation: 'status', attemptId });
+          attempt.result = reconcile(attempt, status);
+        } catch {
+          if (!isLive() || signal.aborted) return;
+        }
+      }
+    });
     return Promise.resolve(attempt.result);
   };
 
