@@ -55,6 +55,7 @@ describe('OperationLogCompactionService', () => {
     mockOpLogStore = jasmine.createSpyObj('OperationLogStoreService', [
       'clearVectorClockCache',
       'getLastSeq',
+      'getPrunedThrough',
       'saveStateCache',
       'resetCompactionCounter',
       'deleteOpsWhere',
@@ -81,6 +82,7 @@ describe('OperationLogCompactionService', () => {
       fn(),
     );
     mockOpLogStore.getLastSeq.and.returnValue(Promise.resolve(100));
+    mockOpLogStore.getPrunedThrough.and.resolveTo(0);
     mockOpLogStore.saveStateCache.and.returnValue(Promise.resolve());
     mockOpLogStore.resetCompactionCounter.and.returnValue(Promise.resolve());
     mockOpLogStore.deleteOpsWhere.and.returnValue(Promise.resolve());

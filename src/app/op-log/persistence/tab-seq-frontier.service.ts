@@ -60,6 +60,8 @@ import { OpLog } from '../../core/log';
 export class TabSeqFrontierService {
   private _frontier: number | null = null;
   private _hasForeignWrites = false;
+  private _baselineSeq: number | null = null;
+  private _baselineRevision = 0;
 
   /** Hydration can establish a frontier with an already incomplete replay. */
   establishFrontier(seq: number, hasPrunedGap = false): void {
@@ -72,6 +74,8 @@ export class TabSeqFrontierService {
     }
     this._frontier = seq;
     this._hasForeignWrites = hasPrunedGap;
+    this._baselineSeq = seq;
+    this._baselineRevision++;
   }
 
   observeOwnWrite(seq: number): void {
@@ -97,6 +101,8 @@ export class TabSeqFrontierService {
   resetToUnestablished(): void {
     this._frontier = null;
     this._hasForeignWrites = false;
+    this._baselineSeq = null;
+    this._baselineRevision++;
   }
 
   isSaveSafeAt(globalLastSeq: number): boolean {
@@ -117,8 +123,16 @@ export class TabSeqFrontierService {
     return this._hasForeignWrites;
   }
 
-  /** Current frontier for diagnostics only; null while unestablished. */
+  /** Highest applied sequence; null while unestablished. */
   get frontierSeq(): number | null {
     return this._frontier;
+  }
+
+  get baselineSeq(): number | null {
+    return this._baselineSeq;
+  }
+
+  get baselineRevision(): number {
+    return this._baselineRevision;
   }
 }

@@ -56,7 +56,9 @@ describe('OperationLogSnapshotService', () => {
       'clearStateCacheBackup',
       'restoreStateCacheFromBackup',
       'getLastSeq',
+      'getPrunedThrough',
     ]);
+    mockOpLogStore.getPrunedThrough.and.resolveTo(0);
     mockVectorClockService = jasmine.createSpyObj('VectorClockService', [
       'getCurrentVectorClock',
     ]);

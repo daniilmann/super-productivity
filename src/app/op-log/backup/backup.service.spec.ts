@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { Store } from '@ngrx/store';
+import { provideStore, Store } from '@ngrx/store';
 import { BackupService } from './backup.service';
 import { OpLog } from '../../core/log';
 import { ImexViewService } from '../../imex/imex-meta/imex-view.service';
@@ -15,6 +15,7 @@ import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service
 import { WORKLOG_EXPORT_DEFAULTS } from '../../features/work-context/work-context.const';
 import { migrateState } from '@sp/shared-schema';
 import { BackupRepairFailedError } from '../core/errors/sync-errors';
+import { TASK_FEATURE_NAME, taskReducer } from '../../features/tasks/store/task.reducer';
 import legacyV10Backup from './test-fixtures/legacy-v10-backup.json';
 import legacyPfV13Partial from '../validation/test-fixtures/legacy-pf-v13-partial-models.json';
 import frozenV18State from '../validation/test-fixtures/frozen-state-v18.15.json';
@@ -120,7 +121,6 @@ describe('BackupService', () => {
   });
 
   beforeEach(() => {
-    mockStore = jasmine.createSpyObj('Store', ['dispatch']);
     mockImexViewService = jasmine.createSpyObj('ImexViewService', [
       'setDataImportInProgress',
     ]);
@@ -157,7 +157,7 @@ describe('BackupService', () => {
     TestBed.configureTestingModule({
       providers: [
         BackupService,
-        { provide: Store, useValue: mockStore },
+        provideStore({ [TASK_FEATURE_NAME]: taskReducer }),
         { provide: ImexViewService, useValue: mockImexViewService },
         { provide: StateSnapshotService, useValue: mockStateSnapshotService },
         { provide: OperationLogStoreService, useValue: mockOpLogStore },
@@ -170,6 +170,8 @@ describe('BackupService', () => {
       ],
     });
 
+    mockStore = TestBed.inject(Store) as jasmine.SpyObj<Store>;
+    spyOn(mockStore, 'dispatch').and.callThrough();
     service = TestBed.inject(BackupService);
   });
 

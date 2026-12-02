@@ -3,7 +3,7 @@ import { loadAllData } from '../../root-store/meta/load-all-data.action';
 
 type LoadAllDataFailureCollector = (error: Error) => void;
 
-let activeFailureCollector: LoadAllDataFailureCollector | undefined;
+let activeFailureCollector: ((error: unknown) => void) | undefined;
 
 /**
  * Scopes `loadAllData` reducer-failure reporting to one synchronous NgRx
@@ -13,11 +13,14 @@ let activeFailureCollector: LoadAllDataFailureCollector | undefined;
  * dispatch returns.
  */
 export const runWithLoadAllDataFailureCollector = <T>(
-  collector: LoadAllDataFailureCollector,
+  collector: LoadAllDataFailureCollector | { onFailure: () => void },
   run: () => T,
 ): T => {
   const previousCollector = activeFailureCollector;
-  activeFailureCollector = collector;
+  activeFailureCollector =
+    typeof collector === 'function'
+      ? (error) => collector(error instanceof Error ? error : new Error(String(error)))
+      : collector.onFailure;
   try {
     return run();
   } finally {
@@ -26,7 +29,7 @@ export const runWithLoadAllDataFailureCollector = <T>(
 };
 
 export const reportLoadAllDataReducerFailure = (error: unknown): void => {
-  activeFailureCollector?.(error instanceof Error ? error : new Error(String(error)));
+  activeFailureCollector?.(error);
 };
 
 /**
@@ -50,8 +53,8 @@ export const reportLoadAllDataReducerFailure = (error: unknown): void => {
  * effect must not persist anything derived from the action payload without
  * reading it back from the store.
  *
- * Outside an active collector (every non-hydration dispatch) this is a pure
- * pass-through: reducer errors propagate exactly as before.
+ * Outside an active collector this is a pure pass-through: reducer errors
+ * propagate exactly as before.
  */
 export const loadAllDataFailureGuardMetaReducer = <T>(
   reducer: ActionReducer<T>,

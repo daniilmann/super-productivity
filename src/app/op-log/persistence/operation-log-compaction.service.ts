@@ -20,6 +20,7 @@ import { getPhantomChangeRisk } from '../capture/phantom-change-guard.util';
 import { OperationWriteFlushService } from '../sync/operation-write-flush.service';
 import { HydrationStateService } from '../apply/hydration-state.service';
 import { TabSeqFrontierService } from './tab-seq-frontier.service';
+import { WeeklyOpsFreshness } from './weekly-ops-freshness.service';
 
 /**
  * Manages the compaction (garbage collection) of the operation log.
@@ -39,6 +40,7 @@ export class OperationLogCompactionService {
   private writeFlushService = inject(OperationWriteFlushService);
   private hydrationState = inject(HydrationStateService);
   private tabSeqFrontier = inject(TabSeqFrontierService);
+  private weeklyFreshness = inject(WeeklyOpsFreshness);
 
   async compact(): Promise<boolean> {
     return this._doCompact(COMPACTION_RETENTION_MS, false);
@@ -220,6 +222,8 @@ export class OperationLogCompactionService {
         return false;
       }
 
+      if (this.weeklyFreshness.isCacheSavePaused()) return false;
+
       // Another tab may have raised this client's counter in place, which
       // this tab's cached clock misses: read the durable clock in step 2.
       this.opLogStore.clearVectorClockCache();
@@ -254,6 +258,8 @@ export class OperationLogCompactionService {
       // 3. Get lastSeq IMMEDIATELY before writing cache to minimize race window
       // This ensures new ops written after this point have seq > lastSeq
       const lastSeq = await this.opLogStore.getLastSeq();
+      const prunedThrough = await this.opLogStore.getPrunedThrough();
+      if (prunedThrough === null || lastSeq < prunedThrough) return false;
 
       // GUARD (#9438): lastSeq is the global max across the SHARED store — a
       // concurrent tab's op is counted there while its effect is absent from

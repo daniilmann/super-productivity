@@ -393,6 +393,7 @@ describe('OperationLogHydratorService', () => {
       it('establishes the frontier at the snapshot anchor when there are no tail ops', async () => {
         const snapshot = createMockSnapshot({ lastAppliedOpSeq: 5 });
         mockOpLogStore.loadStateCache.and.resolveTo(snapshot);
+        mockOpLogStore.getLastSeq.and.resolveTo(snapshot.lastAppliedOpSeq);
         mockOpLogStore.getOpsAfterSeq.and.resolveTo([]);
 
         await service.hydrateStore();

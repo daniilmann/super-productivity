@@ -1,6 +1,5 @@
 import { inject, Injectable } from '@angular/core';
 import { Store } from '@ngrx/store';
-import { ImexViewService } from '../../imex/imex-meta/imex-view.service';
 import { StateSnapshotService } from './state-snapshot.service';
 import {
   ImportBackupMeta,
@@ -14,7 +13,6 @@ import { generateClientId } from '../../core/util/generate-client-id';
 import { Operation, OpType, ActionType } from '../core/operation.types';
 import { CURRENT_SCHEMA_VERSION } from '../persistence/schema-migration.service';
 import { uuidv7 } from '../../util/uuid-v7';
-import { loadAllData } from '../../root-store/meta/load-all-data.action';
 import { isDataRepairPossible } from '../validation/is-data-repair-possible.util';
 import { recordCriticalErrorTime } from '../../util/critical-error-signal';
 import { OpLog } from '../../core/log';
@@ -32,6 +30,10 @@ import { OperationWriteFlushService } from '../sync/operation-write-flush.servic
 import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service';
+import {
+  WeeklyOpsFreshness,
+  type WeeklyImportRun,
+} from '../persistence/weekly-ops-freshness.service';
 
 /**
  * Service for handling backup import and export operations.
@@ -46,7 +48,7 @@ import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service
   providedIn: 'root',
 })
 export class BackupService {
-  private _imexViewService = inject(ImexViewService);
+  private _weeklyFreshness = inject(WeeklyOpsFreshness);
   private _store = inject(Store);
   private _stateSnapshotService = inject(StateSnapshotService);
   private _opLogStore = inject(OperationLogStoreService);
@@ -113,9 +115,8 @@ export class BackupService {
         'BackupService: Skipping the pre-import backup requires exactly one verified recovery backup ID.',
       );
     }
+    const run = this._weeklyFreshness.beginImport();
     try {
-      this._imexViewService.setDataImportInProgress(true);
-
       // 1. Normalize backup structure
       let backupData: AppDataComplete;
 
@@ -220,6 +221,7 @@ export class BackupService {
       await this._operationWriteFlushService.flushPendingWrites();
       await this._lockService.request(LOCK_NAMES.OPERATION_LOG, async () => {
         await this._persistImportToOperationLog(
+          run,
           validatedData,
           isSkipPreImportBackup,
           requiredImportBackupId,
@@ -239,17 +241,15 @@ export class BackupService {
       this._resetAllLastServerSeqs();
 
       // 5. Dispatch to NgRx
-      this._store.dispatch(loadAllData({ appDataComplete: validatedData }));
-
-      this._imexViewService.setDataImportInProgress(false);
+      run.install(this._store, validatedData);
+      run.finish();
 
       // Only reload if explicitly requested (legacy behavior fallback)
       if (!isSkipReload && isForceConflict) {
         window.location.reload();
       }
-    } catch (e) {
-      this._imexViewService.setDataImportInProgress(false);
-      throw e;
+    } finally {
+      run.finish();
     }
   }
 
@@ -399,6 +399,7 @@ export class BackupService {
   }
 
   private async _persistImportToOperationLog(
+    run: WeeklyImportRun,
     importedData: AppDataComplete,
     isSkipPreImportBackup: boolean,
     requiredImportBackupId?: string,
@@ -461,13 +462,16 @@ export class BackupService {
     // in the `isWhollyFreshClient + meaningful store data` state that triggers
     // the multi-device data-loss chain.
     OpLog.normal('BackupService: Replacing op-log + state cache atomically');
-    await this._opLogStore.runDestructiveStateReplacement({
+    const replacement = {
       syncImportOp: op,
       snapshotEntityKeys: extractEntityKeysFromState(importedData),
       archiveYoung: importedData.archiveYoung,
       archiveOld: importedData.archiveOld,
       requiredImportBackupId,
-    });
+    };
+    const revisionBefore = run.beforeCommit();
+    await this._opLogStore.runDestructiveStateReplacement(replacement);
+    run.recordCommitted(op, revisionBefore);
 
     OpLog.normal('BackupService: Import persisted to operation log.');
   }

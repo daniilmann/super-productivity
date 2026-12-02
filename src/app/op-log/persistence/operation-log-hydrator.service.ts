@@ -1,8 +1,6 @@
 import { inject, Injectable, Injector } from '@angular/core';
-import { Store } from '@ngrx/store';
 import { OperationLogStoreService } from './operation-log-store.service';
 import { processDeferredActions } from '../sync/process-deferred-actions-flush.util';
-import { loadAllData } from '../../root-store/meta/load-all-data.action';
 import { OperationLogMigrationService } from './operation-log-migration.service';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -10,7 +8,7 @@ import {
   SchemaMigrationService,
 } from './schema-migration.service';
 import { OperationLogSnapshotService } from './operation-log-snapshot.service';
-import { TabSeqFrontierService } from './tab-seq-frontier.service';
+import { WeeklyOpsFreshness } from './weekly-ops-freshness.service';
 import { OperationLogCompactionService } from './operation-log-compaction.service';
 import { OperationLogRecoveryService } from './operation-log-recovery.service';
 import { SyncHydrationService } from './sync-hydration.service';
@@ -33,7 +31,6 @@ import { ValidateStateService } from '../validation/validate-state.service';
 import { OperationApplierService } from '../apply/operation-applier.service';
 import { HydrationStateService } from '../apply/hydration-state.service';
 import { bulkApplyOperations } from '../apply/bulk-hydration.action';
-import { AppDataComplete } from '../model/model-config';
 import { CLIENT_ID_PROVIDER, ClientIdProvider } from '../util/client-id.provider';
 import { IS_ELECTRON } from '../../app.constants';
 import { detectChannel, getAppVersionStr } from '../../util/get-app-version-str';
@@ -42,7 +39,6 @@ import {
   BulkReplayReducerFailure,
   runWithBulkReplayFailureCollector,
 } from '../apply/bulk-replay-failure-collector';
-import { runWithLoadAllDataFailureCollector } from '../apply/load-all-data-failure-guard.meta-reducer';
 import { hasMeaningfulStateData } from '../validation/has-meaningful-state-data.util';
 
 /**
@@ -68,7 +64,6 @@ interface HydrationReplayBatch {
  */
 @Injectable({ providedIn: 'root' })
 export class OperationLogHydratorService {
-  private store = inject(Store);
   private opLogStore = inject(OperationLogStoreService);
   private migrationService = inject(OperationLogMigrationService);
   private schemaMigrationService = inject(SchemaMigrationService);
@@ -79,7 +74,7 @@ export class OperationLogHydratorService {
   private hydrationStateService = inject(HydrationStateService);
   private injector = inject(Injector);
   private clientIdProvider: ClientIdProvider = inject(CLIENT_ID_PROVIDER);
-  private tabSeqFrontier = inject(TabSeqFrontierService);
+  private weeklyBasis = inject(WeeklyOpsFreshness);
 
   // Extracted services
   private snapshotService = inject(OperationLogSnapshotService);
@@ -92,6 +87,7 @@ export class OperationLogHydratorService {
   private _migrationRanDuringHydration = false;
 
   async hydrateStore(): Promise<void> {
+    const finishBasis = this.weeklyBasis.beginHydration();
     OpLog.normal('OperationLogHydratorService: Starting hydration...');
 
     // Reset the per-run migration flag: hydrateStore() genuinely re-enters on
@@ -151,6 +147,7 @@ export class OperationLogHydratorService {
       await this.archiveMigrationService.migrateArchivesIfNeeded();
 
       if (hasBackup) {
+        this.weeklyBasis.confirmHydrationStep(false);
         OpLog.warn(
           'OperationLogHydratorService: Found migration backup - previous migration may have crashed. Restoring...',
         );
@@ -198,6 +195,7 @@ export class OperationLogHydratorService {
 
       // 3. Validate snapshot if it exists
       if (snapshot && !this.snapshotService.isValidSnapshot(snapshot)) {
+        this.weeklyBasis.confirmHydrationStep(false);
         OpLog.warn('OperationLogHydratorService: Snapshot is invalid/corrupted.');
         // The snapshot is only a load-time cache — the op-log is the source of
         // truth. Before surrendering to recovery (which, with no legacy data and
@@ -286,16 +284,7 @@ export class OperationLogHydratorService {
         // chain instead, keeps the store alive, and reports here so we can
         // fall back to op-log replay (a throwing reducer commits no state).
         // See loadAllDataFailureGuardMetaReducer.
-        let snapshotLoadFailure: Error | undefined;
-        runWithLoadAllDataFailureCollector(
-          (error) => (snapshotLoadFailure = error),
-          () =>
-            this.store.dispatch(
-              loadAllData({
-                appDataComplete: stateToLoad as unknown as AppDataComplete,
-              }),
-            ),
-        );
+        const snapshotLoadFailure = this.weeklyBasis.loadHydrationData(stateToLoad, true);
 
         if (snapshotLoadFailure !== undefined) {
           await this._fallBackToOpLogReplay(
@@ -423,6 +412,7 @@ export class OperationLogHydratorService {
       }
     } finally {
       this.hydrationStateService.setHydrationInProgress(false);
+      finishBasis(hydrationCompletedNormally);
     }
 
     // #8336 safety net: must run AFTER the finally above has dropped the
@@ -516,10 +506,12 @@ export class OperationLogHydratorService {
     pendingRemoteOps: OperationLogEntry[],
   ): Promise<boolean> {
     const allTailEntries = await this.opLogStore.getOpsAfterSeq(lastAppliedOpSeq);
-    const prunedThrough = await this.opLogStore.getPrunedThrough();
-    const hasPrunedGap = prunedThrough === null || prunedThrough > lastAppliedOpSeq;
-    // #9438: include reducer-rejected rows in the frontier. Concurrent appends
-    // after the read must stay outside the snapshot/compaction anchor.
+    const replay = await this.weeklyBasis.replayFrom(this.opLogStore, lastAppliedOpSeq);
+    // #9438: every entry read here is covered by this hydration pass —
+    // including reducer-rejected ones, which replay deliberately skips
+    // forever. Ops a concurrent tab appends AFTER this read lie beyond this
+    // frontier, which is what arms the snapshot/compaction guard against
+    // anchoring past them.
     const coveredSeq =
       allTailEntries.length > 0
         ? allTailEntries[allTailEntries.length - 1].seq
@@ -529,9 +521,7 @@ export class OperationLogHydratorService {
     );
 
     if (tailOps.length === 0) {
-      const isEmpty =
-        allTailEntries.length === 0 && (await this.opLogStore.getLastSeq()) === 0;
-      this.tabSeqFrontier.establishFrontier(isEmpty ? 0 : coveredSeq, hasPrunedGap);
+      await replay.establishEmptyTail(coveredSeq, allTailEntries.length);
       return false;
     }
 
@@ -567,12 +557,8 @@ export class OperationLogHydratorService {
       // (e.g., TODAY_TAG repair) will have the correct merged clock.
       // Without this, those operations get superseded clocks and are rejected by the server.
       await this.opLogStore.mergeRemoteOpClocks([lastOp]);
-      this.store.dispatch(
-        loadAllData({
-          appDataComplete: appData as unknown as AppDataComplete,
-        }),
-      );
-      this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
+      this.weeklyBasis.loadHydrationData(appData);
+      replay.establish(coveredSeq);
       // No snapshot save needed - full state ops already contain complete state
       // Snapshot will be saved after next batch of regular operations
       return false;
@@ -605,7 +591,7 @@ export class OperationLogHydratorService {
 
     // #9438: establish BEFORE the async validation below so a concurrent
     // tab's append during it cannot end up inside the save's anchor.
-    this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
+    replay.establish(coveredSeq);
 
     // CHECKPOINT C: validate the replayed state. If invalid, keep the data on
     // screen but skip the snapshot save so we don't cache corrupted state. With
@@ -656,11 +642,12 @@ export class OperationLogHydratorService {
     OpLog.warn(
       'OperationLogHydratorService: Replaying all operations from the start of the op-log.',
     );
-    // Replay from zero, skipping only durable reducer rejections as in tail replay.
+    // We might be in a fresh install state or post-migration-check with no
+    // legacy data. Replay ALL operations from the beginning of the log.
+    // Status-blind except for durable reducer rejections — see the replay
+    // policy note on _replayTailOps.
     const allEntries = await this.opLogStore.getOpsAfterSeq(0);
-    const prunedThrough =
-      fallbackCause === undefined ? await this.opLogStore.getPrunedThrough() : 0;
-    const hasPrunedGap = prunedThrough === null || prunedThrough > 0;
+    const replay = await this.weeklyBasis.replayFrom(this.opLogStore, 0, fallbackCause);
     // #9438: see _replayTailOps — the frontier covers everything read here,
     // reducer-rejected entries included. Not established in fallback mode
     // (partial state; the #9140 guards keep every save path skipped there).
@@ -678,7 +665,7 @@ export class OperationLogHydratorService {
       OpLog.normal(
         'OperationLogHydratorService: Fresh install detected. No data to load.',
       );
-      this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
+      replay.establish(coveredSeq);
       return false;
     }
 
@@ -704,13 +691,9 @@ export class OperationLogHydratorService {
       // FIX: Merge vector clock BEFORE dispatching loadAllData
       // Same fix as the tail ops branch - prevents superseded clock bug
       await this.opLogStore.mergeRemoteOpClocks([lastOp]);
-      this.store.dispatch(
-        loadAllData({
-          appDataComplete: appData as unknown as AppDataComplete,
-        }),
-      );
+      this.weeklyBasis.loadHydrationData(appData);
       if (fallbackCause === undefined) {
-        this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
+        replay.establish(coveredSeq);
       }
       // No snapshot save needed - full state ops already contain complete state
       OpLog.normal('OperationLogHydratorService: Full replay complete.');
@@ -754,7 +737,7 @@ export class OperationLogHydratorService {
 
     // #9438: establish BEFORE the async validation below so a concurrent
     // tab's append during it cannot end up inside the save's anchor.
-    this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
+    replay.establish(coveredSeq);
 
     // CHECKPOINT C: Validate state after replaying all operations.
     // If invalid, we still proceed but skip the snapshot save so we don't
@@ -797,7 +780,7 @@ export class OperationLogHydratorService {
       runWithBulkReplayFailureCollector(
         (failure) => reducerFailures.push(failure),
         () =>
-          this.store.dispatch(
+          this.weeklyBasis.dispatchHydrationReplay(
             bulkApplyOperations({
               operations,
               localClientId,
@@ -812,6 +795,7 @@ export class OperationLogHydratorService {
       this.hydrationStateService.endApplyingRemoteOps();
     }
 
+    this.weeklyBasis.confirmHydrationStep(reducerFailures.length === 0);
     const failedFullStateOp = reducerFailures.find((failure) =>
       isFullStateOpType(failure.op.opType),
     );
@@ -1033,7 +1017,7 @@ export class OperationLogHydratorService {
     return this._validateStateForHydration(
       currentState as unknown as Record<string, unknown>,
       context,
-    );
+    ).then(this.weeklyBasis.confirmHydrationStep);
   }
 
   /**

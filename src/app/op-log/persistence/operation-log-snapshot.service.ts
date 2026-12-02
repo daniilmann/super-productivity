@@ -15,6 +15,7 @@ import { OperationCaptureService } from '../capture/operation-capture.service';
 import { getPhantomChangeRisk } from '../capture/phantom-change-guard.util';
 import { OperationWriteFlushService } from '../sync/operation-write-flush.service';
 import { TabSeqFrontierService } from './tab-seq-frontier.service';
+import { WeeklyOpsFreshness } from './weekly-ops-freshness.service';
 
 type StateCache = MigratableStateCache;
 
@@ -39,6 +40,7 @@ export class OperationLogSnapshotService {
   private operationCapture = inject(OperationCaptureService);
   private writeFlushService = inject(OperationWriteFlushService);
   private tabSeqFrontier = inject(TabSeqFrontierService);
+  private weeklyFreshness = inject(WeeklyOpsFreshness);
 
   /**
    * Validates that a snapshot has the expected structure and data.
@@ -119,6 +121,7 @@ export class OperationLogSnapshotService {
   async saveCurrentStateAsSnapshot(): Promise<boolean> {
     try {
       return await this.writeFlushService.flushThenRunExclusive(async () => {
+        if (this.weeklyFreshness.isCacheSavePaused()) return false;
         // GUARD (#8751): never snapshot live state while it may contain
         // changes with no durable op behind them (failed or still-pending
         // writes, undrained deferred actions from the hydration sync window) —
@@ -140,6 +143,8 @@ export class OperationLogSnapshotService {
         // and lastSeq after — see JSDoc above.
         const currentState = this.stateSnapshotService.getStateSnapshotForOperationLog();
         const lastSeq = await this.opLogStore.getLastSeq();
+        const prunedThrough = await this.opLogStore.getPrunedThrough();
+        if (prunedThrough === null || lastSeq < prunedThrough) return false;
 
         // GUARD (#9438): lastSeq is the global max across the SHARED store,
         // but a concurrent tab's op is counted there while its effect is
