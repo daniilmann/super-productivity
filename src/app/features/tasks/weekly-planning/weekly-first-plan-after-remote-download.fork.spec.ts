@@ -152,8 +152,8 @@ describe('first weekly plan after downloading SuperSync state', () => {
               const basis = TestBed.inject(WeeklyOpsFreshness).installedBasis;
               throw new Error(
                 `First plan after SuperSync download: ${String(error)} ` +
-                  `(installed=${basis !== null}, frontier=${frontier.frontierSeq}, ` +
-                  `lastSeq=${lastSeq}, rebuildIncomplete=${rebuildIncomplete})`,
+                  `(installed=${String(basis !== null)}, frontier=${String(frontier.frontierSeq)}, ` +
+                  `lastSeq=${String(lastSeq)}, rebuildIncomplete=${String(rebuildIncomplete)})`,
                 { cause: error },
               );
             });
@@ -162,7 +162,6 @@ describe('first weekly plan after downloading SuperSync state', () => {
           expect(after.length).toBe(previous.length + 1);
           expect(after.slice(0, previous.length)).toEqual(previous);
           const plan = after[previous.length]?.op;
-          if (!plan) throw new Error('Expected the committed plan operation');
           expect(plan).toEqual(
             jasmine.objectContaining({
               id: opId,
