@@ -35,15 +35,16 @@ export const parseWeeklyOverviewQuery = (value: unknown): WeeklyTaskOverviewQuer
   }
   const keys = Object.keys(value);
   if (keys.length === 0) return {};
-  if (
-    keys.length === 1 &&
-    keys[0] === 'restoreTaskId' &&
-    'restoreTaskId' in value &&
-    typeof value.restoreTaskId === 'string' &&
-    value.restoreTaskId.length > 0 &&
-    value.restoreTaskId.length <= MAX_TASK_ID_LENGTH
-  ) {
-    return { restoreTaskId: value.restoreTaskId };
+  if (keys.length === 1 && keys[0] === 'restoreTaskId' && 'restoreTaskId' in value) {
+    const { restoreTaskId } = value;
+    if (restoreTaskId === undefined) return {};
+    if (
+      typeof restoreTaskId === 'string' &&
+      restoreTaskId.length > 0 &&
+      restoreTaskId.length <= MAX_TASK_ID_LENGTH
+    ) {
+      return { restoreTaskId };
+    }
   }
   throw new Error('invalidQuery');
 };
