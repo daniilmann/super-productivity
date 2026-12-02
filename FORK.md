@@ -168,7 +168,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/{weekly-task-document,weekly-task-port}.ts` — mounted document registration, weekly overview routing and the legacy save-state adapter.
 - `src/app/plugins/weekly-task-command-registry.ts` — reserve weekly intents before the runner queue and reconcile against local OPS.
 - `src/app/plugins/weekly-task-command-registry.fork.spec.ts` — joining a queued weekly command and recovering its accepted reference.
-- `src/app/features/tasks/weekly-planning/weekly-command-receipt.ts` and `src/app/op-log/persistence/weekly-command-log.ts` — canonical fingerprints and accepted references bound to local task operations.
+- `src/app/features/tasks/weekly-planning/weekly-command-receipt.ts` and `src/app/op-log/persistence/weekly-command-log.ts` — canonical fingerprints and accepted references bound to local task operations, with a receipt index scoped to the installed log basis.
 - `src/app/plugins/legacy-action-projection.ts` and `src/app/plugins/legacy-operation-projection.ts` — public ACTION payloads and replay records.
 - `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.

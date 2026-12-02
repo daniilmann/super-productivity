@@ -14,7 +14,9 @@ import {
 } from '../features/tasks/weekly-planning/weekly-command-receipt';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
-import { findWeeklyCommandReceipt } from '../op-log/persistence/weekly-command-log';
+import { WeeklyCommandLog } from '../op-log/persistence/weekly-command-log';
+import { WeeklyOpsFreshness } from '../op-log/persistence/weekly-ops-freshness.service';
+import { LockService } from '../op-log/sync/lock.service';
 
 interface Reservation {
   readonly fingerprint: Promise<string | undefined>;
@@ -56,7 +58,12 @@ const requireCurrent = (isCurrent: () => boolean): void => {
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskCommandRegistry {
   readonly #clientIds = inject(ClientIdService);
-  readonly #log = inject(OperationLogStoreService);
+  readonly #commands = new WeeklyCommandLog(
+    inject(OperationLogStoreService),
+    this.#clientIds,
+    inject(WeeklyOpsFreshness),
+    inject(LockService),
+  );
   readonly #tasks = inject(WeeklyTaskService);
   readonly #requests = new Map<string, Reservation>();
 
@@ -139,17 +146,11 @@ export class WeeklyTaskCommandRegistry {
       ]);
       if (!clientId || !commandSha256) return UNKNOWN;
       requireCurrent(isCurrent);
-      const entries = await this.#log.getOpsAfterSeq(0).catch(() => undefined);
-      if (!entries || clientId !== (await this.#clientIds.loadCommittedClientId())) {
-        return UNKNOWN;
-      }
       return (
-        findWeeklyCommandReceipt(entries, {
-          pluginId,
-          requestId,
-          clientId,
-          commandSha256,
-        }) ?? UNKNOWN
+        (await this.#commands.find(
+          { pluginId, requestId, clientId, commandSha256 },
+          true,
+        )) ?? UNKNOWN
       );
     } finally {
       requireCurrent(isCurrent);
@@ -169,14 +170,13 @@ export class WeeklyTaskCommandRegistry {
     ]);
     if (!clientId || !commandSha256) throw new Error('weeklyTaskUnavailable');
     const { requestId } = command;
-    const entries = await this.#log.getOpsAfterSeq(0);
-    requireCurrent(isCurrent);
-    const previous = findWeeklyCommandReceipt(entries, {
+    const previous = await this.#commands.find({
       pluginId,
       requestId,
       clientId,
       commandSha256,
     });
+    requireCurrent(isCurrent);
     if (previous?.state === 'accepted') return previous;
     if (previous) throw new Error('requestIdConflict');
 
