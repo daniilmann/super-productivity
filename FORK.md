@@ -89,6 +89,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 25 | Carry the weekly command receipt beside the active outcome in the existing task update payload | `src/app/root-store/meta/task-shared.actions.ts` | permanent | `weekly-task-command-registry.fork.spec.ts` |
 | 26 | Deliver contextual weekly intents to the mounted runner and poll exact task upload evidence through the document port | `src/app/plugins/{plugin-api,plugin-bridge.service,plugin-runner}.ts`; `packages/plugin-api/src/types.ts` | permanent | `weekly-task-document.fork.spec.ts`; `weekly-task-save-state.fork.spec.ts`; `weekly-task-command-registry.fork.spec.ts` |
 | 27 | Delegate the three weekly core methods to the host port and expose the optional iframe sender in the public API | `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `packages/plugin-api/src/weekly-task-types.ts` | permanent | Plugin API typecheck and mounted weekly document smoke |
+| 28 | Start tracking the applied frontier at the first committed sequence 1 after empty hydration, preserving the installed baseline | `src/app/op-log/persistence/tab-seq-frontier.service.ts` | permanent | `weekly-first-plan.fork.spec.ts`; `weekly-manual-planning.fork.spec.ts`; `tab-seq-frontier.service.spec.ts` |
 
 ## Upstream change budget
 

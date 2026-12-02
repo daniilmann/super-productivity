@@ -79,6 +79,8 @@ export class TabSeqFrontierService {
   }
 
   observeOwnWrite(seq: number): void {
+    // A committed seq 1 starts a contiguous log; higher keys can follow a wipe.
+    this._frontier ??= seq === 1 ? 0 : null;
     if (this._frontier === null || seq <= this._frontier) {
       return;
     }
