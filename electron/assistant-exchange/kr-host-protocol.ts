@@ -58,6 +58,18 @@ export type KrHostBegin =
       readonly attemptId: string;
     };
 
+/**
+ * A local commit remains the same attempt. An optional confirmation is only
+ * issued by the originating host after a current, complete readback.
+ */
+export type KrHostStatus = AssistantAttemptStatus & {
+  readonly confirmation?: {
+    readonly state: 'saved';
+    readonly serverSeq: number;
+    readonly valueSha256: string;
+  };
+};
+
 export interface KrHostOperations {
   open: [{ line: KrLine }, boolean];
   snapshot: [{ krRef: string }, AssistantMeasurementSnapshot];
@@ -67,7 +79,7 @@ export interface KrHostOperations {
   begin: [{ plan: AssistantAttemptPlan; proofId: string }, KrHostBegin];
   commit: [{ attemptId: string; pair: KrWirePair }, AssistantAttemptStatus];
   refuse: [{ attemptId: string }, AssistantAttemptStatus];
-  status: [{ attemptId: string }, AssistantAttemptStatus];
+  status: [{ attemptId: string }, KrHostStatus];
 }
 
 export type KrHostOperation = keyof KrHostOperations;
@@ -84,5 +96,10 @@ export interface KrHostEnvelope {
 }
 
 export interface KrHostPreload {
-  connect(handler: (request: KrHostEnvelope) => Promise<unknown>): void;
+  connect(
+    handler: (
+      request: KrHostEnvelope,
+      publishStatus?: (value: KrHostStatus) => void,
+    ) => Promise<unknown>,
+  ): void;
 }

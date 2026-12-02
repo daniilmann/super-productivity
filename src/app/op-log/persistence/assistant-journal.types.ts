@@ -12,6 +12,9 @@ export interface AssistantAttemptPlan {
   readonly clientId: string;
   readonly profileId: string;
   readonly generation: number;
+  /** Bound by the KR host when issuing the durable attempt. */
+  readonly httpsOrigin?: string;
+  readonly accountId?: string;
   readonly executorId: string;
   readonly consentAtUtc: string;
   readonly consentDigest: string;
@@ -63,5 +66,5 @@ export const unknownAssistantAttempt = (attemptId: string): AssistantAttemptStat
 
 export type AssistantAttemptScope = Pick<
   AssistantAttemptPlan,
-  'lineId' | 'profileId' | 'generation'
+  'lineId' | 'profileId' | 'generation' | 'httpsOrigin' | 'accountId'
 >;

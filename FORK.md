@@ -77,6 +77,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 14 | Store assistant attempt markers and publish committed pairs through the local replay frontier | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/operation-log-store-rows.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts` | permanent | `npm run checkFile`; app type check |
 | 15 | Connect the protected KR host to the ordinary desktop main frame | `electron/start-app.ts`; `electron/preload.ts`; `src/app/app.component.ts` | permanent | `npm run checkFile`; Electron and Angular type checks |
 | 16 | Verify bare imports matching base exclusions against the packaged ASAR | `tools/verify-electron-requires.js` | permanent | macOS ASAR with the fork FileSet; fixture ASAR without the runtime entry |
+| 17 | Observe the applied cursor in the Angular SuperSync storage binding for protected KR readback | `src/app/op-log/sync-providers/super-sync/super-sync.ts` | permanent | cursor reset and advance during the host's local recheck |
 
 ## Upstream change budget
 
@@ -194,6 +195,22 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `electron/assistant-exchange/kr-*.ts` and
   `src/app/plugins/assistant-kr-{desktop-host,link-proof}.service.ts` — closed Telos
   coordinator, exact originating receipts, prepared pairs and local commit replies.
+- `src/app/op-log/sync-providers/super-sync/assistant-cursor-observation.ts` and
+  `src/app/plugins/assistant-kr-{contiguous-read,exact-links,readback.service}.ts` —
+  read-only confirmation of the original attempt on its active SuperSync line.
+  The authenticated account download must cover every position from 1 to an
+  observed head. The host checks the same applied cursor, original operations
+  and receipts against the local journal before replying. The private status
+  reply adds the head and exact fact digest when the originating host can confirm
+  its own commit. An attempt recorded before the origin and account were bound
+  can still report its local disposition.
+- A stock full-state operation or a skipped range yields an unconfirmed readback.
+  Snapshot coverage requires an independent binding to the same line and key,
+  the snapshot position and digest, exact protected records and operation IDs,
+  and a verified contiguous tail through the observed head. The private status
+  reply carries originating-client confirmation only. Historical confirmation
+  for another client requires a trusted producer of the full chain and signer
+  binding before the Telos projection can display it.
 - `src/app/plugins/assistant-kr-journal-projection.ts` — exact Telos journal and persisted value reading.
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/reply-to-document-bound-call.ts` — binds assistant navigation

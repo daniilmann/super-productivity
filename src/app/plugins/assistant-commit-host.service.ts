@@ -7,6 +7,7 @@ import { bulkApplyOperations } from '../op-log/apply/bulk-hydration.action';
 import { runWithBulkReplayFailureCollector } from '../op-log/apply/bulk-replay-failure-collector';
 import { HydrationStateService } from '../op-log/apply/hydration-state.service';
 import { LOCK_NAMES } from '../op-log/core/operation-log.const';
+import type { AssistantEvidenceGuard } from '../op-log/persistence/assistant-journal';
 import {
   AssistantAttemptPlan,
   AssistantAttemptScope,
@@ -40,6 +41,7 @@ export interface AssistantFirstAdmission {
   readonly plan: AssistantAttemptPlan;
   /** Exact persisted strings of the previously verified and acknowledged links. */
   readonly values: AssistantJournalValues;
+  readonly prepareEvidence?: () => Promise<AssistantEvidenceGuard | undefined>;
   /**
    * Confirm and consume the current one-shot C1 admission under OPERATION_LOG.
    * Requires independently established first issuance even if the journal is
@@ -53,6 +55,7 @@ export interface AssistantFirstAdmission {
 
 export interface AssistantCommitRequest {
   readonly pair: AssistantPreparedPair;
+  readonly prepareEvidence?: () => Promise<AssistantEvidenceGuard | undefined>;
   /**
    * Recheck the live binding, exact pair, link receipts, catch-up, wipe and
    * target against already gathered evidence. Runs synchronously before any
@@ -118,19 +121,25 @@ export class AssistantCommitHostService {
     const values = { ...admission.values };
     const journal = await this._opLog.assistantJournal();
     return this._writes.flushThenRunExclusive(async () => {
-      const result = await journal.begin(plan, () => {
-        if (
-          !this._canCheckNow() ||
-          this._owners.has(plan.attemptId) ||
-          this._claimedAdmissions.has(admission) ||
-          !this._hasExactLinks(plan, values) ||
-          !admission.confirmFirst(plan, values)
-        ) {
-          return false;
-        }
-        this._claimedAdmissions.add(admission);
-        return true;
-      });
+      const evidence = await admission.prepareEvidence?.();
+      const result = await journal.begin(
+        plan,
+        () => {
+          if (
+            !this._canCheckNow() ||
+            (admission.prepareEvidence && !evidence) ||
+            this._owners.has(plan.attemptId) ||
+            this._claimedAdmissions.has(admission) ||
+            !this._hasExactLinks(plan, values) ||
+            !admission.confirmFirst(plan, values)
+          ) {
+            return false;
+          }
+          this._claimedAdmissions.add(admission);
+          return true;
+        },
+        evidence,
+      );
       if (result.state === 'existing') return result.status;
       const owner: AssistantCommitOwner = Object.freeze({ [OWNER]: plan.attemptId });
       this._owners.set(plan.attemptId, { owner, executorId: plan.executorId, values });
@@ -150,6 +159,7 @@ export class AssistantCommitHostService {
       const live = this._owners.get(attemptId);
       if (live?.owner !== owner) return journal.status(attemptId);
       this._owners.delete(attemptId);
+      const evidence = await request.prepareEvidence?.();
       const written = await journal.commit(
         attemptId,
         live.executorId,
@@ -158,6 +168,7 @@ export class AssistantCommitHostService {
           if (!this._canCheckNow()) return 'unknown';
           const values = this._values();
           if (
+            (request.prepareEvidence && !evidence) ||
             !fits.every(Boolean) ||
             !this._hasExactLinks(plan, live.values) ||
             values.some(
@@ -173,6 +184,7 @@ export class AssistantCommitHostService {
           this._opLog.clearVectorClockCache();
           return this._apply(committed);
         },
+        evidence,
       );
       if (!written.replay) return written.status;
       this._syncStatus.updatePendingOpsStatus(true);

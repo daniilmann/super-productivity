@@ -1,4 +1,8 @@
-import type { KrWirePair } from '../../../electron/assistant-exchange/kr-host-protocol';
+import type { AssistantMeasurementSnapshot } from '../../../electron/assistant-exchange/measurement-package';
+import type {
+  KrTarget,
+  KrWirePair,
+} from '../../../electron/assistant-exchange/kr-host-protocol';
 import { ActionType, OpType } from '../op-log/core/operation.types';
 import type { AssistantPluginOperation } from '../op-log/persistence/assistant-journal.types';
 import type { KrRecord } from '../../../electron/assistant-exchange/kr-document';
@@ -37,6 +41,50 @@ const readJournalHead = (bytes: string): { ver: string; status?: string } | unde
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 export const decodeExact = async (raw: string): Promise<string> =>
   raw.startsWith(SENTINEL) ? utf8.decode(await decodePersistedGzipBytes(raw)) : raw;
+
+export const readKrSnapshot = async (
+  krRef: string,
+  rawByKey: (key: string) => string | undefined,
+  isCurrent: (exact: ReadonlyMap<string, string | undefined>) => boolean,
+): Promise<AssistantMeasurementSnapshot | undefined> => {
+  if (!isKrKey(krRef)) return undefined;
+  const raw = rawByKey(krRef);
+  const wipe = rawByKey(WIPE);
+  if (raw === undefined) return undefined;
+  const [bytes, wipeBytes] = await Promise.all([
+    decodeExact(raw),
+    wipe === undefined ? undefined : decodeExact(wipe),
+  ]);
+  const exact = new Map([
+    [krRef, raw],
+    [WIPE, wipe],
+  ]);
+  return isCurrent(exact) ? { bytes, wipeBytes } : undefined;
+};
+
+export const readExactKrProjection = async (
+  target: KrTarget | undefined,
+  records: readonly KrRecord[],
+  rawByKey: (key: string) => string | undefined,
+): Promise<ReadonlyMap<string, string | undefined> | undefined> => {
+  const exact = new Map<string, string | undefined>();
+  const matches = async (key: string, value?: string): Promise<boolean> => {
+    const raw = rawByKey(key);
+    exact.set(key, raw);
+    return (raw === undefined ? undefined : await decodeExact(raw)) === value;
+  };
+  if (
+    target &&
+    (!isKrKey(target.krRef) ||
+      !(await matches(target.krRef, target.snapshot.bytes)) ||
+      !(await matches(WIPE, target.snapshot.wipeBytes)))
+  )
+    return undefined;
+  for (const { key, value } of records) {
+    if (!isJournalKey(key) || !(await matches(key, value))) return undefined;
+  }
+  return exact;
+};
 
 export const readKrJournal = async (
   proposalId: string,

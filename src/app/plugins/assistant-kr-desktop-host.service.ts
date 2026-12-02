@@ -8,10 +8,10 @@ import type {
   KrHostBegin,
   KrLinks,
   KrHostPreload,
+  KrHostStatus,
   KrLine,
   KrTarget,
 } from '../../../electron/assistant-exchange/kr-host-protocol';
-import type { AssistantMeasurementSnapshot } from '../../../electron/assistant-exchange/measurement-package';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
 import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
 import { HydrationStateService } from '../op-log/apply/hydration-state.service';
@@ -30,6 +30,7 @@ import {
   AssistantKrLinkProofService,
   KrLinkEvidence,
 } from './assistant-kr-link-proof.service';
+import { AssistantKrReadbackService } from './assistant-kr-readback.service';
 import { MAX_PLUGIN_DATA_SIZE } from './plugin-persistence.model';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import { upsertPluginUserData } from './store/plugin.actions';
@@ -40,10 +41,10 @@ import {
   decodeExact,
   isJournalKey,
   localOperation,
-  isKrKey,
   isUuid,
+  readExactKrProjection,
   readKrJournal,
-  WIPE,
+  readKrSnapshot,
 } from './assistant-kr-journal-projection';
 
 const PREFIX = 'sp-telos:';
@@ -76,6 +77,7 @@ export class AssistantKrDesktopHostService {
   private readonly _ordinary = inject(PluginUserPersistenceService);
   private readonly _commit = inject(AssistantCommitHostService);
   private readonly _proof = inject(AssistantKrLinkProofService);
+  private readonly _readback = inject(AssistantKrReadbackService);
   private readonly _capture = inject(OperationCaptureService);
   private readonly _hydration = inject(HydrationStateService);
   private readonly _upload = inject(ImmediateUploadService);
@@ -93,14 +95,15 @@ export class AssistantKrDesktopHostService {
     const { plannerAssistantKrHost } = window as Window & {
       plannerAssistantKrHost?: KrHostPreload;
     };
-    plannerAssistantKrHost?.connect((request) => this._receive(request));
+    plannerAssistantKrHost?.connect((request, publishStatus) =>
+      this._receive(request, publishStatus),
+    );
   }
 
-  private async _receive({
-    documentId,
-    deadline,
-    command,
-  }: KrHostEnvelope): Promise<unknown> {
+  private async _receive(
+    { documentId, deadline, command }: KrHostEnvelope,
+    publishStatus?: (value: KrHostStatus) => void,
+  ): Promise<unknown> {
     if (Date.now() >= deadline) return undefined;
     if (command.operation === 'open') {
       this._close();
@@ -132,7 +135,13 @@ export class AssistantKrDesktopHostService {
     if (!isLive()) return undefined;
     switch (command.operation) {
       case 'snapshot':
-        return this._snapshot(command.krRef, isLive);
+        return this._canRead()
+          ? readKrSnapshot(
+              command.krRef,
+              (key) => this._raw(key),
+              (exact) => isLive() && this._matches(exact),
+            )
+          : undefined;
       case 'journal':
         return this._journal(command.proposalId, isLive);
       case 'append':
@@ -154,9 +163,11 @@ export class AssistantKrDesktopHostService {
         session.attempts.delete(command.attemptId);
         const fact = localOperation(command.pair.fact);
         const outcome = localOperation(command.pair.outcome);
-        if (!fact || !outcome) return this._refuse(attempt);
+        if (!fact || !outcome || !(await attempt.admission.evidence.refreshHead()))
+          return this._refuse(attempt);
         return this._commit.commit(attempt.owner, {
           pair: { fact, outcome },
+          prepareEvidence: attempt.admission.evidence.prepareLocalCheck,
           recheck: () =>
             this._admissible(attempt.admission, isLive) &&
             ![fact, outcome].some(({ entityId }) =>
@@ -173,7 +184,14 @@ export class AssistantKrDesktopHostService {
         return this._refuse(attempt);
       }
       case 'status':
-        return this._commit.status(command.attemptId, session.line);
+        return this._readback.status(
+          command.attemptId,
+          session.line,
+          isLive,
+          (exact) => this._matches(exact),
+          (key) => this._raw(key),
+          publishStatus,
+        );
     }
   }
 
@@ -205,31 +223,6 @@ export class AssistantKrDesktopHostService {
 
   private _raw(key: string): string | undefined {
     return this._entities().find(({ id }) => id === PREFIX + key)?.data;
-  }
-
-  private async _snapshot(
-    krRef: string,
-    isLive: () => boolean,
-  ): Promise<AssistantMeasurementSnapshot | undefined> {
-    if (!this._canRead() || !isKrKey(krRef)) return undefined;
-    const raw = this._raw(krRef);
-    const wipe = this._raw(WIPE);
-    if (raw === undefined) return undefined;
-    const [bytes, wipeBytes] = await Promise.all([
-      decodeExact(raw),
-      wipe === undefined ? undefined : decodeExact(wipe),
-    ]);
-    if (
-      !isLive() ||
-      !this._matches(
-        new Map([
-          [krRef, raw],
-          [WIPE, wipe],
-        ]),
-      )
-    )
-      return undefined;
-    return { bytes, wipeBytes };
   }
 
   private async _journal(
@@ -308,13 +301,21 @@ export class AssistantKrDesktopHostService {
     }
     const evidence = await this._proof.read(
       session.line,
-      {
-        offered: { entityId: PREFIX + offered.key, wrapper: offeredWrapper },
-        decision: { entityId: PREFIX + decision.key, wrapper: decisionWrapper },
-      },
+      [
+        { entityId: PREFIX + offered.key, wrapper: offeredWrapper },
+        { entityId: PREFIX + decision.key, wrapper: decisionWrapper },
+      ],
       isLive,
     );
-    if (!evidence || !isLive() || !this._matches(exact)) return undefined;
+    const offeredProof = evidence?.links.at(0);
+    const decisionProof = evidence?.links.at(1);
+    if (
+      !evidence?.isCurrent() ||
+      !offeredProof ||
+      !decisionProof ||
+      !this._matches(exact)
+    )
+      return undefined;
     for (const [id, proof] of session.proofs) {
       if (Date.now() >= proof.deadline) session.proofs.delete(id);
     }
@@ -323,8 +324,8 @@ export class AssistantKrDesktopHostService {
     return {
       proofId,
       clientId: evidence.clientId,
-      offered: evidence.offered,
-      decision: evidence.decision,
+      offered: offeredProof,
+      decision: decisionProof,
       schemaVersion: CURRENT_SCHEMA_VERSION,
     };
   }
@@ -347,8 +348,12 @@ export class AssistantKrDesktopHostService {
     ) {
       return undefined;
     }
-    const { clientId, offered, decision } = admission.evidence;
+    const { clientId, links } = admission.evidence;
+    const offered = links.at(0);
+    const decision = links.at(1);
     if (
+      !offered ||
+      !decision ||
       plan.clientId !== clientId ||
       ![offered, decision].every((link, index) => {
         const ref = index === 0 ? plan.offered : plan.decision;
@@ -358,9 +363,15 @@ export class AssistantKrDesktopHostService {
       return undefined;
     }
     session.claimed.add(plan.attemptId);
+    if (!(await admission.evidence.refreshHead())) return undefined;
     const result = await this._commit.begin({
-      plan,
+      plan: {
+        ...plan,
+        accountId: session.line.accountId,
+        httpsOrigin: session.line.httpsOrigin,
+      },
       values: { offered: offered.wrapper, decision: decision.wrapper },
+      prepareEvidence: admission.evidence.prepareLocalCheck,
       confirmFirst: () => this._admissible(admission, isLive),
     });
     if (result.state !== 'begin') return result;
@@ -374,23 +385,8 @@ export class AssistantKrDesktopHostService {
     target: KrTarget | undefined,
     records: readonly KrRecord[],
   ): Promise<ReadonlyMap<string, string | undefined> | undefined> {
-    const exact = new Map<string, string | undefined>();
-    const current = async (key: string, expected?: string): Promise<boolean> => {
-      const raw = this._raw(key);
-      exact.set(key, raw);
-      return (raw === undefined ? undefined : await decodeExact(raw)) === expected;
-    };
-    if (
-      target &&
-      (!isKrKey(target.krRef) ||
-        !(await current(target.krRef, target.snapshot.bytes)) ||
-        !(await current(WIPE, target.snapshot.wipeBytes)))
-    )
-      return undefined;
-    for (const { key, value } of records) {
-      if (!isJournalKey(key) || !(await current(key, value))) return undefined;
-    }
-    return this._matches(exact) ? exact : undefined;
+    const exact = await readExactKrProjection(target, records, (key) => this._raw(key));
+    return exact && this._matches(exact) ? exact : undefined;
   }
 
   private _matches(exact: ReadonlyMap<string, string | undefined>): boolean {

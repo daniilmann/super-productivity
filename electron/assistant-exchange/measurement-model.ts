@@ -54,6 +54,7 @@ export interface AssistantMeasurementReceipt {
   readonly proposalId: string;
   readonly attemptId: string;
   readonly status: 'pending' | 'unknown' | 'committed' | 'failed';
+  readonly saved?: true;
   readonly local?: {
     readonly fact: AssistantCommittedRef;
     readonly outcome: AssistantCommittedRef;

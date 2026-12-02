@@ -43,6 +43,14 @@ interface AssistantProposalEntry {
   readonly result: { readonly state: 'begin' | 'failed' } | AssistantCommittedOutcome;
 }
 
+export type AssistantEvidenceGuard = (tx: OpLogTx) => Promise<boolean>;
+
+export interface AssistantCommittedAttempt {
+  readonly epoch: string;
+  readonly plan: AssistantAttemptPlan;
+  readonly result: AssistantCommittedOutcome;
+}
+
 export type AssistantJournalEntry =
   | AssistantJournalEpoch
   | AssistantAttemptIndex
@@ -105,6 +113,20 @@ const matchesOperation = (
   const value = extractEntityFromPayload(op.payload, 'pluginUserData');
   return value?.['id'] === ref.entityId && typeof value['data'] === 'string';
 };
+
+const matchesScope = (
+  plan: AssistantAttemptPlan,
+  scope: AssistantAttemptScope,
+): boolean =>
+  plan.lineId === scope.lineId &&
+  plan.profileId === scope.profileId &&
+  plan.generation === scope.generation &&
+  (scope.httpsOrigin === undefined ||
+    plan.httpsOrigin === undefined ||
+    plan.httpsOrigin === scope.httpsOrigin) &&
+  (scope.accountId === undefined ||
+    plan.accountId === undefined ||
+    plan.accountId === scope.accountId);
 
 const toStatus = (entry: AssistantProposalEntry): AssistantAttemptStatus => {
   const { attemptId } = entry.plan;
@@ -179,9 +201,10 @@ export class AssistantJournal {
   begin(
     plan: AssistantAttemptPlan,
     isFirstAdmission: () => boolean,
+    evidence?: AssistantEvidenceGuard,
   ): Promise<BeginResult> {
     return this._db.transaction(
-      [STORE_NAMES.META, STORE_NAMES.CLIENT_ID],
+      [STORE_NAMES.META, STORE_NAMES.CLIENT_ID, STORE_NAMES.OPS],
       'readwrite',
       async (tx) => {
         const key = proposalKey(plan.lineId, plan.proposalId);
@@ -202,7 +225,12 @@ export class AssistantJournal {
                 : unknownAssistantAttempt(attemptId),
           };
         }
-        if (clientId !== plan.clientId || !validPlan(plan) || !isFirstAdmission()) {
+        if (
+          clientId !== plan.clientId ||
+          !validPlan(plan) ||
+          (evidence && !(await evidence(tx))) ||
+          !isFirstAdmission()
+        ) {
           return { state: 'existing', status: unknownAssistantAttempt(plan.attemptId) };
         }
 
@@ -232,16 +260,32 @@ export class AssistantJournal {
   ): Promise<AssistantAttemptStatus> {
     return this._db.transaction([STORE_NAMES.META], 'readonly', async (tx) => {
       const entry = await findAttempt(tx, attemptId);
-      if (
-        !entry ||
-        (scope &&
-          (entry.plan.lineId !== scope.lineId ||
-            entry.plan.profileId !== scope.profileId ||
-            entry.plan.generation !== scope.generation))
-      )
+      if (!entry || (scope && !matchesScope(entry.plan, scope)))
         return unknownAssistantAttempt(attemptId);
       return toStatus(entry);
     });
+  }
+
+  readCommitted(
+    attemptId: string,
+    scope: AssistantAttemptScope,
+    evidence?: AssistantEvidenceGuard,
+  ): Promise<AssistantCommittedAttempt | undefined> {
+    return this._db.transaction(
+      [STORE_NAMES.META, STORE_NAMES.CLIENT_ID, STORE_NAMES.OPS],
+      'readonly',
+      async (tx) => {
+        const entry = await findAttempt(tx, attemptId);
+        if (
+          entry?.result.state !== 'committed' ||
+          !matchesScope(entry.plan, scope) ||
+          (evidence && !(await evidence(tx)))
+        ) {
+          return undefined;
+        }
+        return { epoch: entry.epoch, plan: entry.plan, result: entry.result };
+      },
+    );
   }
 
   recordRefusal(
@@ -272,6 +316,7 @@ export class AssistantJournal {
     pair: AssistantPreparedPair,
     recheck: (plan: AssistantAttemptPlan) => AssistantCommitAdmission,
     replay: (committed: AssistantPreparedPair) => boolean,
+    evidence?: AssistantEvidenceGuard,
   ): Promise<FinishResult> {
     const written = await this._db.transaction<TransactionResult>(
       [
@@ -300,7 +345,8 @@ export class AssistantJournal {
         ) {
           return { status: await this._recordFailure(tx, entry) };
         }
-        const admission = recheck(entry.plan);
+        const admission =
+          evidence && !(await evidence(tx)) ? 'refused' : recheck(entry.plan);
         if (admission === 'refused')
           return { status: await this._recordFailure(tx, entry) };
         if (admission !== 'admitted')

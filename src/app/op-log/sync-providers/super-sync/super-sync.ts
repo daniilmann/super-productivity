@@ -1,3 +1,4 @@
+import { observeSuperSyncCursor } from './assistant-cursor-observation';
 import { CapacitorHttp } from '@capacitor/core';
 import {
   PROVIDER_ID_SUPER_SYNC,
@@ -65,6 +66,7 @@ export type { SuperSyncPrivateCfg } from '@sp/sync-providers/super-sync';
 export const createSuperSyncProvider = (): PackageSuperSyncProvider => {
   const localStoragePort: SuperSyncDeps['storage'] = {
     getLastServerSeq: (key) => {
+      cursor.read(key);
       const v = localStorage.getItem(key);
       if (v == null || v === '') return null;
       // `parseInt` returns NaN for non-numeric strings (e.g. a future
@@ -73,8 +75,14 @@ export const createSuperSyncProvider = (): PackageSuperSyncProvider => {
       const n = Number.parseInt(v, 10);
       return Number.isFinite(n) ? n : null;
     },
-    setLastServerSeq: (key, value) => localStorage.setItem(key, String(value)),
-    removeLastServerSeq: (key) => localStorage.removeItem(key),
+    setLastServerSeq: (key, value) => {
+      if (localStorage.getItem(key) !== String(value)) cursor.changed(key);
+      localStorage.setItem(key, String(value));
+    },
+    removeLastServerSeq: (key) => {
+      cursor.changed(key);
+      localStorage.removeItem(key);
+    },
   };
 
   const responseValidators: SuperSyncDeps['responseValidators'] = {
@@ -109,5 +117,7 @@ export const createSuperSyncProvider = (): PackageSuperSyncProvider => {
     defaultBaseUrl: SUPER_SYNC_DEFAULT_BASE_URL,
     appVersion: getAppSemver(),
   };
-  return new PackageSuperSyncProvider(deps);
+  const provider = new PackageSuperSyncProvider(deps);
+  const cursor = observeSuperSyncCursor(provider);
+  return provider;
 };

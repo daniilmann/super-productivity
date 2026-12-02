@@ -11,7 +11,7 @@ import type { ReadAssistantSource } from './dialogue-provenance';
 import type { KrDocumentExit, KrOffer, RequestKrDocument } from './kr-document';
 import { fitsRecord, isKrRef, jcs, readRecord, sameRecord, sha256 } from './kr-format';
 import type { KrHostChannel } from './kr-host-channel';
-import type { KrLine } from './kr-host-protocol';
+import type { KrHostStatus, KrLine } from './kr-host-protocol';
 import {
   exactOffered,
   offeredId,
@@ -25,7 +25,6 @@ import type {
   AssistantMeasurementReceipt,
   AssistantMeasurementSnapshot,
 } from './measurement-package';
-import type { AssistantAttemptStatus } from '../../src/app/op-log/persistence/assistant-journal.types';
 
 interface RegisteredOffer {
   readonly offer: AssistantOfferedMeasurement;
@@ -194,7 +193,7 @@ export const createKrSession = (
 
   const reconcile = (
     attempt: Attempt,
-    status?: AssistantAttemptStatus,
+    status?: KrHostStatus,
   ): AssistantMeasurementReceipt => {
     const { proposalId, attemptId } = attempt.result;
     if (status?.attemptId !== attemptId)
@@ -216,6 +215,7 @@ export const createKrSession = (
           proposalId,
           attemptId,
           status: 'committed',
+          ...(status.confirmation?.state === 'saved' ? { saved: true } : {}),
           local: {
             fact: status.fact,
             outcome: status.outcome,
@@ -269,7 +269,7 @@ export const createKrSession = (
   > = async (scope, attemptId) => {
     const attempt = attempts.get(attemptId);
     if (!isLive() || !attempt || !isSameAssistantScope(line, scope)) return undefined;
-    if (attempt.result.status === 'unknown') {
+    if (attempt.result.status === 'unknown' || attempt.result.status === 'committed') {
       const status = await host.request({ operation: 'status', attemptId });
       if (!isLive()) return undefined;
       attempt.result = reconcile(attempt, status);

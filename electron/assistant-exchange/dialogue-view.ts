@@ -22,6 +22,9 @@ interface C1MeasurementControl {
   submitted?: 'pending' | 'unknown';
 }
 
+const awaitsStatus = (status: C1MeasurementReceipt['status'] | undefined): boolean =>
+  status === 'pending' || status === 'committed';
+
 class C1MeasurementList {
   private readonly rows = new Map<string, C1MeasurementControl>();
   private preview?: C1MeasurementPreview;
@@ -192,11 +195,13 @@ class C1MeasurementList {
       const unlocked = this.available && !this.applying && !status;
       row.include.disabled = !unlocked;
       row.value.disabled = !unlocked;
-      row.check.hidden = status !== 'pending' && status !== 'unknown';
+      row.check.hidden = !awaitsStatus(status) && status !== 'unknown';
       if (status === 'pending') {
         row.outcome.textContent = 'Внесение ожидает подтверждения.';
       } else if (status === 'committed') {
-        row.outcome.textContent = 'Записано, ждём синхронизацию.';
+        row.outcome.textContent = row.receipt?.saved
+          ? 'Сохранено.'
+          : 'Записано, ждём синхронизацию.';
       } else if (status === 'failed') {
         row.outcome.textContent = `Измерение не внесено. ${this.manual}`;
       } else if (status === 'unknown') {
@@ -216,16 +221,16 @@ class C1MeasurementList {
     if (row) {
       row.receipt = receipt;
       row.submitted = undefined;
-      if (receipt.status === 'pending') this.pollPending();
+      if (awaitsStatus(receipt.status)) this.pollStatus();
     }
   }
 
-  private pollPending(): void {
+  private pollStatus(): void {
     if (this.statusPoll !== undefined) return;
     this.statusPoll = window.setTimeout(() => {
       this.statusPoll = undefined;
       for (const [proposalId, row] of this.rows) {
-        if (row.receipt?.status === 'pending' && !row.check.disabled) {
+        if (awaitsStatus(row.receipt?.status) && !row.check.disabled) {
           void this.checkStatus(proposalId);
         }
       }
