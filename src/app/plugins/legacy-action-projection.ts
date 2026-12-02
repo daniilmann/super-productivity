@@ -9,11 +9,14 @@ import {
   projectField,
   projectFullState,
   projectList,
+  projectMap,
   projectOperation,
+  projectProjectPatch,
   projectRecord,
   projectScalarMap,
   projectScalars,
   projectTimeTrackingChange,
+  projectUpdate,
   type Payload,
 } from './legacy-operation-projection';
 import type { LegacyTaskProjectors } from './legacy-task-projection';
@@ -131,14 +134,6 @@ const projectIssue = (value: unknown): unknown =>
     ...projectField(issue, 'labels', projectList),
   }));
 
-const projectUpdate = (
-  source: Payload,
-  projectChanges: (value: unknown) => unknown,
-): Payload => ({
-  ...projectScalars(source, ['id']),
-  ...projectField(source, 'changes', projectChanges),
-});
-
 const projectUpdateTask = (source: Payload, task: LegacyTaskProjectors): Payload => ({
   ...projectUpdate(source, task.patch), // Legacy replay can place id/changes at the root.
   ...projectScalars(source, ['isIgnoreShortSyntax']),
@@ -215,6 +210,29 @@ const projectTaskAction = (
       return projectField(source, 'tasks', (tasks) => projectArray(tasks, task.tree));
     case A.TASK_SHARED_DELETE:
       return projectField(source, 'task', task.tree);
+    case A.TASK_SHARED_RESTORE_DELETED:
+      return {
+        ...projectField(source, 'task', task.tree),
+        ...projectField(source, 'projectContext', (value) =>
+          projectRecord(value, (context) => ({
+            ...projectScalars(context, ['projectId']),
+            ...projectField(context, 'taskIdsForProject', projectList),
+            ...projectField(context, 'taskIdsForProjectBacklog', projectList),
+          })),
+        ),
+        ...projectField(source, 'parentContext', (value) =>
+          projectRecord(value, (context) => ({
+            ...projectScalars(context, ['parentTaskId']),
+            ...projectField(context, 'subTaskIds', projectList),
+          })),
+        ),
+        ...projectField(source, 'tagTaskIdMap', (value) =>
+          projectMap(value, projectList),
+        ),
+        ...projectField(source, 'deletedTaskEntities', (value) =>
+          projectMap(value, task.tree),
+        ),
+      };
     case A.TASK_SHARED_DELETE_MULTIPLE:
       return {
         ...projectField(source, 'taskIds', projectList),
@@ -317,6 +335,17 @@ const projectPayload = (
     case A.TIME_TRACKING_SYNC_SESSIONS:
     case A.TIME_TRACKING_UPDATE_CONTEXT_DATA:
       return projectTimeTrackingChange(source);
+    case A.PROJECT_UPDATE: {
+      const projectChanges = (value: unknown): unknown =>
+        projectRecord(value, projectProjectPatch);
+      return {
+        ...projectUpdate(source, projectChanges),
+        ...projectScalars(source, ['isSkipSnack']),
+        ...projectField(source, 'project', (value) =>
+          projectRecord(value, (update) => projectUpdate(update, projectChanges)),
+        ),
+      };
+    }
     case A.TASK_SHARED_BATCH_UPDATE_PROJECT:
       return {
         ...projectScalars(source, ['projectId', 'createdTaskTimestamp']),

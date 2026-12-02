@@ -1,3 +1,4 @@
+import type { Project } from '../features/project/project.model';
 import { getLwwEntityType } from '../op-log/core/lww-update-action-types';
 import {
   ActionType,
@@ -72,6 +73,14 @@ export const projectMap = (
 export const projectScalarMap = (value: unknown): unknown =>
   projectRecord(value, (record) => projectScalars(record, Object.keys(record)));
 
+export const projectUpdate = (
+  source: Payload,
+  projectChanges: (value: unknown) => unknown,
+): Payload => ({
+  ...projectScalars(source, ['id']),
+  ...projectField(source, 'changes', projectChanges),
+});
+
 const THEME_FIELDS = [
   'isAutoContrast',
   'isDisableBackgroundTint',
@@ -85,8 +94,15 @@ const THEME_FIELDS = [
   'backgroundImageLight',
   'backgroundOverlayOpacity',
   'backgroundImageBlur',
-];
-const WORK_CONTEXT_FIELDS = ['id', 'title', 'color', 'created', 'updated', 'icon'];
+] as const satisfies readonly (keyof Project['theme'])[];
+const WORK_CONTEXT_FIELDS = [
+  'id',
+  'title',
+  'color',
+  'created',
+  'updated',
+  'icon',
+] as const;
 const PROJECT_FIELDS = [
   ...WORK_CONTEXT_FIELDS,
   'isArchived',
@@ -94,7 +110,7 @@ const PROJECT_FIELDS = [
   'doneOn',
   'isEnableBacklog',
   'isHiddenFromMenu',
-];
+] as const satisfies readonly (keyof Project | 'color')[];
 const NOTE_FIELDS = [
   'id',
   'projectId',
@@ -156,6 +172,16 @@ const projectTimeTrackingState = (value: unknown): unknown =>
     };
   });
 
+export const projectProjectPatch = (source: Payload): Payload => ({
+  ...projectScalars(source, PROJECT_FIELDS),
+  ...projectField(source, 'taskIds', projectList),
+  ...projectField(source, 'backlogTaskIds', projectList),
+  ...projectField(source, 'noteIds', projectList),
+  ...projectField(source, 'theme', (value) =>
+    projectRecord(value, (theme) => projectScalars(theme, THEME_FIELDS)),
+  ),
+});
+
 const projectEntity = (
   entityType: string,
   source: Payload,
@@ -165,15 +191,7 @@ const projectEntity = (
     case 'TASK':
       return task.tree(source);
     case 'PROJECT':
-      return {
-        ...projectScalars(source, PROJECT_FIELDS),
-        ...projectField(source, 'taskIds', projectList),
-        ...projectField(source, 'backlogTaskIds', projectList),
-        ...projectField(source, 'noteIds', projectList),
-        ...projectField(source, 'theme', (value) =>
-          projectRecord(value, (theme) => projectScalars(theme, THEME_FIELDS)),
-        ),
-      };
+      return projectProjectPatch(source);
     case 'TAG':
       return {
         ...projectScalars(source, WORK_CONTEXT_FIELDS),
