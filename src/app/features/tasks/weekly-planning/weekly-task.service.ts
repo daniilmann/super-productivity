@@ -6,14 +6,16 @@ import type {
   WeeklyTaskOverviewQuery,
 } from '@super-productivity/plugin-api';
 import { firstValueFrom } from 'rxjs';
+import { IS_ELECTRON, IS_WEB_BROWSER } from '../../../app.constants';
 import { ArchiveDbAdapter } from '../../../core/persistence/archive-db-adapter.service';
 import { ClientIdService } from '../../../core/util/client-id.service';
-import {
-  getDeferredActions,
-  getIsApplyingRemoteOps,
-} from '../../../op-log/capture/operation-capture.meta-reducer';
+import { getIsApplyingRemoteOps } from '../../../op-log/capture/operation-capture.meta-reducer';
+import { OperationCaptureService } from '../../../op-log/capture/operation-capture.service';
+import { getPhantomChangeRisk } from '../../../op-log/capture/phantom-change-guard.util';
 import { LockAcquisitionTimeoutError } from '../../../op-log/core/errors/sync-errors';
 import { LOCK_NAMES } from '../../../op-log/core/operation-log.const';
+import { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
+import { WeeklyOpsFreshness } from '../../../op-log/persistence/weekly-ops-freshness.service';
 import { LockService } from '../../../op-log/sync/lock.service';
 import { OperationWriteFlushService } from '../../../op-log/sync/operation-write-flush.service';
 import { ServerClock } from '../../../plugins/save-confirmation/server-clock';
@@ -49,6 +51,8 @@ type ActiveLifecycleCommand = ActiveWeeklyIntent & {
   requestId: string;
   expectedToken: string;
 };
+
+type PrepareWeeklyAction = (identity: WeeklyBatchIdentity, time: WeeklyTime) => Action;
 
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskService {
@@ -101,10 +105,10 @@ export class WeeklyTaskService {
 
   async accept(
     writeEnabled: boolean,
-    prepare: (identity: WeeklyBatchIdentity, time: WeeklyTime) => Action,
+    readCurrent: () => PrepareWeeklyAction,
     dispatch: (action: Action) => void,
   ): Promise<void> {
-    await this._accept(writeEnabled, prepare, dispatch);
+    await this._accept(writeEnabled, readCurrent, dispatch);
   }
 
   async executeActiveLifecycle(
@@ -133,46 +137,48 @@ export class WeeklyTaskService {
 
     return this._accept(
       writeEnabled,
-      ({ clientId, opId }, time) => {
+      () => {
         const task = readTask();
         if (!task) throw new Error('missingTask');
         const currentToken = getWeeklyToken(task, 'active');
         if (encodedToken !== expectedToken || !deepEqual(currentToken, shownToken)) {
           throw new Error('staleTask');
         }
-        if (
-          intent.kind === 'plan' &&
-          !deepEqual(intent.week, getProductWeek(time.nowUtc))
-        ) {
-          throw new Error('staleWeek');
-        }
+        return ({ clientId, opId }, time) => {
+          if (
+            intent.kind === 'plan' &&
+            !deepEqual(intent.week, getProductWeek(time.nowUtc))
+          ) {
+            throw new Error('staleWeek');
+          }
 
-        const result = prepareWeeklyTransition(task, intent, {
-          kind: 'manual',
-          operation: { clientId, opId },
-          requestId,
-          expectedToken: currentToken,
-          time,
-        });
-        if (!result.ok) throw new Error(result.error);
-        const { fields } = result.value;
-        if (!fields.weeklyPlanning) throw new Error('Missing prepared weekly planning');
-        const weeklyOutcome: WeeklyActiveOutcome = {
-          ...result.value,
-          kind: intent.kind,
-          origin: 'manual',
-          fields: { ...fields, weeklyPlanning: fields.weeklyPlanning },
-          ...(fields.isDone && {
-            reminderCleanup: {
-              remindAt: typeof task.remindAt === 'number',
-              deadlineRemindAt: typeof task.deadlineRemindAt === 'number',
-            },
-          }),
+          const result = prepareWeeklyTransition(task, intent, {
+            kind: 'manual',
+            operation: { clientId, opId },
+            requestId,
+            expectedToken: currentToken,
+            time,
+          });
+          if (!result.ok) throw new Error(result.error);
+          const { fields } = result.value;
+          if (!fields.weeklyPlanning) throw new Error('Missing prepared weekly planning');
+          const weeklyOutcome: WeeklyActiveOutcome = {
+            ...result.value,
+            kind: intent.kind,
+            origin: 'manual',
+            fields: { ...fields, weeklyPlanning: fields.weeklyPlanning },
+            ...(fields.isDone && {
+              reminderCleanup: {
+                remindAt: typeof task.remindAt === 'number',
+                deadlineRemindAt: typeof task.deadlineRemindAt === 'number',
+              },
+            }),
+          };
+          return TaskSharedActions.updateTask({
+            task: { id: taskId, changes: activeLifecycleChanges(weeklyOutcome.fields) },
+            weeklyOutcome,
+          });
         };
-        return TaskSharedActions.updateTask({
-          task: { id: taskId, changes: activeLifecycleChanges(weeklyOutcome.fields) },
-          weeklyOutcome,
-        });
       },
       (action) => {
         store.dispatch(action);
@@ -182,23 +188,45 @@ export class WeeklyTaskService {
 
   private async _accept(
     writeEnabled: boolean,
-    prepare: (identity: WeeklyBatchIdentity, time: WeeklyTime) => Action,
+    readCurrent: () => PrepareWeeklyAction,
     dispatch: (action: Action) => void,
   ): Promise<{ opId: string }> {
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
+    const electronProfileBarrier = IS_ELECTRON
+      ? (await window.ea.hasWeeklyProfileBarrier?.()) === true
+      : false;
+    const hasBarrier = ({ locks }: { locks?: LockManager }): boolean =>
+      electronProfileBarrier || (IS_WEB_BROWSER && typeof locks?.request === 'function');
+    const log = this._injector.get(OperationLogStoreService);
+    const freshness = this._injector.get(WeeklyOpsFreshness);
+    const capture = this._injector.get(OperationCaptureService);
+
     for (let attempt = 0; attempt < 5; attempt++) {
+      if (!hasBarrier(navigator))
+        throw new Error('Weekly task write has no shared barrier');
       await this._flush.flushPendingWrites();
+      if (!hasBarrier(navigator))
+        throw new Error('Weekly task write has no shared barrier');
       const committed = await this._locks.request(LOCK_NAMES.OPERATION_LOG, async () => {
         if (this._flush.hasPendingWrites()) return false;
+        const basis = freshness.installedBasis;
         const clientId = await this._clientIds.loadCommittedClientId();
-        // Another local writer can enter capture during the IndexedDB read.
-        // Leave the lock before flushing it, so it can finish its own write.
-        if (this._flush.hasPendingWrites()) return false;
-        if (getIsApplyingRemoteOps() || getDeferredActions().length > 0) {
-          throw new Error('Weekly task write is unavailable during remote apply');
-        }
         if (!clientId) throw new Error('Weekly task write has no committed client');
+        const lastSeq = await log.getLastSeq();
+        const prunedThrough = await log.getPrunedThrough();
+        const rebuildIncomplete = await log.isRawRebuildIncomplete();
+
+        if (
+          rebuildIncomplete ||
+          !freshness.isCurrentAt(basis, clientId, lastSeq, prunedThrough)
+        ) {
+          throw new Error('Weekly task write has no current installed projection');
+        }
+        if (getIsApplyingRemoteOps() || getPhantomChangeRisk(capture)) {
+          throw new Error('Weekly task write has unsettled changes');
+        }
+        const prepare = readCurrent();
         const interval = this._clock.nowInterval();
         if (!interval) throw new Error('Weekly task write needs fresh server time');
         const acceptedAtUtc = interval.lowerUtc;

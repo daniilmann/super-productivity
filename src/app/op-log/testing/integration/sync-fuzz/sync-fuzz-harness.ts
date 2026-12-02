@@ -64,11 +64,13 @@ import {
   TASK_FEATURE_NAME,
   taskReducer,
 } from '../../../../features/tasks/store/task.reducer';
-import { WeeklyClock } from '../../../../features/tasks/weekly-planning/weekly-clock';
+import {
+  freshDeviceField,
+  weeklyDeviceFields,
+} from '../../../../features/tasks/weekly-planning/weekly-sync-fuzz-profile';
 import { timeTrackingFeature } from '../../../../features/time-tracking/store/time-tracking.reducer';
 import { WORK_CONTEXT_FEATURE_NAME } from '../../../../features/work-context/store/work-context.selectors';
 import { workContextReducer } from '../../../../features/work-context/store/work-context.reducer';
-import { ServerClock } from '../../../../plugins/save-confirmation/server-clock';
 import {
   PLUGIN_METADATA_FEATURE_NAME,
   pluginMetadataReducer,
@@ -110,7 +112,6 @@ import { BackupService } from '../../../backup/backup.service';
 import { OperationLogCompactionService } from '../../../persistence/operation-log-compaction.service';
 import { OperationLogHydratorService } from '../../../persistence/operation-log-hydrator.service';
 import { OperationLogStoreService } from '../../../persistence/operation-log-store.service';
-import { TabSeqFrontierService } from '../../../persistence/tab-seq-frontier.service';
 import { ImmediateUploadService } from '../../../sync/immediate-upload.service';
 import { OperationLogDownloadService } from '../../../sync/operation-log-download.service';
 import { OperationLogSyncService } from '../../../sync/operation-log-sync.service';
@@ -208,7 +209,7 @@ const DEVICE_FIELDS: ReadonlyArray<readonly [ProviderToken<object>, readonly str
         '_vectorClockCache',
       ],
     ],
-    [TabSeqFrontierService, ['_frontier', '_hasForeignWrites']],
+    ...weeklyDeviceFields,
     [
       OperationLogDownloadService,
       [
@@ -248,7 +249,6 @@ const DEVICE_FIELDS: ReadonlyArray<readonly [ProviderToken<object>, readonly str
       ['_hasWarnedVersionBlockThisSession', '_hasWarnedMigrationFailureThisSession'],
     ],
     [ServerMigrationService, ['_validationFailureNotified']],
-    [ServerClock, ['_correction', '_weeklyClock']],
   ];
 
 const ROUTED =
@@ -392,11 +392,6 @@ type FieldValues = Map<object, Record<string, unknown>>;
 
 const fieldsOf = (instance: object): Record<string, unknown> =>
   instance as unknown as Record<string, unknown>;
-
-const freshDeviceField = (value: unknown): unknown =>
-  value instanceof WeeklyClock
-    ? new WeeklyClock({ wallNow: Date.now, monotonicNow: () => performance.now() })
-    : structuredClone(value);
 
 export interface FuzzDevice {
   readonly name: string;

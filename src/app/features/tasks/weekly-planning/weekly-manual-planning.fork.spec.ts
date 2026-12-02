@@ -50,6 +50,11 @@ describe('manual weekly planning', () => {
             isAddToBottom: false,
           }),
         );
+      });
+      await harness.restart(source);
+      await harness.as(source, async () => {
+        const store = TestBed.inject(Store);
+        store.dispatch(allDataWasLoaded());
         const entities = store.selectSignal(selectTaskEntities);
         const log = TestBed.inject(OperationLogStoreService);
         const before = await log.getLastSeq();

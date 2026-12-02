@@ -148,12 +148,14 @@ describe('manual weekly close through capture and replay', () => {
         expect(lifecycleOf(await readTask())).toEqual(lifecycleOf(openTask));
       });
       const initialState = structuredClone(source.state);
+      await sourceHarness.restart(source);
       const injector = createEnvironmentInjector(
         [WeeklyTaskService, { provide: WEEKLY_TASK_WRITE_ENABLED, useValue: true }],
         TestBed.inject(EnvironmentInjector),
       );
       commandInjector = injector;
       const { closed: sourceTask, op } = await sourceHarness.as(source, async () => {
+        TestBed.inject(Store).dispatch(allDataWasLoaded());
         const service = injector.get(WeeklyTaskService) as WeeklyTaskService &
           ManualCloseCommand;
         const { rows } = await service.readOverview();

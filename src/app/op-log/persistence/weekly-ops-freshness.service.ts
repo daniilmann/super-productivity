@@ -72,6 +72,24 @@ export class WeeklyOpsFreshness {
       : null;
   }
 
+  isCurrentAt(
+    basis: InstalledWeeklyBasis | null,
+    clientId: string,
+    lastSeq: number,
+    prunedThrough: number | null,
+  ): boolean {
+    return (
+      basis !== null &&
+      basis === this.installedBasis &&
+      (!basis.importStamp || basis.importStamp.clientId === clientId) &&
+      this._frontier.frontierSeq === lastSeq &&
+      this._frontier.isSaveSafeAt(lastSeq) &&
+      prunedThrough !== null &&
+      prunedThrough <= basis.anchorSeq &&
+      basis.anchorSeq <= lastSeq
+    );
+  }
+
   isCacheSavePaused(): boolean {
     return (
       this._imports.size > 0 ||

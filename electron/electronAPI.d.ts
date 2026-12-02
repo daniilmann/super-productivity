@@ -39,6 +39,7 @@ export interface ElectronAPI {
 
   // INVOKE
   // ------
+  hasWeeklyProfileBarrier?(): Promise<boolean>;
   getUserDataPath(): Promise<string>;
 
   getBackupPath(): Promise<string>;

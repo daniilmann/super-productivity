@@ -127,10 +127,12 @@ describe('manual weekly close with task and deadline reminders', () => {
         );
       });
       receiver.state = structuredClone(source.state);
+      await harness.restart(source);
 
       const log = TestBed.inject(OperationLogStoreService);
       const flush = TestBed.inject(OperationWriteFlushService);
       const { closedTask, acceptedOp } = await harness.as(source, async () => {
+        TestBed.inject(Store).dispatch(allDataWasLoaded());
         expect(await readTask()).toEqual(jasmine.objectContaining(openTask));
         const weeklyTasks = injector.get(WeeklyTaskService);
         const { rows } = await weeklyTasks.readOverview();

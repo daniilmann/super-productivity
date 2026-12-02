@@ -97,7 +97,7 @@ export const batchDispatcher = (
     }
     return injector.get(WeeklyTaskService).accept(
       writeEnabled,
-      ({ clientId, opId }, time) => {
+      () => {
         if (
           !Object.hasOwn(projects().entities, projectId) ||
           !projects().entities[projectId]
@@ -111,15 +111,17 @@ export const batchDispatcher = (
           action.createdTaskIds,
           action.createdTaskTimestamp,
         );
-        const weeklyOutcome = prepareWeeklyBatch(
-          operations,
-          live,
-          { clientId, opId },
-          time,
-        );
-        if (!weeklyOutcome)
-          throw new Error('Weekly batch transition could not be prepared');
-        return { ...action, weeklyOutcome };
+        return ({ clientId, opId }, time) => {
+          const weeklyOutcome = prepareWeeklyBatch(
+            operations,
+            live,
+            { clientId, opId },
+            time,
+          );
+          if (!weeklyOutcome)
+            throw new Error('Weekly batch transition could not be prepared');
+          return { ...action, weeklyOutcome };
+        };
       },
       (prepared) => {
         store.dispatch(prepared);
