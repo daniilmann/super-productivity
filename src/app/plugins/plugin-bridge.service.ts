@@ -62,7 +62,7 @@ import { selectNoteFeatureState } from '../features/note/store/note.reducer';
 import { selectTagFeatureState } from '../features/tag/store/tag.reducer';
 import { selectTaskByIdWithSubTaskData } from '../features/tasks/store/task.selectors';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
-import { createForkTaskMethods } from './weekly-task-port';
+import { createForkTaskMethods, type PluginMessageArgs } from './weekly-task-port';
 import { listPluginDataKeys, loadPluginPersistedData } from './plugin-data-reader';
 import { PluginConfigService } from './plugin-config.service';
 import { TaskArchiveService } from '../features/archive/task-archive.service';
@@ -1988,12 +1988,12 @@ export class PluginBridgeService implements OnDestroy {
   /**
    * Send a message to a plugin's message handler
    */
-  async sendMessageToPlugin(pluginId: string, message: unknown): Promise<unknown> {
+  async sendMessageToPlugin(...args: PluginMessageArgs): Promise<unknown> {
     // Import and get the plugin runner service
     // Using dynamic import to avoid circular dependency at compile time
     const { PluginRunner } = await import('./plugin-runner');
     const pluginRunner = this._injector.get(PluginRunner);
-    return pluginRunner.sendMessageToPlugin(pluginId, message);
+    return pluginRunner.sendMessageToPlugin(...args);
   }
 
   /**

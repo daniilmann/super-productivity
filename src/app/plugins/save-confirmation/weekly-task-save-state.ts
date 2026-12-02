@@ -1,0 +1,192 @@
+import { inject, Injectable } from '@angular/core';
+import { Store } from '@ngrx/store';
+import { deepEqual } from '@sp/sync-core';
+import type {
+  AcceptedRef,
+  WeeklyTaskSaveState as SaveState,
+} from '@super-productivity/plugin-api';
+import { combineLatest, firstValueFrom } from 'rxjs';
+import { ArchiveDbAdapter } from '../../core/persistence/archive-db-adapter.service';
+import { ClientIdService } from '../../core/util/client-id.service';
+import { readRestoreArchives } from '../../features/archive/weekly-restore-archive';
+import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
+import {
+  assertWeeklyActiveOperation,
+  readWeeklyActiveOutcome,
+  type WeeklyActiveOutcome,
+} from '../../features/tasks/weekly-planning/weekly-active-outcome';
+import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
+import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
+import { isKnownWeeklyPlanning } from '../../features/tasks/weekly-planning/weekly-task-state';
+import { SyncWrapperService } from '../../imex/sync/sync-wrapper.service';
+import { LOCK_NAMES } from '../../op-log/core/operation-log.const';
+import {
+  extractActionPayload,
+  type OperationLogEntry,
+} from '../../op-log/core/operation.types';
+import { OperationLogStoreService } from '../../op-log/persistence/operation-log-store.service';
+import {
+  fingerprintWeeklyActiveOutcome,
+  type WeeklyExactUpload,
+} from '../../op-log/persistence/weekly-exact-upload';
+import { WeeklyOpsFreshness } from '../../op-log/persistence/weekly-ops-freshness.service';
+import { LockService } from '../../op-log/sync/lock.service';
+import { IS_ONLINE$ } from '../../util/is-online.token';
+import { WEEKLY_TASK_PLUGIN_ID } from '../weekly-task-message';
+
+export type WeeklyTaskSaveStateResult = SaveState;
+
+type Ref = AcceptedRef['ref'];
+type Result =
+  | Omit<Extract<SaveState, { state: 'saved' }>, 'sync'>
+  | Omit<Exclude<SaveState, { state: 'saved' }>, 'sync'>;
+type Evidence = {
+  basis: WeeklyOpsFreshness['installedBasis'];
+  clientId: string;
+  lastSeq: number;
+  prunedThrough: number | null;
+  entry: OperationLogEntry;
+  outcome: WeeklyActiveOutcome;
+  archived: boolean;
+  proof?: WeeklyExactUpload;
+};
+
+@Injectable({ providedIn: 'root' })
+export class WeeklyTaskSaveState {
+  private readonly _client = inject(ClientIdService);
+  private readonly _log = inject(OperationLogStoreService);
+  private readonly _freshness = inject(WeeklyOpsFreshness);
+  private readonly _active = inject(Store).selectSignal(selectTaskFeatureState);
+  private readonly _archive = inject(ArchiveDbAdapter);
+  private readonly _locks = inject(LockService);
+  private readonly _syncState = inject(SyncWrapperService).syncState$;
+  private readonly _online = inject(IS_ONLINE$);
+
+  async read(
+    ref: Ref,
+    isCurrent: () => boolean,
+    respond?: (result: SaveState) => void,
+  ): Promise<SaveState> {
+    const [online, status] = await firstValueFrom(
+      combineLatest([this._online, this._syncState]),
+    );
+    const sync = !online ? 'offline' : status === 'ERROR' ? 'error' : 'ok';
+    const unknown: SaveState = { state: 'unknown', sync };
+    let published = false;
+    const publish = (result: SaveState): SaveState => {
+      if (published || !isCurrent()) return unknown;
+      published = true;
+      respond?.(result);
+      return result;
+    };
+    try {
+      const hasBarrier = await readWeeklyBarrier();
+      if (!isCurrent() || !hasBarrier()) return publish(unknown);
+      return await this._locks.request(LOCK_NAMES.OPERATION_LOG, async () => {
+        if (!isCurrent() || !hasBarrier()) return publish(unknown);
+        return this._locks.request(LOCK_NAMES.TASK_ARCHIVE, async () => {
+          if (!isCurrent() || !hasBarrier()) return publish(unknown);
+          const evidence = await this._readEvidence(ref);
+          return publish({ ...this._result(ref, evidence), sync });
+        });
+      });
+    } catch {
+      return publish(unknown);
+    }
+  }
+
+  private async _readEvidence(ref: Ref): Promise<Evidence | undefined> {
+    const basis = this._freshness.installedBasis;
+    const [clientId, entry, lastSeq, prunedThrough, rawRebuild] = await Promise.all([
+      this._client.loadCommittedClientId(),
+      this._log.getOpById(ref.opId),
+      this._log.getLastSeq(),
+      this._log.getPrunedThrough(),
+      this._log.isRawRebuildIncomplete(),
+    ]);
+    if (
+      !clientId ||
+      !entry ||
+      rawRebuild ||
+      entry.source !== 'local' ||
+      entry.op.id !== ref.opId ||
+      entry.op.clientId !== clientId ||
+      entry.seq > lastSeq ||
+      prunedThrough === null ||
+      !this._freshness.isCurrentAt(basis, clientId, lastSeq, prunedThrough)
+    )
+      return undefined;
+
+    const payload = extractActionPayload(entry.op.payload);
+    const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
+    if (
+      receipt?.pluginId !== WEEKLY_TASK_PLUGIN_ID ||
+      receipt.resultId !== ref.resultId ||
+      !assertWeeklyActiveOperation(entry.op.actionType, payload, entry.op)
+    )
+      return undefined;
+    const outcome = readWeeklyActiveOutcome(payload['weeklyOutcome']);
+    const [archives, proof] = await Promise.all([
+      readRestoreArchives(this._archive),
+      this._log.readWeeklyExactUpload(ref.opId),
+    ]);
+    const archived =
+      Object.hasOwn(archives.young.entities, outcome.taskId) ||
+      Object.hasOwn(archives.old.entities, outcome.taskId);
+    const exact =
+      proof?.opId === ref.opId &&
+      proof.seq === entry.seq &&
+      proof.clientId === clientId &&
+      Number.isSafeInteger(proof.confirmedAt) &&
+      proof.outcomeSha256 === (await fingerprintWeeklyActiveOutcome(outcome, receipt));
+    return {
+      basis,
+      clientId,
+      entry,
+      outcome,
+      lastSeq,
+      prunedThrough,
+      archived,
+      ...(exact && { proof }),
+    };
+  }
+
+  private _result(ref: Ref, evidence?: Evidence): Result {
+    if (
+      !evidence ||
+      !this._freshness.isCurrentAt(
+        evidence.basis,
+        evidence.clientId,
+        evidence.lastSeq,
+        evidence.prunedThrough,
+      )
+    ) {
+      return { state: 'unknown' };
+    }
+    const {
+      entry,
+      outcome: { taskId, fields },
+      archived,
+      proof,
+    } = evidence;
+    if (entry.rejectedAt !== undefined || entry.reducerRejectedAt !== undefined)
+      return { state: 'failed' };
+    const { entities, isDataLoaded } = this._active();
+    if (!isDataLoaded) return { state: 'unknown' };
+    const task = Object.hasOwn(entities, taskId) ? entities[taskId] : undefined;
+    if (!task || archived) return { state: 'superseded' };
+    if (task.weeklyPlanning && !isKnownWeeklyPlanning(task.weeklyPlanning))
+      return { state: 'unknown' };
+    if (
+      task.isDone !== fields.isDone ||
+      (task.doneOn ?? null) !== fields.doneOn ||
+      (task.wontDoOn ?? null) !== fields.wontDoOn ||
+      !deepEqual(task.weeklyPlanning, fields.weeklyPlanning)
+    )
+      return { state: 'superseded' };
+
+    if (proof)
+      return { state: 'saved', resultId: ref.resultId, savedAt: proof.confirmedAt };
+    return { state: entry.syncedAt === undefined ? 'pending' : 'unknown' };
+  }
+}

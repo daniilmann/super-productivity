@@ -253,7 +253,7 @@ const nextRevision = (
   return { rank, origin: operation, acceptedAtUtc, cutoff };
 };
 
-const validReason = (reason: string): boolean =>
+export const isValidWeeklyReason = (reason: string): boolean =>
   typeof reason === 'string' &&
   reason.trim().length > 0 &&
   encoder.encode(JSON.stringify(reason)).length <= MAX_REASON_BYTES;
@@ -302,7 +302,7 @@ const checkIntent = (
   if (origin.kind === 'auto' && (intent.kind !== 'close' || location !== 'active')) {
     return 'invalidInput';
   }
-  if ('reason' in intent && !validReason(intent.reason)) return 'invalidInput';
+  if ('reason' in intent && !isValidWeeklyReason(intent.reason)) return 'invalidInput';
   if (intent.kind === 'editDoneOn' && !Number.isSafeInteger(intent.doneOn)) {
     return 'invalidInput';
   }

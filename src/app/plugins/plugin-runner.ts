@@ -1,3 +1,4 @@
+import type { PluginMessageArgs } from './weekly-task-message';
 import { inject, Injectable } from '@angular/core';
 import { PluginManifest, PluginBaseCfg, PluginInstance } from './plugin-api.model';
 import { PluginAPI } from './plugin-api';
@@ -293,16 +294,18 @@ export class PluginRunner {
   /**
    * Send a message to a plugin's message handler
    */
-  async sendMessageToPlugin(pluginId: string, message: unknown): Promise<unknown> {
+  async sendMessageToPlugin(
+    ...[pluginId, message, bindContext]: PluginMessageArgs
+  ): Promise<unknown> {
     const pluginApi = this._pluginApis.get(pluginId);
     if (!pluginApi) {
       throw new Error(`Plugin ${pluginId} not found or not loaded`);
     }
 
-    // Use the internal __sendMessage method on PluginAPI
-    return (
-      pluginApi as { __sendMessage: (message: unknown) => Promise<unknown> }
-    ).__sendMessage(message);
+    if (!bindContext) return pluginApi.__sendMessage(message);
+    const context = bindContext(() => this._pluginApis.get(pluginId) === pluginApi);
+    if (!context.isCurrent()) throw new Error('weeklyTaskUnavailable');
+    return pluginApi.__sendMessage(message, context);
   }
 
   // KISS: Hook execution is handled by PluginHooksService, not here

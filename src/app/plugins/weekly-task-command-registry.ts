@@ -12,11 +12,14 @@ import {
   canonicalWeeklyJson,
   hashWeeklyJson,
 } from '../features/tasks/weekly-planning/weekly-command-receipt';
+import { isValidWeeklyReason } from '../features/tasks/weekly-planning/weekly-task-state';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
 import { WeeklyCommandLog } from '../op-log/persistence/weekly-command-log';
 import { WeeklyOpsFreshness } from '../op-log/persistence/weekly-ops-freshness.service';
 import { LockService } from '../op-log/sync/lock.service';
+
+type ExecuteActiveWeeklyCommand = WeeklyTaskService['executeActiveLifecycle'];
 
 interface Reservation {
   readonly fingerprint: Promise<string | undefined>;
@@ -25,9 +28,34 @@ interface Reservation {
 }
 
 const UNKNOWN = { state: 'unknown' } as const;
+class UnprovenWeeklyReceipt extends Error {}
 const isRequest = createEquals<WeeklyIntentRequest>();
 
-const readRequest = (value: unknown): WeeklyIntentRequest => {
+const isCommandId = (value: string): boolean => value.length <= 256 && !!value.trim();
+
+const hasValidArguments = (intent: WeeklyTaskCommand): boolean => {
+  if ('reason' in intent && !isValidWeeklyReason(intent.reason)) return false;
+  switch (intent.kind) {
+    case 'plan':
+      return (
+        Number.isSafeInteger(intent.week.startUtc) &&
+        Number.isSafeInteger(intent.week.endUtc) &&
+        intent.week.startUtc < intent.week.endUtc &&
+        isCommandId(intent.week.endDate) &&
+        isCommandId(intent.week.zone)
+      );
+    case 'reopen':
+      return intent.restoreToken === undefined || isCommandId(intent.restoreToken);
+    case 'setReturnReason':
+      return isCommandId(intent.assignmentId);
+    case 'setPriority':
+      return isCommandId(intent.expectedPriorityToken);
+    default:
+      return true;
+  }
+};
+
+export const readWeeklyIntentRequest = (value: unknown): WeeklyIntentRequest => {
   if (
     typeof value === 'object' &&
     value !== null &&
@@ -42,9 +70,10 @@ const readRequest = (value: unknown): WeeklyIntentRequest => {
   }
   if (
     !isRequest(value) ||
-    !value.intent.taskId.trim() ||
-    !value.intent.requestId.trim() ||
-    !value.intent.expectedToken.trim()
+    !isCommandId(value.intent.taskId) ||
+    !isCommandId(value.intent.requestId) ||
+    !isCommandId(value.intent.expectedToken) ||
+    !hasValidArguments(value.intent)
   ) {
     throw new Error('invalidInput');
   }
@@ -72,9 +101,11 @@ export class WeeklyTaskCommandRegistry {
     request: WeeklyIntentRequest,
     enqueue: WeeklyEnqueue,
     isCurrent: () => boolean,
+    apply: ExecuteActiveWeeklyCommand = (command, admission) =>
+      this.#tasks.executeActiveLifecycle(command, admission),
   ): Promise<WeeklyIntentReply> {
     requireCurrent(isCurrent);
-    const { intent, mode } = readRequest(request);
+    const { intent, mode } = readWeeklyIntentRequest(request);
     const key = JSON.stringify([pluginId, intent.requestId]);
     const fingerprint = Promise.resolve(canonicalWeeklyJson(intent))
       .then(hashWeeklyJson)
@@ -100,10 +131,9 @@ export class WeeklyTaskCommandRegistry {
     const reservation = { fingerprint, clientId, result };
     this.#requests.set(key, reservation);
     try {
-      void enqueue(() => this._submit(pluginId, command, reservation, isCurrent)).then(
-        resolve,
-        reject,
-      );
+      void enqueue(() =>
+        this._submit(pluginId, command, reservation, isCurrent, apply),
+      ).then(resolve, reject);
     } catch (error) {
       reject(error);
     }
@@ -128,6 +158,9 @@ export class WeeklyTaskCommandRegistry {
       return clientId === (await this.#clientIds.loadCommittedClientId())
         ? accepted
         : UNKNOWN;
+    } catch (error) {
+      if (error instanceof UnprovenWeeklyReceipt) return UNKNOWN;
+      throw error;
     } finally {
       requireCurrent(isCurrent);
     }
@@ -162,6 +195,7 @@ export class WeeklyTaskCommandRegistry {
     command: WeeklyTaskCommand,
     reservation: Reservation,
     isCurrent: () => boolean,
+    apply: ExecuteActiveWeeklyCommand,
   ): Promise<AcceptedRef> {
     requireCurrent(isCurrent);
     const [clientId, commandSha256] = await Promise.all([
@@ -178,7 +212,7 @@ export class WeeklyTaskCommandRegistry {
     });
     requireCurrent(isCurrent);
     if (previous?.state === 'accepted') return previous;
-    if (previous) throw new Error('requestIdConflict');
+    if (previous) throw new UnprovenWeeklyReceipt();
 
     if (
       command.kind === 'setPriority' ||
@@ -188,7 +222,7 @@ export class WeeklyTaskCommandRegistry {
       throw new Error('unsupportedFormat');
     }
     const resultId = crypto.randomUUID();
-    const { opId } = await this.#tasks.executeActiveLifecycle(command, {
+    const { opId } = await apply(command, {
       clientId,
       isCurrent,
       receipt: { pluginId, commandSha256, resultId },

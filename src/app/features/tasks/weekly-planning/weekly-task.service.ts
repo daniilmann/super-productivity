@@ -6,7 +6,6 @@ import type {
   WeeklyTaskOverviewQuery,
 } from '@super-productivity/plugin-api';
 import { firstValueFrom } from 'rxjs';
-import { IS_ELECTRON, IS_WEB_BROWSER } from '../../../app.constants';
 import { ArchiveDbAdapter } from '../../../core/persistence/archive-db-adapter.service';
 import { ClientIdService } from '../../../core/util/client-id.service';
 import { getIsApplyingRemoteOps } from '../../../op-log/capture/operation-capture.meta-reducer';
@@ -45,6 +44,7 @@ import {
   type WeeklyTime,
 } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
+import { readWeeklyBarrier } from './weekly-shared-barrier';
 import { createWeeklyOverviewTokenEncoder } from './weekly-overview-token';
 
 type ActiveLifecycleCommand = ActiveWeeklyIntent & {
@@ -204,21 +204,15 @@ export class WeeklyTaskService {
   ): Promise<{ opId: string }> {
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
-    const electronProfileBarrier = IS_ELECTRON
-      ? (await window.ea.hasWeeklyProfileBarrier?.()) === true
-      : false;
-    const hasBarrier = ({ locks }: { locks?: LockManager }): boolean =>
-      electronProfileBarrier || (IS_WEB_BROWSER && typeof locks?.request === 'function');
+    const hasBarrier = await readWeeklyBarrier();
     const log = this._injector.get(OperationLogStoreService);
     const freshness = this._injector.get(WeeklyOpsFreshness);
     const capture = this._injector.get(OperationCaptureService);
 
     for (let attempt = 0; attempt < 5; attempt++) {
-      if (!hasBarrier(navigator))
-        throw new Error('Weekly task write has no shared barrier');
+      if (!hasBarrier()) throw new Error('Weekly task write has no shared barrier');
       await this._flush.flushPendingWrites();
-      if (!hasBarrier(navigator))
-        throw new Error('Weekly task write has no shared barrier');
+      if (!hasBarrier()) throw new Error('Weekly task write has no shared barrier');
       const committed = await this._locks.request(LOCK_NAMES.OPERATION_LOG, async () => {
         if (this._flush.hasPendingWrites()) return false;
         const basis = freshness.installedBasis;

@@ -6,7 +6,7 @@ import {
   IssueProviderPluginDefinition,
   PluginHttpOptions,
 } from './issue-provider-types';
-import type { WeeklyPluginMethods } from './weekly-task-types';
+import type { WeeklyMessageHandler, WeeklyPluginMethods } from './weekly-task-types';
 
 export interface PluginMenuEntryCfg {
   pluginId: string;
@@ -742,7 +742,7 @@ export interface PluginAPI extends Partial<WeeklyPluginMethods> {
   onUnload?(fn: () => void | Promise<void>): void;
 
   // cross-process communication
-  onMessage?(handler: (message: unknown) => Promise<unknown> | unknown): void;
+  onMessage?(handler: WeeklyMessageHandler): void;
 
   // ui bridge
   showSnack(snackCfg: SnackCfg): void;

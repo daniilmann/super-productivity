@@ -1,8 +1,13 @@
 import { PluginIframeMessageType } from '@super-productivity/plugin-api';
 import type {
-  WeeklyPluginMethods,
-  WeeklyTaskOverview,
+  AcceptedRef,
+  WeeklyIntentReply,
+  WeeklyTaskSaveState,
 } from '@super-productivity/plugin-api';
+import { createEquals } from 'typia';
+import { readWeeklyIntentRequest } from './weekly-task-command-registry';
+import { registerDocumentApi, type Registration } from './weekly-task-document-bootstrap';
+import { weeklyMessageError } from './weekly-task-message';
 import type { PluginIframeConfig } from './util/plugin-iframe.util';
 import {
   createWeeklyReadPermit,
@@ -13,13 +18,12 @@ import {
 
 const LEGACY_BINDING_ATTRIBUTE = 'data-sp-save-document';
 const SAVE_STATE_METHOD = 'getSyncedDataSaveState';
+const WEEKLY_SAVE_METHOD = 'getWeeklyTaskSaveState';
+const WEEKLY_INTENT = 'weeklyTaskIntent';
+const isAcceptedRef = createEquals<AcceptedRef['ref']>();
+const isIntentReply = createEquals<WeeklyIntentReply>();
 
 type FrameWindow = Window & typeof globalThis;
-type Registration = {
-  binding: string;
-  port: MessagePort;
-  revoke: () => void;
-};
 type Connection = {
   source: FrameWindow;
   binding: string;
@@ -143,112 +147,17 @@ export const matches = (
   );
 };
 
-// Serialized into srcdoc. All runtime dependencies are local to the child realm
-// or passed as arguments by renderDocumentBootstrap.
-const registerOverview = (
-  key: string,
-  bridgeToken: string,
-  bridgeGeneration: number,
-  apiCall: string,
-  apiResponse: string,
-  apiError: string,
-): Partial<WeeklyPluginMethods> => {
-  type PendingRead = {
-    resolve: (value: WeeklyTaskOverview) => void;
-    reject: (error: Error) => void;
-    timeout: number;
-  };
-  type ApiReply = {
-    type: string;
-    callId: number;
-    result: WeeklyTaskOverview;
-    error: string;
-  };
-  const parent = window.parent;
-  const register = Reflect.get(parent, key) as
-    | ((document: Document, source: Window) => Registration | undefined)
-    | undefined;
-  const registration = register?.(document, window);
-  if (!registration) return {};
-
-  const { port, binding, revoke } = registration;
-  const pending = new Map<number, PendingRead>();
-  let nextCallId = 0;
-  let closed = false;
-  port.addEventListener('message', (event: MessageEvent<ApiReply>) => {
-    const data = event.data;
-    if (data.type !== apiResponse && data.type !== apiError) return;
-    const read = pending.get(data.callId);
-    if (!read) return;
-    pending.delete(data.callId);
-    window.clearTimeout(read.timeout);
-    if (data.type === apiResponse) read.resolve(data.result);
-    else read.reject(new Error(data.error));
-  });
-  window.addEventListener(
-    'pagehide',
-    () => {
-      closed = true;
-      revoke();
-      port.close();
-      for (const read of pending.values()) {
-        window.clearTimeout(read.timeout);
-        read.reject(new Error('weeklyTaskUnavailable'));
-      }
-      pending.clear();
-    },
-    { once: true },
-  );
-  port.start();
-
-  return {
-    getWeeklyTaskOverview: (query = {}) =>
-      new Promise<WeeklyTaskOverview>((resolve, reject) => {
-        if (closed) {
-          reject(new Error('weeklyTaskUnavailable'));
-          return;
-        }
-        const callId = ++nextCallId;
-        const timeout = window.setTimeout(() => {
-          pending.delete(callId);
-          reject(new Error('API call timeout'));
-        }, 30000);
-        pending.set(callId, { resolve, reject, timeout });
-        try {
-          parent.postMessage(
-            {
-              type: apiCall,
-              bridgeToken,
-              bridgeGeneration,
-              documentBinding: binding,
-              callId,
-              method: 'getWeeklyTaskOverview',
-              args: [query],
-            },
-            '*',
-          );
-        } catch {
-          pending.delete(callId);
-          window.clearTimeout(timeout);
-          reject(new Error('invalidQuery'));
-        }
-      }),
-  };
-};
-
 export const renderDocumentBootstrap = (config: PluginIframeConfig): string => {
   const args = [
     registrationKey(config.bridgeToken),
     config.bridgeToken,
     config.bridgeGeneration,
-    PluginIframeMessageType.API_CALL,
-    PluginIframeMessageType.API_RESPONSE,
-    PluginIframeMessageType.API_ERROR,
+    PluginIframeMessageType,
   ].map((value) => JSON.stringify(value));
   const weeklyApi =
     config.pluginId === WEEKLY_TASK_PLUGIN_ID &&
     config.manifest.id === WEEKLY_TASK_PLUGIN_ID
-      ? `(${registerOverview.toString()})(${args.join(', ')})`
+      ? `(${registerDocumentApi.toString()})(${args.join(', ')})`
       : '{}';
   return `
         const documentBinding = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
@@ -295,7 +204,7 @@ const dispatchLegacySaveState = async (
   }
 };
 
-const dispatchOverview = async (
+const dispatchRead = async (
   event: MessageEvent<unknown>,
   config: PluginIframeConfig,
   data: Record<string, unknown>,
@@ -306,38 +215,108 @@ const dispatchOverview = async (
   const { callId, args } = data;
   if (typeof callId !== 'number' || !Number.isSafeInteger(callId) || callId <= 0) return;
   const isLive = (): boolean => connection.isLive() && isCurrent();
-  const respond = (
-    response: { result: WeeklyTaskOverview } | { error: string },
-  ): void => {
+  const respond = (response: { result: unknown } | { error: string }): void => {
     const type =
       'result' in response
         ? PluginIframeMessageType.API_RESPONSE
         : PluginIframeMessageType.API_ERROR;
     if (isLive()) connection.port.postMessage({ type, callId, ...response });
   };
+  const overview = data.method === WEEKLY_TASK_OVERVIEW_METHOD;
+  const inputError = overview ? 'invalidQuery' : 'invalidInput';
+  if (
+    Object.getPrototypeOf(data) !== Object.prototype ||
+    Object.keys(data).length !== 7 ||
+    !Array.isArray(args) ||
+    args.length !== 1
+  ) {
+    respond({ error: inputError });
+    return;
+  }
+  const arg: unknown = args[0];
+  const permit = createWeeklyReadPermit(isLive);
+  try {
+    if (overview) {
+      const query = parseWeeklyOverviewQuery(arg);
+      respond({
+        result: await getBoundMethods(config).getWeeklyTaskOverview(query, permit),
+      });
+    } else {
+      if (
+        !isAcceptedRef(arg) ||
+        !arg.opId.trim() ||
+        !arg.resultId.trim() ||
+        arg.opId.length > 256 ||
+        arg.resultId.length > 256
+      )
+        throw new Error('invalidInput');
+      await getBoundMethods(config).getWeeklyTaskSaveState(
+        arg,
+        permit,
+        (result: WeeklyTaskSaveState) => {
+          respond({ result });
+        },
+      );
+    }
+  } catch (error) {
+    respond({
+      error:
+        error instanceof Error && error.message === inputError
+          ? inputError
+          : 'weeklyTaskUnavailable',
+    });
+  }
+};
 
-  let query: ReturnType<typeof parseWeeklyOverviewQuery>;
+const dispatchIntent = async (
+  event: MessageEvent<unknown>,
+  config: PluginIframeConfig,
+  data: Record<string, unknown>,
+  message: Record<string, unknown>,
+  isCurrent?: () => boolean,
+): Promise<void> => {
+  const connection = findConnection(config, event, data);
+  if (!connection || !isCurrent?.()) return;
+  const { messageId } = data;
+  if (typeof messageId !== 'string' || !messageId.trim() || messageId.length > 256)
+    return;
+  const isLive = (): boolean => connection.isLive() && isCurrent();
+  let isRunnerCurrent = isLive;
+  const respond = (response: { result: WeeklyIntentReply } | { error: string }): void => {
+    if (!isLive() || !isRunnerCurrent()) return;
+    const type =
+      'result' in response
+        ? PluginIframeMessageType.MESSAGE_RESPONSE
+        : PluginIframeMessageType.MESSAGE_ERROR;
+    connection.port.postMessage({ type, messageId, ...response });
+  };
   try {
     if (
       Object.getPrototypeOf(data) !== Object.prototype ||
-      Object.keys(data).length !== 7 ||
-      !Array.isArray(args) ||
-      args.length !== 1
+      Object.keys(data).length !== 6 ||
+      Object.getPrototypeOf(message) !== Object.prototype ||
+      Object.keys(message).length !== 3
     ) {
-      throw new Error('invalidQuery');
+      throw new Error('invalidInput');
     }
-    query = parseWeeklyOverviewQuery(args[0]);
-  } catch {
-    respond({ error: 'invalidQuery' });
-    return;
-  }
-
-  const permit = createWeeklyReadPermit(isLive);
-  try {
-    const result = await getBoundMethods(config).getWeeklyTaskOverview(query, permit);
+    const request = readWeeklyIntentRequest({
+      mode: message.mode,
+      intent: message.intent,
+    });
+    const bindContext = getBoundMethods(config).bindWeeklyTaskMessage(request, isLive);
+    const result = await config.pluginBridge.sendMessageToPlugin(
+      config.pluginId,
+      { cmd: WEEKLY_INTENT, ...structuredClone(request) },
+      (isInstanceCurrent) => {
+        const context = bindContext(isInstanceCurrent);
+        isRunnerCurrent = () => context.isCurrent();
+        return context;
+      },
+    );
+    if (!isIntentReply(result)) throw new Error('weeklyTaskUnavailable');
     respond({ result });
-  } catch {
-    respond({ error: 'weeklyTaskUnavailable' });
+  } catch (error) {
+    respond({ error: weeklyMessageError(error) });
   }
 };
 
@@ -352,17 +331,16 @@ export const dispatchDocumentMessage = (
       case SAVE_STATE_METHOD:
         return dispatchLegacySaveState(event, config, data, isCurrent);
       case WEEKLY_TASK_OVERVIEW_METHOD:
-        return dispatchOverview(event, config, data, isCurrent);
-      case 'getWeeklyTaskSaveState':
+      case WEEKLY_SAVE_METHOD:
+        return dispatchRead(event, config, data, isCurrent);
       case 'applyWeeklyTaskCommand':
         return Promise.resolve();
     }
   }
-  if (
-    data?.type === PluginIframeMessageType.MESSAGE &&
-    asRecord(data.message)?.cmd === 'weeklyTaskIntent'
-  ) {
-    return Promise.resolve();
+  if (data?.type === PluginIframeMessageType.MESSAGE) {
+    const message = asRecord(data.message);
+    if (message?.cmd === WEEKLY_INTENT)
+      return dispatchIntent(event, config, data, message, isCurrent);
   }
   return undefined;
 };

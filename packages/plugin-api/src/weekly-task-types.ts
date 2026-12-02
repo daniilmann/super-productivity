@@ -142,3 +142,73 @@ export interface WeeklyTaskOverview {
   readonly rows: readonly WeeklyTaskOverviewRow[];
   readonly restorePreview?: WeeklyTaskRestorePreview;
 }
+
+export type WeeklyTaskSaveState = Readonly<{ sync: 'ok' | 'error' | 'offline' }> &
+  (
+    | Readonly<{ state: 'pending' | 'failed' | 'unknown' | 'superseded' }>
+    | Readonly<{ state: 'saved'; savedAt: number; resultId: string }>
+  );
+
+export interface WeeklyIframeMethods extends WeeklyPluginMethods {
+  sendWeeklyTaskIntent(
+    request: WeeklyIntentRequest,
+    messageId: string,
+  ): Promise<WeeklyIntentReply>;
+  getWeeklyTaskSaveState(ref: AcceptedRef['ref']): Promise<WeeklyTaskSaveState>;
+}
+
+export interface WeeklyMessageContext {
+  isCurrent(): boolean;
+  runWeeklyIntent(
+    request: WeeklyIntentRequest,
+    enqueue: WeeklyEnqueue,
+  ): Promise<WeeklyIntentReply>;
+}
+
+export type WeeklyMessageHandler = (
+  message: unknown,
+  context?: WeeklyMessageContext,
+) => unknown;
+
+export type WeeklySaveCandidate = Extract<WeeklyTaskSaveState, { state: 'saved' }>;
+
+export interface WeeklyDraftSaveMethod {
+  applyWeeklyTaskSave: ApplyWeeklyTaskSave;
+}
+
+export type ApplyWeeklyTaskSave = (
+  candidate: WeeklySaveCandidate,
+  attempt: WeeklySaveAttempt,
+) => Promise<WeeklySaveApplication>;
+
+export type WeeklySaveAttempt = {
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  prepare: (signal: AbortSignal) => Promise<WeeklyDraftProbe | null>;
+  applySaved: (confirmed: WeeklySaveCandidate) => undefined;
+};
+
+export type WeeklyDraftProbe = (
+  signal: AbortSignal,
+  inspected: (draft: WeeklyDraftInspection) => undefined,
+  failed: () => undefined,
+) => undefined;
+
+export type WeeklyDraftInspection =
+  | { kind: 'absent' }
+  | { kind: 'different' }
+  | { kind: 'matched'; enqueueDelete: () => boolean };
+
+export type WeeklySaveApplication =
+  | { state: 'saved'; draft: 'absent' | 'deleteQueued' }
+  | { state: 'superseded' }
+  | {
+      state: 'unknown';
+      reason:
+        | 'proof'
+        | 'inactive'
+        | 'draftChanged'
+        | 'storage'
+        | 'timeout'
+        | 'barrierUnavailable';
+    };

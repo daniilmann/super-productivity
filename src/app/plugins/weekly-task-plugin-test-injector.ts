@@ -8,6 +8,7 @@ import {
   createEnvironmentInjector,
   EnvironmentInjector,
   importProvidersFrom,
+  type Provider,
 } from '@angular/core';
 import { MatIconRegistry } from '@angular/material/icon';
 import { DomSanitizer, ɵDomSanitizerImpl } from '@angular/platform-browser';
@@ -63,6 +64,7 @@ import { PluginUserPersistenceService } from './plugin-user-persistence.service'
 export const createWeeklyTaskPluginTestInjector = (
   parent: EnvironmentInjector,
   weeklyTaskWriteEnabled: boolean,
+  providers: Provider[] = [],
 ): EnvironmentInjector =>
   createEnvironmentInjector(
     [
@@ -135,6 +137,7 @@ export const createWeeklyTaskPluginTestInjector = (
       TimeTrackingService,
       UiHelperService,
       WorkContextService,
+      ...providers,
     ],
     parent,
   );

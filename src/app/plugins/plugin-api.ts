@@ -1,3 +1,4 @@
+import type { WeeklyMessageHandler } from '@super-productivity/plugin-api';
 import {
   BatchUpdateRequest,
   BatchUpdateResult,
@@ -56,7 +57,7 @@ export class PluginAPI implements PluginAPIInterface {
   #onReadyRegister?: (fn: () => void | Promise<void>) => void;
   #onUnloadRegister?: (fn: () => void | Promise<void>) => void;
   #hookHandlers = new Map<string, Map<Hooks, Array<PluginHookHandler<Hooks>>>>();
-  #messageHandler?: (message: unknown) => Promise<unknown>;
+  #messageHandler?: WeeklyMessageHandler;
   #boundMethods: ReturnType<typeof PluginBridgeService.prototype.createBoundMethods>;
 
   /**
@@ -417,7 +418,7 @@ export class PluginAPI implements PluginAPIInterface {
    * Register a message handler for the plugin
    * This allows the plugin's iframe to communicate with the plugin code
    */
-  onMessage(handler: (message: unknown) => Promise<unknown>): void {
+  onMessage(handler: WeeklyMessageHandler): void {
     this.#messageHandler = handler;
     PluginLog.log(`Plugin ${this.#pluginId} registered message handler`);
   }
@@ -426,12 +427,12 @@ export class PluginAPI implements PluginAPIInterface {
    * Send a message to the plugin's message handler
    * Used internally by the plugin system
    */
-  async __sendMessage(message: unknown): Promise<unknown> {
+  async __sendMessage(...args: Parameters<WeeklyMessageHandler>): Promise<unknown> {
     if (!this.#messageHandler) {
       throw new Error(`Plugin ${this.#pluginId} has no message handler registered`);
     }
 
-    return await this.#messageHandler(message);
+    return await this.#messageHandler(...args);
   }
 
   // Internal methods for the plugin system
