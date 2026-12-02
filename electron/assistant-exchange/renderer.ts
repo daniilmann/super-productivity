@@ -273,6 +273,7 @@ c1RemoveKeyResult.addEventListener('click', (event) => {
 c1Cancel.addEventListener('click', () => {
   const version = ++c1Version;
   clearC1Preview();
+  c1Measurements?.clearPreview();
   if (c1Available) {
     c1Status.textContent = 'Превью отменено.';
   }

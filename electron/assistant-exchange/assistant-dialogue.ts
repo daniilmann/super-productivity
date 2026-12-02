@@ -410,6 +410,7 @@ export const createAssistantDialogue = (
         (bindingId === undefined || active.current?.binding.shown.bindingId === bindingId)
       ) {
         revokeCurrent(active);
+        active.measurements?.invalidate();
       }
     },
     revoke,

@@ -52,6 +52,12 @@ export interface AssistantMeasurementReceipt {
 }
 
 export interface AssistantMeasurementPorts {
+  /** Read-only preflight for the exact decision. */
+  validateMeasurementChoice?: (
+    scope: AssistantMeasurementScope,
+    proposalId: string,
+    approvedValue: string,
+  ) => Promise<boolean>;
   readMeasurementSnapshot?: (
     scope: AssistantMeasurementScope,
     krRef: string,
@@ -68,6 +74,7 @@ export interface AssistantMeasurementPorts {
 interface PendingPackage {
   readonly shown: AssistantMeasurementPreview;
   readonly snapshots: ReadonlyMap<string, AssistantMeasurementSnapshot>;
+  readonly wipeBytes: string | undefined;
 }
 
 interface MeasurementPackage {
@@ -158,7 +165,12 @@ export const createMeasurementPackage = (
   offered: ReadonlyMap<string, AssistantVerifiedMeasurement>,
   isLive: () => boolean,
 ): MeasurementPackage => {
-  const { readMeasurementSnapshot, applyMeasurement, readMeasurementAttempt } = ports;
+  const {
+    validateMeasurementChoice,
+    readMeasurementSnapshot,
+    applyMeasurement,
+    readMeasurementAttempt,
+  } = ports;
   const attempts = new Map<string, Attempt>();
   const attemptedProposals = new Set<string>();
   const consumed = new Map<
@@ -182,10 +194,9 @@ export const createMeasurementPackage = (
     }
     try {
       const current = await readMeasurementSnapshot?.({ ...scope }, krRef);
+      // A wipe observation belongs to the line even if the KR bytes are unusable.
       if (
         current &&
-        typeof current.bytes === 'string' &&
-        current.bytes.length > 0 &&
         (current.wipeBytes === undefined || typeof current.wipeBytes === 'string')
       ) {
         return { bytes: current.bytes, wipeBytes: current.wipeBytes };
@@ -241,11 +252,9 @@ export const createMeasurementPackage = (
     return rows;
   };
 
-  const available = !!(
-    readMeasurementSnapshot &&
-    applyMeasurement &&
-    readMeasurementAttempt
-  );
+  const available =
+    typeof validateMeasurementChoice === 'function' &&
+    !!(readMeasurementSnapshot && applyMeasurement && readMeasurementAttempt);
 
   const preview = async (
     input: unknown,
@@ -255,24 +264,49 @@ export const createMeasurementPackage = (
     }
     invalidate();
     const version = revision;
+    const isCurrent = (): boolean => isLive() && revision === version;
     const rows = readRows(input);
     if (!rows) {
       return undefined;
     }
 
-    const current = await readSnapshots(rows);
-    if (!isLive() || revision !== version) {
+    try {
+      for (const { proposalId, approvedValue } of rows) {
+        if (!isCurrent()) {
+          return undefined;
+        }
+        const valid: unknown = await validateMeasurementChoice(
+          { ...scope },
+          proposalId,
+          approvedValue,
+        );
+        if (!isCurrent() || valid !== true) {
+          return undefined;
+        }
+      }
+    } catch {
       return undefined;
     }
+
+    const current = await readSnapshots(rows);
+    if (!isCurrent()) {
+      return undefined;
+    }
+    const wipeBytes = current.values().next().value?.wipeBytes;
     const snapshots = new Map<string, AssistantMeasurementSnapshot>();
     for (const [krRef, snapshot] of current) {
-      if (!snapshot) {
+      if (
+        !snapshot ||
+        typeof snapshot.bytes !== 'string' ||
+        snapshot.bytes.length === 0 ||
+        snapshot.wipeBytes !== wipeBytes
+      ) {
         return undefined;
       }
       snapshots.set(krRef, snapshot);
     }
     const shown = { bindingId: randomUUID(), rows };
-    pending = { shown, snapshots };
+    pending = { shown, snapshots, wipeBytes };
     return structuredClone(shown);
   };
 
@@ -307,6 +341,14 @@ export const createMeasurementPackage = (
       checking = false;
     });
     const stillAdmitted = (): boolean => isLive() && revision === version;
+    if (
+      !stillAdmitted() ||
+      Array.from(current.values()).some(
+        (snapshot) => snapshot !== undefined && snapshot.wipeBytes !== exact.wipeBytes,
+      )
+    ) {
+      return undefined;
+    }
     const batch: Attempt[] = [];
     const replies: Promise<void>[] = [];
     for (const row of exact.shown.rows) {
@@ -318,7 +360,6 @@ export const createMeasurementPackage = (
       if (
         !snapshot ||
         snapshot.bytes !== live?.bytes ||
-        snapshot.wipeBytes !== live.wipeBytes ||
         attemptedProposals.has(row.proposalId)
       ) {
         continue;
