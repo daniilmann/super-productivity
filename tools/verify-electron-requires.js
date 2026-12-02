@@ -9,12 +9,8 @@
  *      compiled dependency lives outside the files glob in electron-builder.yaml
  *      and is therefore missing from app.asar at runtime.
  *
- *   2. Bare require() targets matched by exclusions in electron-builder.yaml
- *      resolve to files inside the actual archive. This catches
- *      the regression class where dev (running against on-disk node_modules)
- *      succeeds, but the packaged release crashes with MODULE_NOT_FOUND because
- *      the package was pruned out of app.asar. The base exclusions select
- *      which bare targets to check, including packages restored by a FileSet.
+ *   2. Bare requires must respect the exclusions in electron-builder.yaml.
+ *      The fork FileSet permits only require('uuidv7') at its exact CommonJS entry.
  *
  * Usage:
  *   node tools/verify-electron-requires.js <path/to/app.asar>
@@ -79,7 +75,7 @@ const collectRelativeRequires = (src) => {
 
 // Bare specifiers: anything that doesn't start with '.' or '/'. Built-ins
 // (fs, path, electron, etc.) and runtime deps both pass through here; the
-// exclusion check below selects which ones to resolve against the archive.
+// exclusion check below is what flags forbidden ones.
 const collectBareRequires = (src) => {
   const targets = [];
   const re = /\brequire\(\s*(['"])([^./'"][^'"\n]*)\1\s*\)/g;
@@ -90,7 +86,8 @@ const collectBareRequires = (src) => {
 
 // Parse `'!**/<name>/**'` entries from electron-builder.yaml. Multi-segment
 // patterns like '!**/@nx/nx-darwin-*/**' don't match this shape and are
-// intentionally skipped — only full-package exclusions select bare targets.
+// intentionally skipped — only full-package exclusions count as "you can't
+// import this from electron/".
 const parseExcludedPackages = (yamlPath) => {
   const text = fs.readFileSync(yamlPath, 'utf8');
   const re = /^\s*-\s*['"]!\*\*\/([^/'"*]+)\/\*\*['"]\s*$/gm;
@@ -167,16 +164,23 @@ try {
       for (const target of collectBareRequires(src)) {
         const hit = isExcludedBareRequire(target, excludedPackages);
         if (hit != null) {
-          try {
-            const resolved = createRequire(file).resolve(target);
-            if (isInsideTmp(resolved) && isInsideTmp(fs.realpathSync(resolved))) {
-              continue;
+          if (target === 'uuidv7') {
+            const expected = path.join(tmp, 'node_modules/uuidv7/dist/index.cjs');
+            try {
+              const resolved = createRequire(file).resolve(target);
+              if (resolved === expected && fs.realpathSync(resolved) === expected) {
+                continue;
+              }
+            } catch {
+              // Report the missing packaged entry below.
             }
-          } catch {
-            // Report the same packaging failure for an unresolvable target.
+            errors.push(
+              `${path.relative(tmp, file)}: require('${target}') must resolve to node_modules/uuidv7/dist/index.cjs inside app.asar`,
+            );
+            continue;
           }
           errors.push(
-            `${path.relative(tmp, file)}: require('${target}') matches the '${hit}' exclusion in electron-builder.yaml and cannot resolve inside app.asar (possible MODULE_NOT_FOUND)`,
+            `${path.relative(tmp, file)}: require('${target}') matches the '${hit}' exclusion in electron-builder.yaml`,
           );
         }
       }
@@ -197,9 +201,12 @@ if (errors.length) {
   console.error(
     '\nFix for excluded-package requires: either drop the require in electron/',
   );
-  console.error('or ship its runtime entry in the effective packaging config.');
+  console.error('or remove the matching `!**/<pkg>/**` line from electron-builder.yaml');
+  console.error('(and the two build/electron-builder.mas*.yaml siblings).');
   process.exit(1);
 }
 
-console.log(`OK: checked require() targets under electron/ resolve inside ${asarPath}`);
-console.log(`     (${excludedPackages.size} base package exclusion(s))`);
+console.log(`OK: all require() targets under electron/ resolve cleanly in ${asarPath}`);
+console.log(
+  `     (${excludedPackages.size} package(s) checked against asar exclusion list)`,
+);
