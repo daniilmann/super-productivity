@@ -2,6 +2,10 @@ export interface WeeklyTaskOverviewQuery {
   readonly restoreTaskId?: string;
 }
 
+export interface WeeklyPluginMethods {
+  getWeeklyTaskOverview(query?: WeeklyTaskOverviewQuery): Promise<WeeklyTaskOverview>;
+}
+
 export type WeeklyTaskOverviewState = 'backlog' | 'planned' | 'closed' | 'cancelled';
 export type WeeklyTaskOverviewAction =
   | 'plan'

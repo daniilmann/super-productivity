@@ -40,6 +40,7 @@ import { MatIcon } from '@angular/material/icon';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { GlobalThemeService } from '../../../core/theme/global-theme.service';
 import { CustomThemeService } from '../../../core/theme/custom-theme.service';
+import * as weeklyDocument from '../../weekly-task-document';
 
 @Component({
   selector: 'plugin-index',
@@ -297,37 +298,25 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
     this._messageListener = async (event: Event) => {
       const msgEvent = event as MessageEvent;
       const iframe = this._getPluginIframe();
-      if (!iframe?.contentWindow || msgEvent.source !== iframe.contentWindow) {
-        return;
-      }
-      if (
-        this._pluginService.getPluginIframeGeneration(config.pluginId) !==
-        config.bridgeGeneration
-      ) {
-        return;
-      }
-      if (!this._pluginService.getPluginIndexHtml(config.pluginId)) {
-        return;
-      }
+      if (!iframe?.contentWindow || msgEvent.source !== iframe.contentWindow) return;
+      if (!isMounted()) return;
       const iframeDocument = iframe.contentDocument;
       const isCurrent = (): boolean =>
-        !this._isDestroyed &&
-        this._messageListener === listener &&
-        this.pluginId() === pluginId &&
-        iframe.contentWindow === msgEvent.source &&
-        this._getPluginIframe()?.contentDocument === iframeDocument &&
-        !!msgEvent.data.documentBinding &&
-        iframeDocument?.documentElement?.getAttribute('data-sp-save-document') ===
-          msgEvent.data.documentBinding &&
-        this._pluginService.getPluginIframeGeneration(pluginId) ===
-          config.bridgeGeneration &&
-        !!this._pluginService.getPluginIndexHtml(pluginId);
+        isMounted() &&
+        weeklyDocument.matches(config, msgEvent, this._getPluginIframe(), iframeDocument);
       await handlePluginMessage(msgEvent, config, isCurrent);
     };
     const listener = this._messageListener;
+    const isMounted = (): boolean =>
+      this._messageListener === listener &&
+      this.pluginId() === pluginId &&
+      this._pluginService.getPluginIframeGeneration(pluginId) ===
+        config.bridgeGeneration &&
+      !!this._pluginService.getPluginIndexHtml(pluginId);
 
     // Set up message communication
     window.addEventListener('message', this._messageListener);
+    weeklyDocument.mount(config, listener, () => this._getPluginIframe(), isMounted);
 
     // Set the iframe document. `srcdoc` is a SecurityContext.HTML sink, so the
     // host-built document (which contains the inline API bridge <script>) must
@@ -367,6 +356,7 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
 
     // Remove message listener
     if (this._messageListener) {
+      weeklyDocument.unmount(this._messageListener);
       window.removeEventListener('message', this._messageListener);
       this._messageListener = undefined;
       PluginLog.log(`Removed message listener for plugin: ${currentPluginId}`);
@@ -390,10 +380,6 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
   onIframeLoad(): void {
     PluginLog.log('Plugin iframe loaded for plugin:', this.pluginId());
 
-    // Reading the cached @ViewChild is fine HERE (unlike the message listener,
-    // which uses _getPluginIframe()): this fires on the iframe's `load`
-    // event, by which point the ViewChild is assigned, and registration is not
-    // race-sensitive. Do not "unify" this with the listener's DOM lookup.
     if (this.iframeRef?.nativeElement && this.pluginId()) {
       this._cleanupService.registerIframe(this.pluginId(), this.iframeRef.nativeElement);
     }

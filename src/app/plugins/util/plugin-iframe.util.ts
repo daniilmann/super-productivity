@@ -10,6 +10,7 @@ import {
   PLUGIN_API_TYPES_URL,
   unknownPluginApiMemberMessage,
 } from './unknown-plugin-api-member.util';
+import * as weekly from '../weekly-task-document';
 
 /**
  * Simplified plugin iframe utilities following KISS principles.
@@ -79,7 +80,6 @@ const ALLOWED_IFRAME_API_METHODS = new Set([
   'getAppState',
   'persistDataSynced',
   'loadPersistedData',
-  'getSyncedDataSaveState',
   'triggerSync',
   'listSyncedDataKeys',
   'registerHook',
@@ -243,11 +243,10 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
   return `
     <script>
       (function() {
+        ${weekly.renderDocumentBootstrap(config)}
         let callId = 0;
         const bridgeToken = ${JSON.stringify(config.bridgeToken)};
         const bridgeGeneration = ${JSON.stringify(config.bridgeGeneration)};
-        const documentBinding = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-        document.documentElement.setAttribute('data-sp-save-document', documentBinding);
         const pendingCalls = new Map();
         const dialogButtonHandlers = new Map();
         const hookHandlers = new Map(); // Store hook handlers by hook type
@@ -399,6 +398,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
 
         // Create the PluginAPI object with all methods
         const pluginApi = {
+          ...weeklyIframeApi,
           cfg: ${JSON.stringify(config.baseCfg)},
 
           // Add Hooks enum (kept in sync with PluginHooks via JSON.stringify
@@ -572,6 +572,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
               typeof prop === 'string' &&
               !(prop in target) &&
               !ignoredProbes.includes(prop) &&
+              prop !== 'getWeeklyTaskOverview' &&
               !warnedMembers.has(prop)
             ) {
               warnedMembers.add(prop);
@@ -639,12 +640,14 @@ export const buildPluginIframeHtml = (config: PluginIframeConfig): string => {
 export const handlePluginMessage = async (
   event: MessageEvent,
   config: PluginIframeConfig,
-  isCurrent: () => boolean = () => true,
+  isCurrent?: () => boolean,
 ): Promise<void> => {
   const { data } = event;
 
   if (!data || typeof data !== 'object') return;
   if (!isValidBridgeMessage(data, config)) return;
+  const documentMessage = weekly.dispatchDocumentMessage(event, config, isCurrent);
+  if (documentMessage) return documentMessage;
 
   // Ensure we have bound methods
   if (!config.boundMethods) {
@@ -661,18 +664,6 @@ export const handlePluginMessage = async (
     try {
       if (!ALLOWED_IFRAME_API_METHODS.has(method)) {
         throw new Error(`Unknown API method: ${method}`);
-      }
-
-      if (method === 'getSyncedDataSaveState') {
-        if (!isCurrent()) return;
-        await config.boundMethods.getSyncedDataSaveState(args[0], (result) => {
-          if (!isCurrent()) return;
-          (event.source as Window)?.postMessage(
-            { type: PluginIframeMessageType.API_RESPONSE, callId, result },
-            '*',
-          );
-        });
-        return;
       }
 
       // For iframe plugins, we need to handle API calls differently
@@ -865,7 +856,6 @@ export const handlePluginMessage = async (
         );
       }
     } catch (error) {
-      if (method === 'getSyncedDataSaveState' && !isCurrent()) return;
       (event.source as Window)?.postMessage(
         {
           type: PluginIframeMessageType.API_ERROR,

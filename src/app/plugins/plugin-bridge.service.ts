@@ -62,7 +62,7 @@ import { selectNoteFeatureState } from '../features/note/store/note.reducer';
 import { selectTagFeatureState } from '../features/tag/store/tag.reducer';
 import { selectTaskByIdWithSubTaskData } from '../features/tasks/store/task.selectors';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
-import { bindSaveState } from './save-confirmation/save-state.service';
+import { createForkTaskMethods } from './weekly-task-port';
 import { listPluginDataKeys, loadPluginPersistedData } from './plugin-data-reader';
 import { PluginConfigService } from './plugin-config.service';
 import { TaskArchiveService } from '../features/archive/task-archive.service';
@@ -237,7 +237,6 @@ export class PluginBridgeService implements OnDestroy {
   ): PluginContextBoundMethods & {
     persistDataSynced: (dataStr: string, key?: string) => Promise<void>;
     loadPersistedData: (key?: string) => Promise<string | null>;
-    getSyncedDataSaveState: ReturnType<typeof bindSaveState>;
     listSyncedDataKeys: (prefix?: string) => Promise<string[]>;
     getConfig: () => Promise<unknown>;
     downloadFile: (filename: string, data: string) => Promise<void>;
@@ -292,14 +291,14 @@ export class PluginBridgeService implements OnDestroy {
     formatDate: (date: Date | string | number, format: PluginDateFormat) => string;
     getCurrentLanguage: () => string;
     log: ReturnType<typeof Log.withContext>;
-  } {
+  } & ReturnType<typeof createForkTaskMethods> {
     return {
       // Data persistence
       persistDataSynced: (dataStr: string, key?: string) =>
         this._persistDataSynced(pluginId, dataStr, key),
       loadPersistedData: (key?: string) =>
         loadPluginPersistedData(this._pluginUserPersistenceService, pluginId, key),
-      getSyncedDataSaveState: bindSaveState(this._injector, pluginId),
+      ...createForkTaskMethods(this._injector, pluginId),
       listSyncedDataKeys: (prefix?: string) =>
         listPluginDataKeys(this._store, pluginId, prefix),
       getConfig: () => this._getConfig(pluginId),

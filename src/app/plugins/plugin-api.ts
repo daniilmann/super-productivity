@@ -32,6 +32,8 @@ import {
   SnackCfg,
   Tag,
   Task,
+  WeeklyTaskOverview,
+  WeeklyTaskOverviewQuery,
 } from '@super-productivity/plugin-api';
 import { PluginBridgeService } from './plugin-bridge.service';
 import { PluginLog } from '../core/log';
@@ -360,6 +362,10 @@ export class PluginAPI implements PluginAPIInterface {
 
   getSyncedDataSaveState(keys: string[]): Promise<SaveState> {
     return this.#boundMethods.getSyncedDataSaveState(keys);
+  }
+
+  getWeeklyTaskOverview(query?: WeeklyTaskOverviewQuery): Promise<WeeklyTaskOverview> {
+    return this.#boundMethods.getWeeklyTaskOverview(query);
   }
 
   async getConfig(): Promise<any> {

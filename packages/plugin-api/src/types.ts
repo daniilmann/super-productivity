@@ -6,6 +6,7 @@ import {
   IssueProviderPluginDefinition,
   PluginHttpOptions,
 } from './issue-provider-types';
+import type { WeeklyPluginMethods } from './weekly-task-types';
 
 export interface PluginMenuEntryCfg {
   pluginId: string;
@@ -631,7 +632,7 @@ export interface SaveState {
   >;
 }
 
-export interface PluginAPI {
+export interface PluginAPI extends Partial<WeeklyPluginMethods> {
   cfg: PluginBaseCfg;
   readonly Hooks: typeof PluginHooks;
 

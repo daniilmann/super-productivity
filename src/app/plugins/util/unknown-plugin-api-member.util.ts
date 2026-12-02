@@ -29,6 +29,7 @@ const PLUGIN_API_MEMBERS: Record<keyof PluginAPIInterface, true> = {
   showIndexHtmlAsView: true,
   openDialog: true,
   getTasks: true,
+  getWeeklyTaskOverview: true,
   getArchivedTasks: true,
   getCurrentContextTasks: true,
   getSelectedTask: true,
