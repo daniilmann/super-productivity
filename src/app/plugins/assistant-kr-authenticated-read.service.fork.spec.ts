@@ -91,29 +91,31 @@ describe('AssistantKrAuthenticatedReadService first stock read', () => {
     const active = { id: SyncProviderId.SuperSync };
     const provider = {
       providerMode: 'superSyncOps',
-      getEncryptKey: async () => encryptKey,
+      getEncryptKey: () => Promise.resolve(encryptKey),
       downloadOps,
     };
     const providerManager = {
       configEpoch: 0,
       syncEpoch: 0,
       getActiveProvider: () => active,
-      getProviderConfig: async () => config,
+      getProviderConfig: () => Promise.resolve(config),
     };
     providers = providerManager;
-    const decryptOperations = async (
+    const decryptOperations = (
       ops: SyncOperation[],
       key: string,
     ): Promise<SyncOperation[]> => {
-      expect(ops).toEqual([wire]);
-      expect(key).toBe(encryptKey);
-      return [
-        {
-          ...wire,
-          isPayloadEncrypted: false,
-          payload: { pluginUserData: [{ id: 'ordinary', data: 'manual value' }] },
-        },
-      ];
+      return new Promise((resolve) => {
+        expect(ops).toEqual([wire]);
+        expect(key).toBe(encryptKey);
+        resolve([
+          {
+            ...wire,
+            isPayloadEncrypted: false,
+            payload: { pluginUserData: [{ id: 'ordinary', data: 'manual value' }] },
+          },
+        ]);
+      });
     };
     TestBed.configureTestingModule({
       providers: [
@@ -121,7 +123,7 @@ describe('AssistantKrAuthenticatedReadService first stock read', () => {
         { provide: SyncProviderManager, useValue: providerManager },
         {
           provide: WrappedProviderService,
-          useValue: { getOperationSyncCapable: async () => provider },
+          useValue: { getOperationSyncCapable: () => Promise.resolve(provider) },
         },
         { provide: OperationEncryptionService, useValue: { decryptOperations } },
         {
