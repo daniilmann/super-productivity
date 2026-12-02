@@ -1,18 +1,34 @@
-import { inject, Injectable } from '@angular/core';
-import type { Action } from '@ngrx/store';
+import { inject, Injectable, Injector } from '@angular/core';
+import { type Action, Store } from '@ngrx/store';
+import type {
+  WeeklyTaskOverview,
+  WeeklyTaskOverviewQuery,
+} from '@super-productivity/plugin-api';
+import { firstValueFrom } from 'rxjs';
+import { ArchiveDbAdapter } from '../../../core/persistence/archive-db-adapter.service';
 import { ClientIdService } from '../../../core/util/client-id.service';
 import {
   getDeferredActions,
   getIsApplyingRemoteOps,
 } from '../../../op-log/capture/operation-capture.meta-reducer';
+import { LockAcquisitionTimeoutError } from '../../../op-log/core/errors/sync-errors';
 import { LOCK_NAMES } from '../../../op-log/core/operation-log.const';
 import { LockService } from '../../../op-log/sync/lock.service';
 import { OperationWriteFlushService } from '../../../op-log/sync/operation-write-flush.service';
 import { ServerClock } from '../../../plugins/save-confirmation/server-clock';
 import { uuidv7 } from '../../../util/uuid-v7';
+import { archiveTasks } from '../../archive/weekly-restore-archive';
+import { selectTaskFeatureState } from '../store/task.selectors';
 import { dispatchAndConfirm } from './weekly-batch-capture';
 import type { WeeklyBatchIdentity } from './weekly-batch-outcome';
+import {
+  getWeeklyOverviewTime,
+  projectWeeklyOverview,
+  type WeeklyOverviewSources,
+} from './weekly-task-overview';
 import type { WeeklyTime } from './weekly-task-state';
+import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
+import { createWeeklyOverviewTokenEncoder } from './weekly-overview-token';
 
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskService {
@@ -20,6 +36,55 @@ export class WeeklyTaskService {
   private readonly _clock = inject(ServerClock);
   private readonly _locks = inject(LockService);
   private readonly _flush = inject(OperationWriteFlushService);
+  private readonly _injector = inject(Injector);
+  private readonly _encodeOverviewToken = createWeeklyOverviewTokenEncoder();
+
+  async readOverview(query: WeeklyTaskOverviewQuery = {}): Promise<WeeklyTaskOverview> {
+    const { restoreTaskId } = query;
+    const readSources = async (): Promise<WeeklyOverviewSources> => {
+      const archive = this._injector.get(ArchiveDbAdapter);
+      const [young, old] = await Promise.allSettled([
+        archive.loadArchiveYoung(),
+        archive.loadArchiveOld(),
+      ]);
+      return this._readOverviewSources(
+        young.status === 'fulfilled' ? archiveTasks(young.value) : undefined,
+        old.status === 'fulfilled' ? archiveTasks(old.value) : undefined,
+      );
+    };
+
+    const sources =
+      restoreTaskId === undefined
+        ? await readSources()
+        : await this._locks
+            .request(LOCK_NAMES.TASK_ARCHIVE, readSources)
+            .catch((error: unknown) => {
+              if (!(error instanceof LockAcquisitionTimeoutError)) throw error;
+              return this._readOverviewSources(undefined, undefined);
+            });
+    return projectWeeklyOverview(
+      sources,
+      { restoreTaskId },
+      this._injector.get(WEEKLY_TASK_WRITE_ENABLED),
+      this._encodeOverviewToken,
+    );
+  }
+
+  private async _readOverviewSources(
+    young: WeeklyOverviewSources['young'],
+    old: WeeklyOverviewSources['old'],
+  ): Promise<WeeklyOverviewSources> {
+    const store = this._injector.get(Store);
+    const { ids, entities, isDataLoaded } = await firstValueFrom(
+      store.select(selectTaskFeatureState),
+    );
+    return {
+      active: { ids, entities, isDataLoaded },
+      young,
+      old,
+      time: getWeeklyOverviewTime(this._clock.nowInterval()),
+    };
+  }
 
   async accept(
     writeEnabled: boolean,
