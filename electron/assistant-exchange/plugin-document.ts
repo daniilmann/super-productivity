@@ -7,7 +7,9 @@ import type { AssistantScope } from './consent-broker';
 import { createAssistantDraftChannel, getAssistantDraftSession } from './draft-channel';
 import type { AssistantDraftStore } from './draft-channel';
 import type { KrDocumentExit, RequestKrDocument } from './kr-document';
-import { isRecord } from './kr-format';
+import { hasOnlyFields } from './dialogue-response';
+import type { KrEvidenceRequest } from './kr-evidence-protocol';
+import { isRecord, isUuid } from './kr-format';
 import { ASSISTANT_PLUGIN_PAGE } from './plugin-assets';
 import type { readAssistantPluginAssets } from './plugin-assets';
 
@@ -24,6 +26,7 @@ interface AssistantPluginDocument {
   getDraftStore: () => AssistantDraftStore | undefined;
   requestKr: RequestKrDocument;
   setKrHost(handler: (request: KrDocumentExit) => unknown): void;
+  setKrEvidence(handler: (request: KrEvidenceRequest) => unknown): void;
   close: () => void;
 }
 
@@ -114,6 +117,7 @@ export const createAssistantPluginDocument = (
   let closed = false;
   let finishVerification: ((accepted: boolean) => void) | undefined;
   let krHost: ((request: KrDocumentExit) => unknown) | undefined;
+  let krEvidence: ((request: KrEvidenceRequest) => unknown) | undefined;
 
   const blockDownload = (event: Electron.Event): void => {
     event.preventDefault();
@@ -129,7 +133,11 @@ export const createAssistantPluginDocument = (
     finishVerification?.(false);
     channel.close();
     krHost = undefined;
-    if (!contents.isDestroyed()) contents.ipc.removeHandler('assistant-plugin:kr-exit');
+    krEvidence = undefined;
+    if (!contents.isDestroyed()) {
+      contents.ipc.removeHandler('assistant-plugin:kr-exit');
+      contents.ipc.removeHandler('assistant-plugin:kr-evidence');
+    }
     removeRoutes();
     if (!parent.isDestroyed()) {
       parent.contentView.removeChildView(view);
@@ -201,6 +209,34 @@ export const createAssistantPluginDocument = (
       return krHost(request as unknown as KrDocumentExit);
     },
   );
+  contents.ipc.handle(
+    'assistant-plugin:kr-evidence',
+    (event, request: unknown, ...extra: unknown[]) => {
+      if (
+        !isLive() ||
+        event.sender !== contents ||
+        event.senderFrame !== frame ||
+        extra.length ||
+        !krEvidence
+      )
+        return undefined;
+      if (
+        hasOnlyFields(request, ['operation']) &&
+        (request.operation === 'read-registry' || request.operation === 'observe')
+      )
+        return krEvidence({ operation: request.operation });
+      if (
+        hasOnlyFields(request, ['operation', 'observationId']) &&
+        request.operation === 'check-observation' &&
+        isUuid(request.observationId)
+      )
+        return krEvidence({
+          operation: 'check-observation',
+          observationId: request.observationId,
+        });
+      return undefined;
+    },
+  );
   const channel = createAssistantDraftChannel(
     contents,
     scope,
@@ -212,6 +248,9 @@ export const createAssistantPluginDocument = (
     requestKr: channel.requestKr,
     setKrHost: (handler) => {
       krHost = handler;
+    },
+    setKrEvidence: (handler) => {
+      krEvidence = handler;
     },
     getDraftStore: () => (isLive() && hasDraftAdapter ? channel.store : undefined),
     verify: () =>

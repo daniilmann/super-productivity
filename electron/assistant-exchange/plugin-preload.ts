@@ -1,3 +1,4 @@
+import type { KrEvidenceRequest, KrVerifiedEvidencePort } from './kr-evidence-protocol';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AssistantDraftRequest } from './draft-channel';
 import type { KrDocumentOperation, KrDocumentHost } from './kr-document';
@@ -56,3 +57,21 @@ if (process.isMainFrame) {
     },
   );
 }
+
+const readKrEvidence = (request: KrEvidenceRequest): Promise<unknown> =>
+  ipcRenderer.invoke('assistant-plugin:kr-evidence', request);
+
+const krEvidence: KrVerifiedEvidencePort = {
+  readRegistry: () =>
+    readKrEvidence({ operation: 'read-registry' }) as ReturnType<
+      KrVerifiedEvidencePort['readRegistry']
+    >,
+  observe: () =>
+    readKrEvidence({ operation: 'observe' }) as ReturnType<
+      KrVerifiedEvidencePort['observe']
+    >,
+  checkObservation: async (observationId) =>
+    (await readKrEvidence({ operation: 'check-observation', observationId })) === true,
+};
+if (process.isMainFrame)
+  contextBridge.exposeInMainWorld('plannerAssistantKrEvidence', krEvidence);

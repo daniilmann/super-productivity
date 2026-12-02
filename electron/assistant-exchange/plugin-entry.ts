@@ -1,9 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { assistantExchange } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
-import { createMacAssistantRuntime, createMacKrAttestation } from './mac-keychain';
+import {
+  createMacAssistantRuntime,
+  createMacKrAttestation,
+  createMacKrProfilePresence,
+} from './mac-keychain';
+import { createKrOwnerProfile } from './kr-profile';
+import type { KrProfilePresencePort } from './kr-profile';
 import { verifyAssistantPluginArchive } from './plugin-archive';
 import {
   installAssistantPluginEntry,
@@ -14,13 +22,24 @@ import type { AssistantPluginPorts, AssistantProfilePort } from './plugin-loader
 export const createPackagedAssistantPluginEntry = (
   profile?: AssistantProfilePort,
   transport?: Pick<AssistantDialogueRuntime, 'getRecipient' | 'post'>,
+  ownerPresence?: KrProfilePresencePort,
 ): ((parent: BrowserWindow) => void) => {
+  const stockUserData = app.getPath('userData');
+  const presence = profile ? undefined : (ownerPresence ?? createMacKrProfilePresence());
+  const ownerProfile = presence && createKrOwnerProfile(presence);
+  const source = profile ?? ownerProfile;
   let ports: AssistantPluginPorts | undefined;
-  if (profile) {
+  if (source) {
     registerAssistantPluginScheme();
     const runtime = transport && createMacAssistantRuntime(transport);
     ports = {
-      profile,
+      profile: source,
+      ownerProfile,
+      stockPage:
+        ownerProfile && !ownerPresence
+          ? pathToFileURL(join(__dirname, '../../.tmp/angular-dist/browser/index.html'))
+              .href
+          : undefined,
       readArchive: () => readFile(join(__dirname, 'plugin-archive.zip')),
       verifyArchive: verifyAssistantPluginArchive,
       exchange: assistantExchange,
@@ -32,6 +51,9 @@ export const createPackagedAssistantPluginEntry = (
     };
   }
   return (parent) => {
-    installAssistantPluginEntry(parent, ports);
+    installAssistantPluginEntry(
+      parent,
+      ownerProfile && app.getPath('userData') !== stockUserData ? undefined : ports,
+    );
   };
 };

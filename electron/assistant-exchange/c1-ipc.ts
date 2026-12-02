@@ -1,7 +1,8 @@
-import type { WebFrameMain } from 'electron';
+import type { BrowserWindow, WebFrameMain } from 'electron';
 import type { AssistantDialogue } from './assistant-dialogue';
 import type { C1Drafts } from './c1-drafts';
 import type { AssistantConsentBroker } from './consent-broker';
+import type { KrProfileSetup } from './kr-profile-setup';
 import { isUuid } from './kr-format';
 import { hasOnlyFields } from './dialogue-response';
 import type {
@@ -13,7 +14,8 @@ import type {
 interface C1CommandPorts {
   dialogue?: AssistantDialogue;
   broker?: AssistantConsentBroker;
-  drafts: C1Drafts;
+  drafts?: C1Drafts;
+  profile: ReturnType<typeof createC1ProfileCommands>;
   recoverMeasurements: (
     sender: WebFrameMain,
     attemptId?: string,
@@ -33,6 +35,7 @@ export const createC1Commands = ({
   dialogue,
   broker,
   drafts,
+  profile,
   recoverMeasurements,
   getAvailability,
   setCredential,
@@ -43,27 +46,33 @@ export const createC1Commands = ({
     text: string,
     transferRef?: string | null,
   ): Promise<AssistantC1Preview | undefined> | AssistantC1Preview => {
-    if (dialogue) return drafts.preview(sender, text, transferRef);
+    if (dialogue && drafts) return drafts.preview(sender, text, transferRef);
     if (transferRef !== undefined) {
       broker?.revokeCurrentPreview();
       return {};
     }
     return {
-      preview: drafts.hasKeyResult() ? undefined : broker?.createPreview(sender, text),
+      preview: drafts?.hasKeyResult() ? undefined : broker?.createPreview(sender, text),
     };
   };
   const handlers = new Map<string, C1Command>([
-    ['initialize-draft', withoutArgs(drafts.initialize)],
-    ['retry-draft-read', withoutArgs(drafts.retryRead)],
-    ['accept-draft-replacement', withoutArgs(drafts.acceptReplacement)],
+    ...['profile-state', 'choose-profile', 'revoke-profile', 'create-profile-key'].map(
+      (command): [string, C1Command] => [
+        command,
+        withoutArgs(() => profile.run(command)),
+      ],
+    ),
+    ['initialize-draft', withoutArgs((sender) => drafts?.initialize(sender))],
+    ['retry-draft-read', withoutArgs((sender) => drafts?.retryRead(sender))],
+    ['accept-draft-replacement', withoutArgs(() => drafts?.acceptReplacement())],
     [
       'remove-key-result',
       withoutArgs((sender) => {
         dialogue?.invalidateMeasurementPreview(sender);
-        drafts.removeKeyResult(sender);
+        drafts?.removeKeyResult(sender);
       }),
     ],
-    ['availability', getAvailability],
+    ['availability', withoutArgs(getAvailability)],
     [
       'recover-measurements',
       (sender, value, hasNoExtra) => {
@@ -88,7 +97,7 @@ export const createC1Commands = ({
             isUuid(value.transferRef) ? value.transferRef : null,
           );
         }
-        drafts.cancel(sender);
+        drafts?.cancel(sender);
         broker?.revokeCurrentPreview();
         return undefined;
       },
@@ -96,7 +105,7 @@ export const createC1Commands = ({
     [
       'cancel',
       (sender) => {
-        drafts.cancel(sender);
+        drafts?.cancel(sender);
         broker?.revokeCurrentPreview();
       },
     ],
@@ -148,3 +157,44 @@ type C1CommandHandler = (
   value: unknown,
   hasNoExtra: boolean,
 ) => unknown;
+
+export const createC1ProfileCommands = (
+  setup: KrProfileSetup | undefined,
+  window: BrowserWindow,
+  setupOnly: boolean,
+): {
+  run: (command: unknown) => Promise<unknown>;
+  pending: () => boolean;
+  cancel: () => void;
+} => {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  let pending = false;
+  const actions = new Map<string, () => Promise<unknown>>([
+    ['choose-profile', () => setup?.choose(window, signal) ?? Promise.resolve(false)],
+    ['revoke-profile', () => setup?.revoke(window, signal) ?? Promise.resolve(false)],
+    ['create-profile-key', () => setup?.createKey(signal) ?? Promise.resolve(undefined)],
+  ]);
+  return {
+    pending: () => pending,
+    cancel: () => {
+      lifetime.abort();
+    },
+    run: async (command) => {
+      if (!setup || signal.aborted || pending || typeof command !== 'string')
+        return undefined;
+      if (command === 'profile-state')
+        return { admitted: setup.hasAdmission(), setupOnly };
+      const action = actions.get(command);
+      if (!action) return undefined;
+      pending = true;
+      try {
+        return await action();
+      } catch {
+        return undefined;
+      } finally {
+        pending = false;
+      }
+    },
+  };
+};

@@ -18,7 +18,7 @@ import type {
 } from './consent-broker';
 import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createC1Drafts } from './c1-drafts';
-import { createC1Commands } from './c1-ipc';
+import { createC1Commands, createC1ProfileCommands } from './c1-ipc';
 import {
   bindAssistantCredentialRead,
   createAssistantCredentialSetup,
@@ -26,6 +26,7 @@ import {
 import type { AssistantCredentialSetup } from './credential-setup';
 import type { AssistantDraftStore } from './draft-channel';
 import type { ReadAssistantSource } from './dialogue-provenance';
+import type { KrProfileSetup } from './kr-profile-setup';
 import type { AssistantMeasurementSnapshot } from './measurement-model';
 import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
 
@@ -35,6 +36,7 @@ export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntim
 
 interface AssistantDialogueContext {
   krRef?: string;
+  profileSetup?: KrProfileSetup;
   verifiedDocument?: {
     drafts?: AssistantDraftStore;
     runtime?: AssistantRuntime;
@@ -87,6 +89,13 @@ const RESOURCE_URLS = new Set([
   pathToFileURL(join(__dirname, 'surface.css')).href,
 ]);
 
+const canOpenC1 = (parent: BrowserWindow): boolean =>
+  app.isReady() &&
+  !app.commandLine.hasSwitch('no-sandbox') &&
+  !parent.isDestroyed() &&
+  !getIsLocked() &&
+  !getIsQuiting();
+
 export const canOpenAssistant = (
   parent: BrowserWindow,
   scope?: AssistantScope,
@@ -94,11 +103,34 @@ export const canOpenAssistant = (
   !!scope?.profileId &&
   Number.isSafeInteger(scope.generation) &&
   scope.generation >= 0 &&
-  app.isReady() &&
-  !app.commandLine.hasSwitch('no-sandbox') &&
-  !parent.isDestroyed() &&
-  !getIsLocked() &&
-  !getIsQuiting();
+  canOpenC1(parent);
+
+const reusableDraft = (
+  draft: AssistantWindowDraft | undefined,
+  parent: BrowserWindow,
+  scope: AssistantScope | undefined,
+  context?: Readonly<AssistantDialogueContext>,
+): AssistantWindowDraft | undefined =>
+  draft &&
+  scope &&
+  !context?.verifiedDocument &&
+  draft.parent === parent &&
+  draft.parentFrame === parent.webContents.mainFrame &&
+  isSameAssistantScope(draft.scope, scope) &&
+  draft.krRef === context?.krRef
+    ? draft
+    : undefined;
+
+const canOpenContext = (
+  parent: BrowserWindow,
+  scope: AssistantScope | undefined,
+  context: Readonly<AssistantDialogueContext> | undefined,
+  lifetime: Readonly<AssistantWindowLifetime> | undefined,
+): boolean =>
+  !lifetime?.signal.aborted &&
+  (scope
+    ? canOpenAssistant(parent, scope)
+    : !!context?.profileSetup && canOpenC1(parent));
 
 const createC1Window = (parent: BrowserWindow): BrowserWindow => {
   const localSession = session.fromPartition('assistant-exchange', { cache: false });
@@ -154,36 +186,28 @@ export const createAssistantExchange = (
       getTrustBinding,
     );
     const verifiedScope = getVerifiedScope();
-    if (!canOpenAssistant(parent, verifiedScope) || lifetime?.signal.aborted) {
-      return false;
-    }
+    const profileSetup = context?.profileSetup;
+    if (!canOpenContext(parent, verifiedScope, context, lifetime)) return false;
 
     revokeCurrent?.();
-    const scope = { ...verifiedScope };
+    const scope = verifiedScope && { ...verifiedScope };
     const window = createC1Window(parent);
     const contents = window.webContents;
     const parentContents = parent.webContents;
     const parentFrame = parentContents.mainFrame;
     const krRef = context?.krRef;
-    if (
-      lastDraft &&
-      (verifiedDocument ||
-        lastDraft.parent !== parent ||
-        lastDraft.parentFrame !== parentFrame ||
-        !isSameAssistantScope(lastDraft.scope, scope) ||
-        lastDraft.krRef !== krRef)
-    ) {
-      lastDraft = undefined;
-    }
+    lastDraft = reusableDraft(lastDraft, parent, scope, context);
     const documentSessionId = randomUUID();
     let frame: WebFrameMain | undefined;
     let starting = true;
     let revoked = false;
+    const profileCommands = createC1ProfileCommands(profileSetup, window, !scope);
 
     const markRevoked = (): void => {
       revoked = true;
       frame = undefined;
-      credentials.cancel();
+      profileCommands.cancel();
+      credentials?.cancel();
       dialogue?.revoke();
     };
 
@@ -195,90 +219,103 @@ export const createAssistantExchange = (
     };
     revokeCurrent = revoke;
 
-    const getLiveSurface = (): AssistantSurface | undefined => {
+    const getLiveFrame = (): WebFrameMain | undefined => {
       const currentScope = getVerifiedScope();
       if (
-        !currentScope ||
-        !isSameAssistantScope(scope, currentScope) ||
-        (getTrustBinding && !getTrustBinding())
+        scope &&
+        (!currentScope ||
+          !isSameAssistantScope(scope, currentScope) ||
+          (getTrustBinding && !getTrustBinding()))
       ) {
         markRevoked();
       }
       if (
         revoked ||
         lifetime?.signal.aborted ||
-        getIsLocked() ||
-        getIsQuiting() ||
+        !canOpenC1(parent) ||
         !frame ||
         contents.isDestroyed() ||
         frame.detached ||
         contents.mainFrame !== frame ||
+        parentContents.mainFrame !== parentFrame ||
         frame.url !== PAGE_URL
       ) {
         return undefined;
       }
-      return { senderFrame: frame, documentSessionId, ...scope };
+      return frame;
+    };
+
+    const getLiveSurface = (): AssistantSurface | undefined => {
+      const senderFrame = getLiveFrame();
+      return senderFrame && scope
+        ? { senderFrame, documentSessionId, ...scope }
+        : undefined;
     };
 
     const getAvailableSurface = (): AssistantSurface | undefined =>
-      credentials.pending() ? undefined : getLiveSurface();
+      credentials?.pending() || profileCommands.pending() ? undefined : getLiveSurface();
     const dialogue =
-      runtime && 'readSource' in runtime
+      scope && runtime && 'readSource' in runtime
         ? createAssistantDialogue({ ...runtime, getLiveSurface: getAvailableSurface })
         : undefined;
     const broker =
-      runtime && !('readSource' in runtime)
+      scope && runtime && !('readSource' in runtime)
         ? createAssistantConsentBroker({
             ...runtime,
             getLiveSurface: getAvailableSurface,
           })
         : undefined;
-    const drafts = createC1Drafts({
-      dialogue,
-      readSource: verifiedDocument?.readSource ?? getRuntimeReadSource(runtime),
-      transferRef: verifiedDocument?.transferRef,
-      scope,
-      krRef,
-      store: verifiedDocument?.drafts,
-      memory: verifiedDocument
-        ? undefined
-        : {
-            restore: lastDraft?.text,
-            save: (input) => {
-              lastDraft = { parent, parentFrame, scope, ...input };
+    const drafts =
+      scope &&
+      createC1Drafts({
+        dialogue,
+        readSource: verifiedDocument?.readSource ?? getRuntimeReadSource(runtime),
+        transferRef: verifiedDocument?.transferRef,
+        scope,
+        krRef,
+        store: verifiedDocument?.drafts,
+        memory: verifiedDocument
+          ? undefined
+          : {
+              restore: lastDraft?.text,
+              save: (input) => {
+                lastDraft = { parent, parentFrame, scope, ...input };
+              },
+              forget: () => {
+                lastDraft = undefined;
+              },
             },
-            forget: () => {
-              lastDraft = undefined;
-            },
-          },
-      isLive: (sender) => getAvailableSurface()?.senderFrame === sender,
-    });
+        isLive: (sender) => getAvailableSurface()?.senderFrame === sender,
+      });
 
-    const credentials = createAssistantCredentialSetup({
-      runtime,
-      scope,
-      getTrustBinding,
-      isLive: () => !!getLiveSurface(),
-      onBegin: () => {
-        verifiedDocument?.revokeKr?.();
-        broker?.revokeCurrentPreview();
-        dialogue?.revoke();
-      },
-    });
+    const credentials =
+      scope &&
+      createAssistantCredentialSetup({
+        runtime,
+        scope,
+        getTrustBinding,
+        isLive: () => !!getLiveSurface(),
+        onBegin: () => {
+          verifiedDocument?.revokeKr?.();
+          broker?.revokeCurrentPreview();
+          dialogue?.revoke();
+        },
+      });
 
     const getAvailability = async (): Promise<AssistantC1Availability> => ({
       ...((await (dialogue ?? broker)?.getAvailability()) ??
         assistantUnavailable('adapter-unavailable')),
-      canSetCredential: credentials.available(),
+      canSetCredential: credentials?.available() ?? false,
     });
 
     const runCommand = createC1Commands({
       dialogue,
       broker,
       drafts,
+      profile: profileCommands,
       recoverMeasurements: async (sender, attemptId) => {
         const recover = verifiedDocument?.recover;
-        if (!krRef || !drafts.hasKeyResult() || !recover) return [];
+        if (!krRef || !drafts?.hasKeyResult() || !recover) return [];
         const result = await recover(krRef).catch(() => undefined);
         if (getAvailableSurface()?.senderFrame !== sender || !drafts.hasKeyResult())
           return [];
@@ -287,7 +324,8 @@ export const createAssistantExchange = (
           : undefined;
       },
       getAvailability,
-      setCredential: credentials.set,
+      setCredential: (credential) =>
+        credentials?.set(credential) ?? Promise.resolve(false),
     });
     contents.ipc.handle(
       'assistant-exchange:c1',
@@ -296,8 +334,9 @@ export const createAssistantExchange = (
         if (
           !sender ||
           event.sender !== contents ||
-          sender !== getLiveSurface()?.senderFrame ||
-          credentials.pending()
+          sender !== getLiveFrame() ||
+          credentials?.pending() ||
+          profileCommands.pending()
         ) {
           return undefined;
         }
@@ -361,7 +400,7 @@ export const createAssistantExchange = (
 
     try {
       await window.loadFile(PAGE);
-      if (getLiveSurface()) {
+      if (getLiveFrame()) {
         window.show();
         return true;
       }

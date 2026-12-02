@@ -181,7 +181,83 @@ const bindC1Clipboard = ({
   });
 };
 
+const initializeC1Profile = async (
+  c1Api: import('./surface-api').AssistantC1Api,
+  status: HTMLElement,
+  manual: string,
+): Promise<boolean> => {
+  const profileElement = <T extends HTMLElement>(id: string, type: new () => T): T => {
+    const element = document.getElementById(id);
+    if (!(element instanceof type)) throw new Error('Missing C1 profile element');
+    return element;
+  };
+  const c1ProfileSetup = profileElement('profile-setup', HTMLDetailsElement);
+  const c1ChooseProfile = profileElement('choose-profile', HTMLButtonElement);
+  const c1RevokeProfile = profileElement('revoke-profile', HTMLButtonElement);
+  const c1CreateProfileKey = profileElement('create-profile-key', HTMLButtonElement);
+  const c1ProfileResult = profileElement('profile-result', HTMLElement);
+  const c1PublicKey = profileElement('profile-public-key', HTMLElement);
+  const c1ProfileButtons = [c1ChooseProfile, c1RevokeProfile, c1CreateProfileKey];
+
+  const runC1ProfileAction = async (action: () => Promise<void>): Promise<void> => {
+    for (const button of c1ProfileButtons) button.disabled = true;
+    c1ProfileResult.textContent = '';
+    try {
+      await action();
+    } catch {
+      c1ProfileResult.textContent = 'Не удалось изменить допуск.';
+    } finally {
+      for (const button of c1ProfileButtons) button.disabled = false;
+    }
+  };
+
+  c1ChooseProfile.addEventListener('click', (event) => {
+    if (!event.isTrusted) return;
+    void runC1ProfileAction(async () => {
+      if (!(await c1Api.chooseProfile())) {
+        c1ProfileResult.textContent =
+          'Допуск не изменён. Проверьте файл, аккаунт и исходное состояние SuperSync.';
+      }
+    });
+  });
+  c1RevokeProfile.addEventListener('click', (event) => {
+    if (!event.isTrusted) return;
+    void runC1ProfileAction(async () => {
+      if (!(await c1Api.revokeProfile()))
+        c1ProfileResult.textContent = 'Допуск не отозван.';
+    });
+  });
+  c1CreateProfileKey.addEventListener('click', (event) => {
+    if (!event.isTrusted) return;
+    void runC1ProfileAction(async () => {
+      const key = await c1Api.createProfileKey();
+      if (!key) {
+        c1ProfileResult.textContent = 'Ключ профиля не создан.';
+        return;
+      }
+      c1PublicKey.textContent = [
+        `Идентификатор ключа: ${key.signerId}`,
+        `Открытый ключ SPKI: ${key.publicKeySpki}`,
+        `Отпечаток SHA-256: ${key.fingerprint}`,
+      ].join('\n');
+      c1PublicKey.hidden = false;
+    });
+  });
+
+  const state = await c1Api.profileState();
+  if (!state) return false;
+  c1ProfileSetup.hidden = false;
+  c1ProfileSetup.open = state.setupOnly;
+  c1RevokeProfile.hidden = !state.admitted;
+  if (state.setupOnly) {
+    profileElement('assistant-controls', HTMLElement).hidden = true;
+    status.textContent = `Нет действующего допуска SP Telos. ${manual}`;
+  }
+  return state.setupOnly;
+};
+
 const c1SurfacePresentation = {
+  initializeProfile: initializeC1Profile,
   createRecovery: createC1RecoveryView,
   bindClipboard: bindC1Clipboard,
 };

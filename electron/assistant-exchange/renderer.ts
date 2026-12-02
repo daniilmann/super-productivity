@@ -365,6 +365,7 @@ c1SaveCredential.addEventListener('click', (event) => {
 const initializeC1 = async (): Promise<void> => {
   const version = c1Version;
   try {
+    if (await c1SurfaceView?.initializeProfile(c1Api, c1Status, c1Manual)) return;
     const initial = await c1Api.initializeDraft();
     if (!initial) {
       showC1Error();

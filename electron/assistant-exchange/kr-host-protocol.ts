@@ -5,6 +5,7 @@ import type {
   AssistantPreparedPair,
 } from '../../src/app/op-log/persistence/assistant-journal.types';
 import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
+import type { KrM7Observation } from './kr-evidence-protocol';
 import type { KrRecord } from './kr-document';
 import type {
   AssistantMeasurementScope,
@@ -80,6 +81,10 @@ export interface KrRecoveryAttempt {
 
 export interface KrHostOperations {
   open: [{ line: KrLine; authority?: KrReadAuthorityCapture }, boolean];
+  checkPairing: [{ authority: KrReadAuthorityCapture }, boolean];
+  isCurrent: [unknown, boolean];
+  observe: [unknown, KrM7Observation];
+  checkObservation: [{ observationId: string }, boolean];
   snapshot: [{ krRef: string }, AssistantMeasurementSnapshot];
   journal: [{ proposalId: string }, readonly KrRecord[]];
   recoveryCandidates: [{ krRef: string }, { id: string; proposalIds: readonly string[] }];

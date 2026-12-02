@@ -146,8 +146,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   scenario using a synthetic adapter and a test-only parent window.
 - `electron/assistant-exchange/{credential-setup,mac-keychain}.ts` and
   `fork/native/mac-keychain.mm` —
-  optional macOS main-process Keychain port for the pinned C1 recipient, with system
-  presence for credential setup.
+  macOS Main Keychain port for the owner-approved public registry, local Ed25519
+  key and, when configured, the pinned C1 recipient credential. macOS presence
+  gates changes, and the production profile source uses the packaged app's
+  stock data path.
   `electron/assistant-post-revocation.fork.test.cjs` covers revocation around POST.
 - `fork/after-pack.mjs` runs the upstream hook on every platform and builds the
   macOS N-API 8 module for arm64 and x86_64 with a macOS 13.0 deployment target.
@@ -164,7 +166,19 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   WebContentsView with a persistent partition per verified profile and a fixed origin.
   Main binds each opening to its own document URL and frame, opens C1 as the only
   child window, and revokes both documents when either loses its binding. The production
-  entry needs a trusted profile source and a pinned archive.
+  entry uses its locally admitted public registry and the pinned archive.
+- `electron/assistant-exchange/kr-{public-registry,profile,profile-setup}.ts` —
+  accept a separately selected public file in C1. The stock host authenticates the
+  configured account and reads the declared clean position before confirmation
+  and before persisting the admission. The bounded Keychain record stores the
+  accepted public registry and prevents reactivation of retired generations.
+  C1 accepts the registry for readback even if the original signing key is absent.
+- `electron/assistant-exchange/kr-evidence-protocol.ts` defines the closed wire for
+  the verified Telos document. The stock host reports a bounded-lifetime
+  observation ID, the protected stock and its authenticated readback. The
+  verified document can check that observation against the original session.
+  `src/app/plugins/assistant-kr-evidence-host.ts` binds those reads to the
+  existing authenticated stock reader inside the desktop session.
 - `electron/assistant-exchange/draft-channel.ts`, `c1-drafts.ts`, `host.ts`, `surface-api.ts`,
   `preload.ts`, `renderer.ts`, `surface-view.ts`, and `index.html` in the same directory connect C1 to the
   verified Telos DraftStore. The private channel carries only admitted owner input and

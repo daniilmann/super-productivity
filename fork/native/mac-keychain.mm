@@ -256,7 +256,7 @@ napi_value BeginPresence(napi_env env, napi_callback_info info) {
     napi_unref_threadsafe_function(env, reply);
     static char approved;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication
-            localizedReason:@"Сохранить ключ ассистента SP Telos"
+            localizedReason:@"Подтвердить изменение допуска ассистента SP Telos"
                       reply:^(BOOL success, NSError*) {
       napi_call_threadsafe_function(reply, success ? &approved : nullptr, napi_tsfn_nonblocking);
       napi_release_threadsafe_function(reply, napi_tsfn_release);

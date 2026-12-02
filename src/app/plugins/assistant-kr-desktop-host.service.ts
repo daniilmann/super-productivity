@@ -5,11 +5,11 @@ import type { KrRecord } from '../../../electron/assistant-exchange/kr-document'
 import type {
   KrAppend,
   KrHostEnvelope,
+  KrHostOperations,
   KrHostBegin,
   KrLinks,
   KrHostPreload,
   KrHostStatus,
-  KrLine,
   KrTarget,
 } from '../../../electron/assistant-exchange/kr-host-protocol';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
@@ -19,17 +19,16 @@ import type { AssistantAttemptPlan } from '../op-log/persistence/assistant-journ
 import { CURRENT_SCHEMA_VERSION } from '../op-log/persistence/schema-migration.service';
 import { ImmediateUploadService } from '../op-log/sync/immediate-upload.service';
 import { OperationWriteFlushService } from '../op-log/sync/operation-write-flush.service';
-import {
-  AssistantCommitHostService,
-  AssistantCommitOwner,
-} from './assistant-commit-host.service';
+import { AssistantCommitHostService } from './assistant-commit-host.service';
+import { checkKrPairing, createKrEvidenceHost } from './assistant-kr-evidence-host';
 import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
-import {
-  AssistantKrLinkProofService,
-  KrLinkEvidence,
-} from './assistant-kr-link-proof.service';
+import { AssistantKrLinkProofService } from './assistant-kr-link-proof.service';
 import { AssistantKrReadbackService } from './assistant-kr-readback.service';
-import type { KrReadAuthorityPort } from './assistant-kr-readback-ports';
+import type {
+  ActiveAttempt,
+  Admission,
+  DesktopSession,
+} from './assistant-kr-desktop-session';
 import { bindKrSessionAuthority } from './assistant-kr-session-authority';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import { upsertPluginUserData } from './store/plugin.actions';
@@ -46,29 +45,6 @@ import {
 import { createKrRecoveryReader } from './assistant-kr-recovery';
 
 const PREFIX = 'sp-telos:';
-
-interface DesktopSession {
-  readonly id: string;
-  readonly line: KrLine;
-  readonly authority: KrReadAuthorityPort;
-  readonly proofs: Map<string, Admission>;
-  readonly attempts: Map<string, ActiveAttempt>;
-  readonly claimed: Set<string>;
-  readonly recovery: ReturnType<typeof createKrRecoveryReader>;
-  isCurrent(): boolean;
-}
-
-interface Admission {
-  readonly deadline: number;
-  readonly exact: ReadonlyMap<string, string | undefined>;
-  readonly evidence: KrLinkEvidence;
-}
-
-interface ActiveAttempt {
-  readonly admission: Admission;
-  readonly plan: AssistantAttemptPlan;
-  readonly owner: AssistantCommitOwner;
-}
 
 @Injectable({ providedIn: 'root' })
 export class AssistantKrDesktopHostService {
@@ -106,34 +82,10 @@ export class AssistantKrDesktopHostService {
     publishStatus?: (value: KrHostStatus) => void,
   ): Promise<unknown> {
     if (Date.now() >= deadline) return undefined;
-    if (command.operation === 'open') {
-      this._close();
-      this._opening = documentId;
-      const { line, authority } = command;
-      const bound = await this._proof.bind(line);
-      if (!bound || this._opening !== documentId || Date.now() >= deadline) return false;
-      this._opening = undefined;
-      const session: DesktopSession = {
-        id: documentId,
-        line,
-        ...bindKrSessionAuthority(
-          line,
-          authority,
-          () => this._session === session && bound(),
-        ),
-        proofs: new Map(),
-        attempts: new Map(),
-        claimed: new Set(),
-        recovery: createKrRecoveryReader(
-          line,
-          this._entities,
-          (entityId) => this._ordinary.hasPendingWrite(entityId),
-          (queries, current) => this._commit.recover(queries, current),
-        ),
-      };
-      this._session = session;
-      return true;
+    if (command.operation === 'checkPairing') {
+      return checkKrPairing(this._reader, command.authority, deadline);
     }
+    if (command.operation === 'open') return this._open(documentId, deadline, command);
     if (command.operation === 'close' && this._opening === documentId)
       this._opening = undefined;
     const session = this._session;
@@ -146,6 +98,12 @@ export class AssistantKrDesktopHostService {
       this._session === session && session.isCurrent() && Date.now() < deadline;
     if (!isLive()) return undefined;
     switch (command.operation) {
+      case 'isCurrent':
+        return true;
+      case 'observe':
+        return session.evidence.observe(isLive);
+      case 'checkObservation':
+        return session.evidence.check(command.observationId, isLive);
       case 'snapshot':
         return this._canRead()
           ? readKrSnapshot(
@@ -220,6 +178,45 @@ export class AssistantKrDesktopHostService {
           publishStatus,
         );
     }
+  }
+
+  private async _open(
+    documentId: string,
+    deadline: number,
+    { line, authority }: KrHostOperations['open'][0],
+  ): Promise<boolean> {
+    this._close();
+    this._opening = documentId;
+    const bound = await this._proof.bind(line);
+    if (!bound || this._opening !== documentId || Date.now() >= deadline) return false;
+    this._opening = undefined;
+    const binding = bindKrSessionAuthority(
+      line,
+      authority,
+      () => this._session === session && bound(),
+    );
+    const session: DesktopSession = {
+      id: documentId,
+      line,
+      ...binding,
+      evidence: createKrEvidenceHost(
+        this._reader,
+        line,
+        binding.authority,
+        binding.isCurrent,
+      ),
+      proofs: new Map(),
+      attempts: new Map(),
+      claimed: new Set(),
+      recovery: createKrRecoveryReader(
+        line,
+        this._entities,
+        (entityId) => this._ordinary.hasPendingWrite(entityId),
+        (queries, current) => this._commit.recover(queries, current),
+      ),
+    };
+    this._session = session;
+    return true;
   }
 
   private _close(): void {

@@ -1,4 +1,6 @@
 import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
+import type { AssistantScope } from './consent-broker';
+import type { AssistantKrBinding, AssistantProfilePort } from './plugin-loader';
 import { isSameAssistantScope } from './assistant-binding';
 import { isUuid, jcs, sha256 } from './kr-format';
 import type { KrLine } from './kr-host-protocol';
@@ -9,6 +11,7 @@ const digest = /^[a-f0-9]{64}$/;
 export const captureKrReadAuthority = (
   line: KrLine,
   read?: () => KrReadAuthorityCapture | undefined,
+  now = Date.now(),
 ): KrReadAuthorityCapture | undefined => {
   try {
     const candidate = read?.();
@@ -31,7 +34,7 @@ export const captureKrReadAuthority = (
       !registryRevision.trim() ||
       registryRevision.length > 256 ||
       !Number.isSafeInteger(until) ||
-      until <= Date.now() ||
+      until <= now ||
       anchor.format !== 1 ||
       jcs(anchor.line) !== jcs(readbackLine) ||
       serverSeq !== 1 ||
@@ -56,6 +59,36 @@ export const captureKrReadAuthority = (
         },
       },
     };
+  } catch {
+    return undefined;
+  }
+};
+
+export const readKrBinding = (
+  scope: Readonly<AssistantScope>,
+  getBinding?: AssistantProfilePort['getKrBinding'],
+): AssistantKrBinding | undefined => {
+  try {
+    const binding = getBinding?.();
+    if (!binding) return undefined;
+    const {
+      line: { lineId, httpsOrigin, accountId, profileId, generation },
+      signerId,
+      publicKeySpki,
+    } = binding;
+    const line = { lineId, httpsOrigin, accountId, profileId, generation };
+    const url = new URL(httpsOrigin);
+    if (
+      !isSameAssistantScope(scope, line) ||
+      url.protocol !== 'https:' ||
+      url.origin !== httpsOrigin ||
+      !lineId.trim() ||
+      !accountId.trim() ||
+      !signerId.trim() ||
+      !publicKeySpki.trim()
+    )
+      return undefined;
+    return { line, signerId, publicKeySpki };
   } catch {
     return undefined;
   }

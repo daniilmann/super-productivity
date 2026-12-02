@@ -3,6 +3,7 @@ import type {
   AssistantDialogueView,
 } from './assistant-dialogue';
 import type { AssistantAvailability, AssistantPreview } from './consent-broker';
+import type { KrProfilePublicKey } from './kr-profile';
 
 import type {
   AssistantMeasurementChoice,
@@ -62,5 +63,9 @@ export interface AssistantC1Api {
   recoverMeasurements: (
     attemptId?: string,
   ) => Promise<AssistantRecoveredMeasurement[] | undefined>;
+  profileState: () => Promise<{ admitted: boolean; setupOnly: boolean } | undefined>;
+  chooseProfile: () => Promise<boolean | undefined>;
+  revokeProfile: () => Promise<boolean | undefined>;
+  createProfileKey: () => Promise<KrProfilePublicKey | undefined>;
   setCredential: (credential: string) => Promise<boolean | undefined>;
 }

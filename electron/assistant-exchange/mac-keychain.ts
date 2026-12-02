@@ -7,6 +7,8 @@ import type { AssistantRuntime } from './host';
 import { jcs, sha256 } from './kr-format';
 import type { KrLine } from './kr-host-protocol';
 import type { KrAttestation } from './kr-pair';
+import { krKeychainAccount } from './kr-profile';
+import type { KrProfilePresencePort } from './kr-profile';
 
 interface NativeKeychain {
   readCredential: (account: string) => Buffer | undefined;
@@ -114,6 +116,45 @@ export const createMacAssistantRuntime = <
   };
 };
 
+export const createMacKrProfilePresence = (): KrProfilePresencePort | undefined => {
+  const native = loadKeychain();
+  if (!native) return undefined;
+  return {
+    read: (account) => native.readCredential(account),
+    save: async (account, bytes, signal, recheck) => {
+      const isLive = (): boolean => !signal.aborted;
+      if (!isLive()) return false;
+      let cancel: (() => void) | undefined;
+      let token: object | undefined;
+      try {
+        const approved = await new Promise<boolean>((resolve) => {
+          token = native.beginPresence(account, resolve);
+          if (!token) {
+            resolve(false);
+            return;
+          }
+          cancel = () => {
+            if (token) native.cancelPresence(token);
+            resolve(false);
+          };
+          signal.addEventListener('abort', cancel, { once: true });
+        });
+        return (
+          !!token &&
+          approved &&
+          isLive() &&
+          (await recheck()) &&
+          isLive() &&
+          native.writeCredential(token, bytes)
+        );
+      } finally {
+        if (cancel) signal.removeEventListener('abort', cancel);
+        if (token) native.cancelPresence(token);
+      }
+    },
+  };
+};
+
 /** PKCS#8 Ed25519 item provisioned under the independent registry's signer binding. */
 export const createMacKrAttestation = (
   line: KrLine,
@@ -126,7 +167,9 @@ export const createMacKrAttestation = (
   return {
     signerId,
     sign: (payload) => {
-      const bytes = native.readCredential(account);
+      const bytes =
+        native.readCredential(krKeychainAccount(publicKeySpki)) ??
+        native.readCredential(account);
       if (!bytes) return undefined;
       try {
         const key = createPrivateKey({ key: bytes, format: 'der', type: 'pkcs8' });

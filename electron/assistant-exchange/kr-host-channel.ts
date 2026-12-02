@@ -19,13 +19,14 @@ export interface KrHostChannel {
   close(): void;
 }
 
-export const createKrHostChannel = (
+const createExchange = (
   contents: WebContents,
   frame: WebFrameMain,
-  line: KrLine,
   isLive: () => boolean,
-  authority?: KrReadAuthorityCapture,
-): KrHostChannel => {
+): {
+  exchange: (command: KrHostCommand) => Promise<unknown>;
+  close: (notifyHost: boolean) => void;
+} => {
   const documentId = randomUUID();
   const pending = new Map<string, (value?: unknown) => void>();
   let closed = false;
@@ -80,28 +81,58 @@ export const createKrHostChannel = (
   };
 
   contents.ipc.on(KR_HOST_REPLY, onReply);
-  const opened = exchange({ operation: 'open', line, authority });
   return {
-    request: async <K extends KrHostOperation>(
-      command: { operation: K } & KrHostOperations[K][0],
-    ): Promise<KrHostOperations[K][1] | undefined> => {
-      if ((await opened) !== true) return undefined;
-      return (await exchange(command as KrHostCommand)) as
-        | KrHostOperations[K][1]
-        | undefined;
-    },
-    close: (): void => {
+    exchange,
+    close: (notifyHost: boolean): void => {
       if (closed) return;
       closed = true;
       if (!contents.isDestroyed()) contents.ipc.off(KR_HOST_REPLY, onReply);
       for (const finish of pending.values()) finish();
-      if (frameIsCurrent()) {
+      if (notifyHost && frameIsCurrent()) {
         try {
           send({ operation: 'close' }, randomUUID(), Date.now() + REPLY_TIMEOUT_MS);
         } catch {
           // A destroyed parent document has already lost its local host closure.
         }
       }
+    },
+  };
+};
+
+export const checkKrStockPairing = async (
+  contents: WebContents,
+  frame: WebFrameMain,
+  authority: KrReadAuthorityCapture,
+  isLive: () => boolean,
+): Promise<boolean> => {
+  const channel = createExchange(contents, frame, isLive);
+  try {
+    return (await channel.exchange({ operation: 'checkPairing', authority })) === true;
+  } finally {
+    channel.close(false);
+  }
+};
+
+export const createKrHostChannel = (
+  contents: WebContents,
+  frame: WebFrameMain,
+  line: KrLine,
+  isLive: () => boolean,
+  authority?: KrReadAuthorityCapture,
+): KrHostChannel => {
+  const channel = createExchange(contents, frame, isLive);
+  const opened = channel.exchange({ operation: 'open', line, authority });
+  return {
+    request: async <K extends KrHostOperation>(
+      command: { operation: K } & KrHostOperations[K][0],
+    ): Promise<KrHostOperations[K][1] | undefined> => {
+      if ((await opened) !== true) return undefined;
+      return (await channel.exchange(command as KrHostCommand)) as
+        | KrHostOperations[K][1]
+        | undefined;
+    },
+    close: () => {
+      channel.close(true);
     },
   };
 };

@@ -68,6 +68,22 @@ const api: AssistantC1Api = {
       'recover-measurements',
       attemptId,
     ) as ReturnType<AssistantC1Api['recoverMeasurements']>,
+  profileState: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'profile-state') as ReturnType<
+      AssistantC1Api['profileState']
+    >,
+  chooseProfile: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'choose-profile') as ReturnType<
+      AssistantC1Api['chooseProfile']
+    >,
+  revokeProfile: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'revoke-profile') as ReturnType<
+      AssistantC1Api['revokeProfile']
+    >,
+  createProfileKey: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'create-profile-key') as ReturnType<
+      AssistantC1Api['createProfileKey']
+    >,
   setCredential: (credential) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',
