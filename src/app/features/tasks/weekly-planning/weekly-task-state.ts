@@ -59,11 +59,12 @@ interface WeeklyToken {
   assignmentId: string | null;
 }
 
-type Intent =
+export type ActiveWeeklyIntent =
   | { kind: 'plan'; week: WeekBounds }
   | { kind: 'cancel' | 'unplan'; reason: string }
-  | { kind: 'close' | 'reopen' }
-  | { kind: 'editDoneOn'; doneOn: number };
+  | { kind: 'close' | 'reopen' };
+
+type Intent = ActiveWeeklyIntent | { kind: 'editDoneOn'; doneOn: number };
 
 interface Origin {
   operation: WeeklyOperation;

@@ -8,6 +8,7 @@ import { BatchOperation } from '@super-productivity/plugin-api';
 import { PersistentActionMeta } from '../../op-log/core/persistent-action.interface';
 import { OpType } from '../../op-log/core/operation.types';
 import { shouldClearDueTimeForToday } from '../../util/is-today.util';
+import type { WeeklyActiveOutcome } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import type { WeeklyBatchOutcome } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 /**
@@ -384,6 +385,7 @@ export const TaskSharedActions = createActionGroup({
     // Task Updates
     updateTask: (taskProps: {
       task: Update<Task>;
+      weeklyOutcome?: WeeklyActiveOutcome;
       isIgnoreShortSyntax?: boolean;
       projectMoveSubTaskIds?: string[];
     }) => {

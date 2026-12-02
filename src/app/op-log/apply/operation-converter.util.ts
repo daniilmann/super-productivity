@@ -15,6 +15,7 @@ import {
 import { SyncLog } from '../../core/log';
 import { isValidDBDateStr } from '../../util/get-db-date-str';
 import { applyClearedFields } from '../../util/cleared-update-fields';
+import { assertWeeklyActiveOperation } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { assertWeeklyBatchOperation } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -325,18 +326,17 @@ export const convertOpToAction = (
   actionPayload = addLegacyPlanForTodayDate(actionType, actionPayload, op);
   actionPayload = addLegacyConvertToMainTaskDates(actionType, actionPayload, op);
   actionPayload = addLegacyUnscheduleDate(actionType, actionPayload, op);
-  actionPayload = addReplaySafeDoneFields(actionType, actionPayload, op);
+  const checkedPayload = isRecord(actionPayload) ? actionPayload : undefined;
+  if (!assertWeeklyActiveOperation(actionType, checkedPayload, op)) {
+    actionPayload = addReplaySafeDoneFields(actionType, actionPayload, op);
+    assertWeeklyBatchOperation(actionType, checkedPayload, op);
+  }
   actionPayload = stripMalformedConvertToMainTaskParentTagIds(
     actionType,
     actionPayload,
     op,
   );
   assertValidTaskTimeSyncPayload(actionType, actionPayload, op);
-  assertWeeklyBatchOperation(
-    actionType,
-    isRecord(actionPayload) ? actionPayload : undefined,
-    op,
-  );
 
   // Affected #7330 clients injected conflict keys as `id` into singleton LWW
   // payloads. Singleton models have no top-level id, so remove it based on the

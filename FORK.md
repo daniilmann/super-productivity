@@ -80,6 +80,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 17 | Persist the accepted weekly restore result with the reducer checkpoint, commit each archive part with its completion marker, and retire local restore progress on full log replacement | `src/app/op-log/apply/operation-applier.service.ts`; `src/app/op-log/apply/archive-operation-handler.service.ts`; `src/app/features/archive/task-archive.service.ts`; `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/op-log/persistence/archive-store.service.ts`; `src/app/op-log/persistence/operation-log-store.service.ts` | permanent | `weekly-restore-replay.fork.spec.ts`; `operation-log-hydrator.retry.integration.spec.ts`; `archive-duplicate-replay.integration.spec.ts` |
 | 18 | Re-export the weekly task overview types | `packages/plugin-api/src/index.ts` | permanent | `npm --prefix packages/plugin-api run typecheck` |
 | 19 | Project legacy task reads and hook payloads to their public fields, preserve task trees in current-context reads, and bind the existing save-state method in its owning module | `src/app/plugins/plugin-bridge.service.ts`; `src/app/plugins/plugin-hooks.ts` | permanent | Scoped plugin bridge and hook regressions |
+| 20 | Carry one accepted active weekly transition in the native task update, validate it before persistence and replay, and apply the winning lifecycle with its captured timestamp | `src/app/root-store/meta/task-shared.actions.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-crud.reducer.ts`; `src/app/op-log/apply/operation-converter.util.ts`; `src/app/op-log/validation/validate-operation-payload.ts` | permanent | `weekly-manual-lifecycle.fork.spec.ts`; `weekly-manual-planning.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -143,6 +144,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-clock.ts` — fresh UTC intervals from server stamps and elapsed time.
 - `src/app/features/tasks/weekly-planning/weekly-clock.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-task-state.ts` — task state projection, transition preparation and optional analytics date evidence.
+- `src/app/features/tasks/weekly-planning/weekly-active-outcome.ts` — accepted active lifecycle outcome, operation validation and application of the winning group.
+- `src/app/features/tasks/weekly-planning/weekly-manual-lifecycle.fork.spec.ts`
+- `src/app/features/tasks/weekly-planning/weekly-manual-planning.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/{prepare-weekly-batch,weekly-batch-outcome,weekly-batch-capture,weekly-task.service}.ts` — source admission, ordered preparation, payload validation and durable capture of weekly batch outcomes.
 - `src/app/features/tasks/weekly-planning/{weekly-task-overview,weekly-overview-token}.ts` and
   `packages/plugin-api/src/weekly-task-types.ts` — internal overview of active tasks and both

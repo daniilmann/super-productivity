@@ -6,6 +6,10 @@ import type { Operation } from '../../../op-log/core/operation.types';
 import type { PersistentAction } from '../../../op-log/core/persistent-action.interface';
 import type { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
 import {
+  readWeeklyActiveOutcome,
+  WEEKLY_ACTIVE_TASK_UPDATE_ACTION,
+} from './weekly-active-outcome';
+import {
   readWeeklyBatchIdentity,
   WEEKLY_PROJECT_BATCH_ACTION,
   type WeeklyBatchIdentity,
@@ -45,7 +49,11 @@ export const dispatchAndConfirm = async (
   try {
     dispatch(action);
     if (!capture.claimed || !(await committed)) {
-      throw new Error('Weekly batch was not committed');
+      throw new Error(
+        action.type === WEEKLY_ACTIVE_TASK_UPDATE_ACTION
+          ? 'Weekly task update was not committed'
+          : 'Weekly batch was not committed',
+      );
     }
   } finally {
     captures.delete(action);
@@ -56,9 +64,14 @@ export const identityForAction = (
   action: PersistentAction,
 ): WeeklyBatchIdentity | undefined => {
   const outcome: unknown = action['weeklyOutcome'];
-  return action.type === WEEKLY_PROJECT_BATCH_ACTION && outcome !== undefined
-    ? readWeeklyBatchIdentity(outcome)
-    : undefined;
+  if (outcome === undefined) return undefined;
+  if (action.type === WEEKLY_PROJECT_BATCH_ACTION)
+    return readWeeklyBatchIdentity(outcome);
+  if (action.type === WEEKLY_ACTIVE_TASK_UPDATE_ACTION) {
+    const { operation, acceptedAtUtc } = readWeeklyActiveOutcome(outcome);
+    return { ...operation, acceptedAtUtc };
+  }
+  return undefined;
 };
 
 export const verifyCommittedClient = async (

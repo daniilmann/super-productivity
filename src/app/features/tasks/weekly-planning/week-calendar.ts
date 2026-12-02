@@ -11,6 +11,9 @@ export interface WeekBounds {
   zone: string;
 }
 
+export const getProductWeek = (nowUtc: number): WeekBounds =>
+  getWeekBounds(nowUtc, { zone: 'Europe/Moscow', weekStart: 1 });
+
 const DAYS_PER_WEEK = 7;
 const DAY_MS = 86_400_000;
 

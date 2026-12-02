@@ -16,6 +16,7 @@ import { isValidEntityId } from './is-valid-entity-id';
 import type { SyncLogMeta } from '@sp/sync-core';
 import { OP_LOG_SYNC_LOGGER } from '../core/sync-logger.adapter';
 import { isValidDBDateStr } from '../../util/get-db-date-str';
+import { assertWeeklyActiveOperation } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { assertWeeklyBatchOperation } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
 
 /**
@@ -627,9 +628,17 @@ export const validateOperationPayload = (op: Operation): PayloadValidationResult
   // For legacy payloads, we validate the payload directly
   const actionPayload = extractActionPayloadForValidation(op.payload);
   try {
-    assertWeeklyBatchOperation(op.actionType, actionPayload, op);
+    if (!assertWeeklyActiveOperation(op.actionType, actionPayload, op)) {
+      assertWeeklyBatchOperation(op.actionType, actionPayload, op);
+    }
   } catch {
-    return { success: false, error: 'Invalid weekly batch operation' };
+    return {
+      success: false,
+      error:
+        op.actionType === ActionType.TASK_SHARED_UPDATE
+          ? 'Invalid weekly task operation'
+          : 'Invalid weekly batch operation',
+    };
   }
 
   // 4. Validate based on operation type

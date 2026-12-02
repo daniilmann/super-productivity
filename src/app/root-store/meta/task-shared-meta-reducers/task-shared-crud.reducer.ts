@@ -59,6 +59,10 @@ import {
   updateTags,
 } from './task-shared-helpers';
 import { plannerFeatureKey } from '../../../features/planner/store/planner.reducer';
+import {
+  mergeWeeklyActiveOutcome,
+  type WeeklyActiveOutcome,
+} from '../../../features/tasks/weekly-planning/weekly-active-outcome';
 import { blocksUnsupportedWeeklyUpdate } from '../../../features/tasks/weekly-planning/weekly-task-merge';
 
 // =============================================================================
@@ -809,12 +813,19 @@ const handleUpdateTask = (
   state: RootState,
   taskUpdate: Update<Task>,
   projectMoveSubTaskIds?: string[],
+  weeklyOutcome?: WeeklyActiveOutcome,
 ): RootState => {
   const taskId = taskUpdate.id as string;
   const currentTask = state[TASK_FEATURE_NAME].entities[taskId] as Task;
 
   if (!currentTask || blocksUnsupportedWeeklyUpdate(currentTask, taskUpdate.changes)) {
     return state;
+  }
+
+  if (weeklyOutcome) {
+    const changes = mergeWeeklyActiveOutcome(currentTask, weeklyOutcome);
+    if (!changes) return state;
+    taskUpdate = { id: taskId, changes };
   }
 
   let updatedState = state;
@@ -931,13 +942,13 @@ const handleUpdateTask = (
     ? updateTimeSpentForTask(taskId, timeSpentOnDay, taskState)
     : taskState;
   taskState = updateTimeEstimateForTask(cleanedTaskUpdate, timeEstimate, taskState);
-  taskState = updateDoneOnForTask(cleanedTaskUpdate, taskState);
+  if (!weeklyOutcome) taskState = updateDoneOnForTask(cleanedTaskUpdate, taskState);
   taskState = taskAdapter.updateOne(
     {
       ...cleanedTaskUpdate,
       changes: {
         ...cleanedTaskUpdate.changes,
-        modified: Date.now(),
+        modified: weeklyOutcome?.acceptedAtUtc ?? Date.now(),
       },
     },
     taskState,
@@ -1124,10 +1135,10 @@ const createActionHandlers = (state: RootState, action: Action): ActionHandlerMa
     );
   },
   [TaskSharedActions.updateTask.type]: () => {
-    const { task, projectMoveSubTaskIds } = action as ReturnType<
+    const { task, projectMoveSubTaskIds, weeklyOutcome } = action as ReturnType<
       typeof TaskSharedActions.updateTask
     >;
-    return handleUpdateTask(state, task, projectMoveSubTaskIds);
+    return handleUpdateTask(state, task, projectMoveSubTaskIds, weeklyOutcome);
   },
 });
 

@@ -12,7 +12,7 @@ import type {
 } from '@super-productivity/plugin-api';
 import type { Task, TaskArchive, TaskState } from '../task.model';
 import { getTaskPriority } from '../task-priority.const';
-import { classifyCutoff, getWeekBounds } from './week-calendar';
+import { classifyCutoff, getProductWeek } from './week-calendar';
 import { applyAcceptedRestore, planRestore } from './weekly-restore-plan';
 import {
   getLastReturn,
@@ -79,12 +79,10 @@ const operationFields = (
 ): readonly [string, string] | null =>
   operation ? [operation.clientId, operation.opId] : null;
 
-const encodeLifecycle = (
+export const encodeLifecycle = (
   encode: WeeklyOverviewTokenEncoder,
-  task: Task,
-  location: Location,
+  { taskId, location, native, revision, assignmentId }: ReturnType<typeof getWeeklyToken>,
 ): Promise<string> => {
-  const { taskId, native, revision, assignmentId } = getWeeklyToken(task, location);
   return encode(
     'lifecycle',
     taskId,
@@ -156,7 +154,7 @@ const projectRow = async (
   const lastReturn = projectReturn(task, time);
   const writeAvailability = rowWriteAvailability(task, time, availability);
   const [lifecycleToken, priorityToken] = await Promise.all([
-    encodeLifecycle(encode, task, location),
+    encodeLifecycle(encode, getWeeklyToken(task, location)),
     encode(
       'priority',
       task.id,
@@ -234,7 +232,7 @@ export const projectWeeklyOverview = async (
   encode: WeeklyOverviewTokenEncoder,
 ): Promise<WeeklyTaskOverview> => {
   const { active, young, old, time } = sources;
-  const week = getWeekBounds(time.nowUtc, { zone: 'Europe/Moscow', weekStart: 1 });
+  const week = getProductWeek(time.nowUtc);
   const { interval } = time;
   let timeStatus: WeeklyTaskTimeStatus = 'localEstimate';
   if (interval) {
