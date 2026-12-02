@@ -74,6 +74,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 11 | Revoke the trusted assistant window when the app quits | `electron/start-app.ts` | permanent | `electron/assistant-exchange.fork.test.cjs`; `e2e/electron/assistant-exchange.fork.spec.ts` |
 | 12 | Bind the assistant loader to the desktop window and expose a request to open it | `electron/start-app.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
 | 13 | Request the desktop assistant from the Plugin API with an optional key-result reference | `packages/plugin-api/src/types.ts`; `src/app/core/window-ea.d.ts`; `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `electron/preload.ts` | permanent | `e2e/electron/assistant-plugin-loader.cjs` |
+| 14 | Store assistant attempt markers and publish committed pairs through the local replay frontier | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/operation-log-store-rows.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts` | permanent | `npm run checkFile`; app type check |
 
 ## Upstream change budget
 
@@ -181,6 +182,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   cache, committed client and value checks, and server clock correction.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
+- `src/app/op-log/persistence/assistant-journal{,.types}.ts` and
+  `src/app/plugins/assistant-commit-host.service.ts` — assistant attempt journal in
+  SUP_OPS, atomic local append, and post-commit replay.
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/reply-to-document-bound-call.ts` — binds assistant navigation
   and save-state replies to the requesting iframe document.

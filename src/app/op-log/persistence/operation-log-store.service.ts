@@ -88,6 +88,7 @@ import {
 } from './rebase-pending-local-ops.util';
 import { acknowledgeOperations } from './acknowledge-operations.util';
 import { ReceiptStore } from '../../plugins/save-confirmation/receipt-store';
+import { AssistantJournal, invalidateAssistantJournal } from './assistant-journal';
 
 export interface MixedSourceOperationBatch {
   ops: readonly Operation[];
@@ -431,11 +432,6 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
 
   private get db(): IDBPDatabase<OpLogDB> {
     if (!this._db) {
-      // We can't make this async, so we throw if accessed before init.
-      // However, to fix the issue of it not being initialized, we should call init() eagerly
-      // or make methods async-ready (they are already async).
-      // But we can't await in a getter.
-      // Let's change the pattern: check in every method.
       throw new Error(OPERATION_LOG_STORE_NOT_INITIALIZED);
     }
     return this._db;
@@ -453,11 +449,11 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
     }
   }
 
-  /**
-   * Builds a StoredOperationLogEntry (minus auto-incremented seq) from an
-   * Operation, encoding it to compact format. Shared by append/
-   * appendBatchSkipDuplicates/appendWithVectorClockOverwrite.
-   */
+  async assistantJournal(): Promise<AssistantJournal> {
+    await this._ensureInit();
+    return new AssistantJournal(this._adapter, this._tabSeqFrontier);
+  }
+
   private _buildStoredEntry(
     op: Operation,
     source: 'local' | 'remote',
@@ -2269,6 +2265,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       'readwrite',
       async (tx) => {
         await tx.clear(STORE_NAMES.OPS);
+        await invalidateAssistantJournal(tx);
         await tx.put(
           STORE_NAMES.META,
           buildFullStateOpsMeta([]),
@@ -2331,6 +2328,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
               }
             }
             await tx.clear(STORE_NAMES.OPS);
+            await invalidateAssistantJournal(tx);
             await tx.put(
               STORE_NAMES.META,
               buildFullStateOpsMeta([]),
@@ -2953,6 +2951,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           await tx.put(STORE_NAMES.CLIENT_ID, syncImportOp.clientId, SINGLETON_KEY);
 
           await tx.clear(STORE_NAMES.OPS);
+          await invalidateAssistantJournal(tx);
 
           const seq = await tx.add(
             STORE_NAMES.OPS,

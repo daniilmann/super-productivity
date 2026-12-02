@@ -98,9 +98,14 @@ export class TabSeqFrontierService {
     this._hasForeignWrites = false;
   }
 
+  /** Preserve the replay tail after a durable write could not be projected. */
+  markUnappliedWrite(): void {
+    this._hasForeignWrites = true;
+  }
+
   isSaveSafeAt(globalLastSeq: number): boolean {
     if (this._frontier === null) {
-      return true;
+      return !this._hasForeignWrites;
     }
     return !this._hasForeignWrites && globalLastSeq === this._frontier;
   }

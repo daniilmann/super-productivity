@@ -7,6 +7,7 @@ import { CompactOperation } from './compact/compact-operation.types';
 import type { FullStateOpsMetaEntry } from './full-state-ops-meta';
 import type { ImportBackupRef } from './import-backup-ring.util';
 import { decodeOperation, isCompactOperation } from './compact/operation-codec.service';
+import type { AssistantJournalEntry } from './assistant-journal';
 
 /**
  * Stored operation log entry that can hold either compact or full operation format.
@@ -118,6 +119,7 @@ export interface LegacyTerminalRemoteFailuresMigrationEntry {
 }
 
 export type OpLogMetaEntry =
+  | AssistantJournalEntry
   | FullStateOpsMetaEntry
   | RawRebuildIncompleteEntry
   | RawRebuildRecoveryEntry
