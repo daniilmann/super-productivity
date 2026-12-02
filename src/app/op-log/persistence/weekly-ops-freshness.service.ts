@@ -159,6 +159,54 @@ export class WeeklyOpsFreshness {
   }
 
   loadHydrationData(data: unknown, collectFailure = false): Error | undefined {
+    const { confirmed, failure } = this._loadData(data, collectFailure);
+    this.confirmHydrationStep(confirmed);
+    return failure;
+  }
+
+  installRawRebuildDefaults(
+    data: unknown,
+    proveInstallation: boolean,
+  ): number | undefined {
+    if (!proveInstallation || !this._canStartInstallation()) {
+      this._injector
+        .get(Store)
+        .dispatch(loadAllData({ appDataComplete: data as AppDataComplete }));
+      return;
+    }
+
+    const revision = this._frontier.baselineRevision;
+    return this._loadData(data, false).confirmed ? revision : undefined;
+  }
+
+  /** Capture the installed frontier before the durable completion can yield. */
+  captureRawRebuildBasis(
+    revisionBeforeEstablish: number | undefined,
+  ): (() => void) | undefined {
+    const { baselineSeq, baselineRevision } = this._frontier;
+    if (
+      revisionBeforeEstablish === undefined ||
+      baselineRevision !== revisionBeforeEstablish + 1 ||
+      baselineSeq === null
+    ) {
+      return;
+    }
+    return () => {
+      if (
+        this._canStartInstallation() &&
+        this._hydrationAllowsInstall() &&
+        this._isCurrentRevision(baselineRevision) &&
+        this._frontier.frontierSeq === baselineSeq
+      ) {
+        this._publish({ anchorSeq: baselineSeq, baselineRevision });
+      }
+    };
+  }
+
+  private _loadData(
+    data: unknown,
+    collectFailure: boolean,
+  ): { confirmed: boolean; failure: Error | undefined } {
     const store = this._injector.get(Store);
     const action = loadAllData({ appDataComplete: data as AppDataComplete });
     let failure: Error | undefined;
@@ -173,13 +221,13 @@ export class WeeklyOpsFreshness {
       }
     });
     try {
-      this.confirmHydrationStep(
-        !failure && reduced && matchesInstalledTaskProjection(store, action),
-      );
+      return {
+        confirmed: !failure && reduced && matchesInstalledTaskProjection(store, action),
+        failure,
+      };
     } catch {
-      this.confirmHydrationStep(false);
+      return { confirmed: false, failure };
     }
-    return failure;
   }
 
   beginImport(): WeeklyImportRun {

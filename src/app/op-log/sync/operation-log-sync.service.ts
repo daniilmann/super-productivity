@@ -64,7 +64,7 @@ import {
 import { OperationLogHydratorService } from '../persistence/operation-log-hydrator.service';
 import { SyncProviderManager } from '../sync-providers/provider-manager.service';
 import { getDefaultMainModelData, MODEL_CONFIGS } from '../model/model-config';
-import { loadAllData } from '../../root-store/meta/load-all-data.action';
+import { WeeklyOpsFreshness } from '../persistence/weekly-ops-freshness.service';
 import { SyncLocalStateService } from './sync-local-state.service';
 import {
   ForceUploadResult,
@@ -199,6 +199,7 @@ export class OperationLogSyncService {
   private validateStateService = inject(ValidateStateService);
   private repairSyncContext = inject(RepairSyncContextService);
   private tabSeqFrontier = inject(TabSeqFrontierService);
+  private weeklyOpsFreshness = inject(WeeklyOpsFreshness);
 
   // Extracted services
   private remoteOpsProcessingService = inject(RemoteOpsProcessingService);
@@ -2079,20 +2080,16 @@ export class OperationLogSyncService {
           // Reset live state to defaults, then replay the COMPLETE server history on
           // top. A full-state op in the history replaces state again by its own
           // semantics; a purely incremental history rebuilds from this baseline.
-          this.store.dispatch(
-            loadAllData({
-              appDataComplete: defaultData as Parameters<
-                typeof loadAllData
-              >[0]['appDataComplete'],
-            }),
+          const installedRevision = this.weeklyOpsFreshness.installRawRebuildDefaults(
+            defaultData,
+            result.providerMode === 'superSyncOps',
           );
           // Brief yield to let NgRx process the state reset
           await new Promise((resolve) => setTimeout(resolve, 0));
 
-          // Process all remote ops (no confirmation needed - user already chose USE_REMOTE).
           // Skip conflict detection because the NgRx store was just reset to empty state,
           // which causes all entities to appear missing and CONCURRENT ops to be discarded.
-          // Validation failure is surfaced via the session-validation latch. (#7330)
+          const replayEvidence = { validated: false, reducerFailed: false };
           const processResult = await this.repairSyncContext.runWithBaseServerSeq(
             result.latestServerSeq,
             () =>
@@ -2100,33 +2097,30 @@ export class OperationLogSyncService {
                 skipConflictDetection: true,
                 callerHoldsOperationLogLock: true,
                 skipRecoveryPoint: true,
-                // Whole history onto the default baseline dispatched above; the
-                // file-provider branch hydrates a snapshot first and must NOT
-                // set this (#9863 genesis gate).
                 isReplayFromEmptyBaseline: true,
+                ...(installedRevision === undefined ? {} : { replayEvidence }),
               }),
           );
 
           if (processResult.blockedByIncompatibleOp) {
-            // Version blocks were pre-checked above; only a migration exception lands
-            // here. The rebuild is partial: keep the cursor at 0 so the next sync
-            // retries the remainder, and surface the failure — the Undo snack still
-            // offers the pre-replace backup.
             throw new Error(
               'USE_REMOTE incomplete: an op failed schema migration during replay.',
             );
           }
 
           await this._restorePreservedLocalOps(preservedLocalOps);
-
           await this._assertNoCaptureRacedWithRebuild();
 
-          // Update lastServerSeq
           if (result.latestServerSeq !== undefined) {
             await syncProvider.setLastServerSeq(result.latestServerSeq);
           }
 
-          const hasDurableRecovery = await this._completeRawRebuild(currentBackupRef);
+          const hasDurableRecovery = await this._completeRawRebuild(
+            currentBackupRef,
+            replayEvidence.validated && !replayEvidence.reducerFailed
+              ? installedRevision
+              : undefined,
+          );
 
           OpLog.normal(
             `OperationLogSyncService: Force download complete. Rebuilt from ${migratedRemoteOps.length} ops.`,
@@ -2270,7 +2264,10 @@ export class OperationLogSyncService {
     }
   }
 
-  private async _completeRawRebuild(backupRef?: ImportBackupRef): Promise<boolean> {
+  private async _completeRawRebuild(
+    backupRef?: ImportBackupRef,
+    revision?: number,
+  ): Promise<boolean> {
     this._assertNoCaptureRacedWithRebuild();
     // #9438: every op the rebuild wrote inside this exclusive section is
     // applied to live state by now (processRemoteOps, the snapshot
@@ -2279,7 +2276,9 @@ export class OperationLogSyncService {
     // snapshot/compaction guard that the pre-rebuild ops wipe correctly left
     // default-open.
     this.tabSeqFrontier.establishFrontier(await this.opLogStore.getLastSeq());
+    const publishBasis = this.weeklyOpsFreshness.captureRawRebuildBasis(revision);
     const hasDurableRecovery = await this.opLogStore.completeRawRebuild(backupRef);
+    publishBasis?.();
     // This "Use Server Data" path replays the
     // complete server history over live state, replacing every note, and it
     // does NOT funnel through importCompleteBackup.

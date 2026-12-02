@@ -124,6 +124,7 @@ export class RemoteOpsProcessingService {
        * snapshot + suffix path, where a snapshot was hydrated first.
        */
       isReplayFromEmptyBaseline?: boolean;
+      replayEvidence?: { validated: boolean; reducerFailed: boolean };
       ignoredLocalFullStateOpIds?: readonly string[];
       /**
        * Final full-state conflict check. Runs with the operation-log lock held,
@@ -343,6 +344,9 @@ export class RemoteOpsProcessingService {
             fullStateApplyResult.committedFullStateOpIds =
               await this.applyNonConflictingOps(validOps, true, {
                 skipDeferredActionDrain: true,
+                ...(options?.replayEvidence && {
+                  replayEvidence: options.replayEvidence,
+                }),
               });
             if (recoveryPoint) {
               this.recoveryPointBanner.showIfShrunk(
@@ -376,7 +380,8 @@ export class RemoteOpsProcessingService {
           // Local synced ops are NOT replayed - the import is an explicit user action
           // to restore all clients to a specific point in time. Validate after the
           // deferred local actions, preserving the established apply pipeline order.
-          await this.validateAfterSync(true);
+          const validated = await this.validateAfterSync(true);
+          if (options?.replayEvidence) options.replayEvidence.validated = validated;
         }
         return fullStateApplyResult;
       };
@@ -433,9 +438,13 @@ export class RemoteOpsProcessingService {
         options.callerHoldsOperationLogLock ?? false,
         {
           isReplayFromEmptyBaseline: options.isReplayFromEmptyBaseline,
+          ...(options.replayEvidence && { replayEvidence: options.replayEvidence }),
         },
       );
-      await this.validateAfterSync(options.callerHoldsOperationLogLock ?? false);
+      const validated = await this.validateAfterSync(
+        options.callerHoldsOperationLogLock ?? false,
+      );
+      if (options.replayEvidence) options.replayEvidence.validated = validated;
       return {
         localWinOpsCreated: 0,
         allOpsFilteredBySyncImport: false,
@@ -625,6 +634,7 @@ export class RemoteOpsProcessingService {
     options: {
       skipDeferredActionDrain?: boolean;
       isReplayFromEmptyBaseline?: boolean;
+      replayEvidence?: { validated: boolean; reducerFailed: boolean };
     } = {},
   ): Promise<string[]> {
     const locallyReplayableOps =
@@ -664,6 +674,9 @@ export class RemoteOpsProcessingService {
         },
       });
 
+      if (options.replayEvidence && result.reducerFailures?.length) {
+        options.replayEvidence.reducerFailed = true;
+      }
       committedFullStateOpIds = result.appliedOps
         .filter((op) => FULL_STATE_OP_TYPES.has(op.opType))
         .map((op) => op.id);

@@ -91,6 +91,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 27 | Delegate the three weekly core methods to the host port and expose the optional iframe sender in the public API | `src/app/plugins/plugin-api.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `packages/plugin-api/src/weekly-task-types.ts` | permanent | Plugin API typecheck and mounted weekly document smoke |
 | 28 | Start tracking the applied frontier at the first committed sequence 1 after empty hydration, preserving the installed baseline | `src/app/op-log/persistence/tab-seq-frontier.service.ts` | permanent | `weekly-first-plan.fork.spec.ts`; `weekly-manual-planning.fork.spec.ts`; `tab-seq-frontier.service.spec.ts` |
 | 29 | Select the profile before the native singleton and expose read-only barrier evidence to the packaged main document | `electron/{main,start-app,main-window,preload,user-data-dir,protocol-handler}.ts`; `electron/electronAPI.d.ts` | permanent | Electron build, app and Electron typechecks, fork lint and upstream line budget |
+| 30 | Record an installed weekly basis after a validated full SuperSync replay establishes the applied frontier and durably clears the rebuild marker | `src/app/op-log/sync/{operation-log-sync,remote-ops-processing}.service.ts` | permanent | `weekly-first-plan-after-remote-download.fork.spec.ts`; `weekly-first-plan.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -189,7 +190,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/archive/weekly-restore-archive.ts` — archive projections and exact per-part removal by ID.
 - `src/app/op-log/persistence/weekly-restore-evidence.ts` — binds the complete set of accepted participants to the operation and its SHA-256 digest and scopes local progress to the operation log.
 - `src/app/op-log/persistence/weekly-ops-freshness.ts` — transactional pruning watermark and schema-compatible read through the op-log adapter.
-- `src/app/op-log/persistence/weekly-ops-freshness.service.ts` — installed baseline evidence, weekly admission check and the local cache-write guard.
+- `src/app/op-log/persistence/weekly-ops-freshness.service.ts` — installed baseline evidence from hydration, backup import and full SuperSync replay, weekly admission check and the local cache-write guard.
 - `src/app/features/tasks/weekly-planning/weekly-sync-fuzz-profile.ts` — per-device frontier, installed basis and clock, and shared store fields routed to the current synthetic device.
 - `src/app/op-log/persistence/weekly-live-projection.ts` — synchronous observation of the reduced action and the normalized task projection.
 - `src/app/op-log/persistence/weekly-restore-archive-transaction.ts` — checks unfinished archive parts and verifies the checkpoint in each part's write transaction. Unresolved participants keep their copies while confirmed removals commit.
