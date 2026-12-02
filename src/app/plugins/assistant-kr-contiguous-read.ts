@@ -1,16 +1,30 @@
+import { CURRENT_SCHEMA_VERSION } from '@sp/shared-schema';
 import {
   DOWNLOAD_PAGE_SIZE,
   MAX_DOWNLOAD_ITERATIONS,
 } from '../op-log/core/operation-log.const';
-import { isFullStateOpType, OpType } from '../op-log/core/operation.types';
+import { ActionType, isFullStateOpType, OpType } from '../op-log/core/operation.types';
 import type {
   OperationSyncCapable,
   SyncOperation,
 } from '../op-log/sync-providers/provider.interface';
 
 const KNOWN_OPERATION_TYPES = new Set<string>(Object.values(OpType));
+const LOAD_ALL_DATA_ACTION: string = ActionType.LOAD_ALL_DATA;
 
-/** Stock full-state metadata supplies no independent proof of retained history. */
+const isInitialImport = (op: SyncOperation): boolean =>
+  op.opType === 'SYNC_IMPORT' &&
+  op.actionType === LOAD_ALL_DATA_ACTION &&
+  op.entityType === 'ALL' &&
+  op.entityId === undefined &&
+  op.entityIds === undefined &&
+  op.repairBaseServerSeq === undefined &&
+  op.schemaVersion === CURRENT_SCHEMA_VERSION &&
+  (op.syncImportReason === undefined || op.syncImportReason === 'SERVER_MIGRATION') &&
+  op.isPayloadEncrypted === true &&
+  typeof op.payload === 'string';
+
+/** Snapshot metadata may accompany position 1. The callback verifies the operation. */
 export const readContiguousKrOps = async (
   provider: OperationSyncCapable,
   isCurrent: () => boolean,
@@ -28,12 +42,15 @@ export const readContiguousKrOps = async (
       head <= 0 ||
       result.latestSeq !== head ||
       result.gapDetected ||
-      result.snapshotVectorClock !== undefined ||
       !result.ops.length ||
       result.ops.length > DOWNLOAD_PAGE_SIZE
     ) {
       return undefined;
     }
+    const first = result.ops[0];
+    const startsWithImport =
+      cursor === 0 && first.serverSeq === 1 && isInitialImport(first.op);
+    if (result.snapshotVectorClock !== undefined && !startsWithImport) return undefined;
     const ops: SyncOperation[] = [];
     for (const { op, serverSeq } of result.ops) {
       if (
@@ -41,7 +58,8 @@ export const readContiguousKrOps = async (
         cursor > head ||
         seen.has(op.id) ||
         !KNOWN_OPERATION_TYPES.has(op.opType) ||
-        isFullStateOpType(op.opType)
+        ((isFullStateOpType(op.opType) || op.actionType === LOAD_ALL_DATA_ACTION) &&
+          !(cursor === 1 && startsWithImport))
       ) {
         return undefined;
       }

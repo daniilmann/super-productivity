@@ -204,13 +204,20 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   reply adds the head and exact fact digest when the originating host can confirm
   its own commit. An attempt recorded before the origin and account were bound
   can still report its local disposition.
-- A stock full-state operation or a skipped range yields an unconfirmed readback.
-  Snapshot coverage requires an independent binding to the same line and key,
-  the snapshot position and digest, exact protected records and operation IDs,
-  and a verified contiguous tail through the observed head. The private status
-  reply carries originating-client confirmation only. Historical confirmation
-  for another client requires a trusted producer of the full chain and signer
-  binding before the Telos projection can display it.
+- Readback can start at a stock encrypted `SYNC_IMPORT` delivered at server position 1.
+  The same scoped read verifies the full payload with the stock E2EE validator
+  and checks that its `pluginUserData` contains no protected Telos records or wipe
+  marker. If the matching original operation is still in the local journal, its
+  plugin data and order must agree. The vector clock metadata supplies no coverage.
+  Skipped positions, later imports and other full-state operations leave readback
+  unconfirmed. Coverage of old or restored snapshots requires an independent
+  binding to the same line and key, snapshot position and digest, exact protected
+  records and operation IDs, and a verified tail through the observed head. The
+  private status reply carries originating-client confirmation only. Historical
+  confirmation for another client requires a trusted producer of the full chain
+  and signer binding before the Telos projection can display it.
+  `assistant-kr-contiguous-read.fork.spec.ts` covers the encrypted first operation,
+  position gaps, later imports and E2EE failures.
 - `src/app/plugins/assistant-kr-journal-projection.ts` — exact Telos journal and persisted value reading.
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `src/app/plugins/util/reply-to-document-bound-call.ts` — binds assistant navigation

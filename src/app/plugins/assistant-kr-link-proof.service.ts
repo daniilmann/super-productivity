@@ -123,8 +123,10 @@ export class AssistantKrLinkProofService {
       if (!cursorIsCurrent || applied <= 0) return undefined;
       let invalidated = false;
       const isCurrent = (): boolean => !invalidated && isBound() && cursorIsCurrent();
-      const expected = exactRemoteLinks(links, (ops) =>
-        this._crypto.decryptOperations(ops, key),
+      const expected = exactRemoteLinks(
+        links,
+        (ops) => this._crypto.decryptOperations(ops, key),
+        (id) => this._opLog.getOpById(id),
       );
       const head = await readContiguousKrOps(provider, isCurrent, expected.verify);
       if (head !== applied || !expected.complete() || !isCurrent()) return undefined;
