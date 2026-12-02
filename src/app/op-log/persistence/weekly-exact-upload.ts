@@ -2,7 +2,12 @@ import {
   assertWeeklyActiveOperation,
   type WeeklyActiveOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
-import { sha256 } from '../../plugins/save-confirmation/receipt-store';
+import {
+  canonicalWeeklyJson,
+  hashWeeklyJson,
+  readWeeklyCommandReceipt,
+  type WeeklyCommandReceipt,
+} from '../../features/tasks/weekly-planning/weekly-command-receipt';
 import {
   ActionType,
   extractActionPayload,
@@ -37,25 +42,13 @@ export interface Acknowledgement {
 
 export type WeeklyUploadAcknowledgements = ReadonlyMap<number, Acknowledgement>;
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const canonicalOutcome = (outcome: unknown): string =>
-  JSON.stringify(outcome, (_key, value: unknown): unknown =>
-    isRecord(value)
-      ? Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, value[key]]),
-        )
-      : value,
-  );
-
-const digest = (json: string): Promise<string> => sha256(new TextEncoder().encode(json));
+const canonicalOutcome = (outcome: unknown, receipt?: WeeklyCommandReceipt): string =>
+  canonicalWeeklyJson(receipt ? { outcome, receipt } : outcome);
 
 export const fingerprintWeeklyActiveOutcome = (
   outcome: WeeklyActiveOutcome,
-): Promise<string> => digest(canonicalOutcome(outcome));
+  receipt?: WeeklyCommandReceipt,
+): Promise<string> => hashWeeklyJson(canonicalOutcome(outcome, receipt));
 
 const outcomeJsonFor = (op: Operation): string | undefined => {
   if (op.entityType !== 'TASK' || op.actionType !== ActionType.TASK_SHARED_UPDATE)
@@ -63,7 +56,10 @@ const outcomeJsonFor = (op: Operation): string | undefined => {
   try {
     const payload = extractActionPayload(op.payload);
     if (assertWeeklyActiveOperation(op.actionType, payload, op)) {
-      return canonicalOutcome(payload['weeklyOutcome']);
+      const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
+      if (receipt || !Object.hasOwn(payload, 'weeklyCommandReceipt')) {
+        return canonicalOutcome(payload['weeklyOutcome'], receipt);
+      }
     }
   } catch {
     // Unreadable operations can still follow the ordinary acknowledgement path.
@@ -113,7 +109,7 @@ export const acceptWeeklyUploadOutcomes = async (
       if (!outcome || !acceptedIds.has(id)) return;
       const { opId, clientId, seq, outcomeJson } = outcome;
       try {
-        const outcomeSha256 = await digest(outcomeJson);
+        const outcomeSha256 = await hashWeeklyJson(outcomeJson);
         proofs.set(seq, {
           sent: outcome,
           proof: { opId, clientId, seq, outcomeSha256, confirmedAt },
@@ -161,7 +157,7 @@ export const readRowWeeklyExactUpload = async (
   const json = outcomeJsonFor(op);
   if (json === undefined) return undefined;
   try {
-    return (await digest(json)) === proof.outcomeSha256 ? proof : undefined;
+    return (await hashWeeklyJson(json)) === proof.outcomeSha256 ? proof : undefined;
   } catch {
     return undefined;
   }

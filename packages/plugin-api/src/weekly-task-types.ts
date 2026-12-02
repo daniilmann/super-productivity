@@ -25,6 +25,44 @@ export interface WeeklyTaskOverviewWeek {
   readonly zone: string;
 }
 
+interface WeeklyTaskCommandBase {
+  readonly version: 1;
+  readonly taskId: string;
+  readonly requestId: string;
+  readonly expectedToken: string;
+}
+
+export type WeeklyTaskCommand = WeeklyTaskCommandBase &
+  (
+    | { readonly kind: 'plan'; readonly week: WeeklyTaskOverviewWeek }
+    | { readonly kind: 'unplan' | 'cancel'; readonly reason: string }
+    | { readonly kind: 'close' }
+    | { readonly kind: 'reopen'; readonly restoreToken?: string }
+    | {
+        readonly kind: 'setReturnReason';
+        readonly assignmentId: WeeklyTaskReturn['assignmentId'];
+        readonly reason: string;
+      }
+    | {
+        readonly kind: 'setPriority';
+        readonly priority: WeeklyTaskOverviewRow['priority'];
+        readonly expectedPriorityToken: string;
+      }
+  );
+
+export interface AcceptedRef {
+  readonly state: 'accepted';
+  readonly ref: { readonly opId: string; readonly resultId: string };
+}
+
+export interface WeeklyIntentRequest {
+  readonly mode: 'submit' | 'reconcile';
+  readonly intent: WeeklyTaskCommand;
+}
+
+export type WeeklyIntentReply = AcceptedRef | { readonly state: 'unknown' };
+export type WeeklyEnqueue = (run: () => Promise<AcceptedRef>) => Promise<AcceptedRef>;
+
 export type WeeklyTaskOverviewRestriction =
   | 'writeDisabled'
   | 'incompleteSnapshot'

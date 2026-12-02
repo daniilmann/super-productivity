@@ -10,6 +10,7 @@ import { OpType } from '../../op-log/core/operation.types';
 import { shouldClearDueTimeForToday } from '../../util/is-today.util';
 import type { WeeklyActiveOutcome } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import type { WeeklyBatchOutcome } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
+import type { WeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
 
 /**
  * Payload marker stamped on every new `deleteProject` operation so the LWW
@@ -386,6 +387,7 @@ export const TaskSharedActions = createActionGroup({
     updateTask: (taskProps: {
       task: Update<Task>;
       weeklyOutcome?: WeeklyActiveOutcome;
+      weeklyCommandReceipt?: WeeklyCommandReceipt;
       isIgnoreShortSyntax?: boolean;
       projectMoveSubTaskIds?: string[];
     }) => {

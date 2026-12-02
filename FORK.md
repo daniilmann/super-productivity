@@ -86,6 +86,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 22 | Track the weekly baseline installed by hydration or backup import and pause state-derived cache writes while import installation is unresolved | `src/app/op-log/persistence/operation-log-hydrator.service.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts`; `src/app/op-log/backup/backup.service.ts`; `src/app/op-log/apply/load-all-data-failure-guard.meta-reducer.ts`; `src/app/op-log/persistence/operation-log-snapshot.service.ts`; `src/app/op-log/persistence/operation-log-compaction.service.ts`; `src/app/op-log/backup/backup.service.spec.ts`; `src/app/op-log/persistence/operation-log-hydrator.service.spec.ts`; `src/app/op-log/persistence/operation-log-snapshot.service.spec.ts`; `src/app/op-log/persistence/operation-log-compaction.service.spec.ts` | permanent | Backup, hydration, frontier, snapshot and compaction service specs |
 | 23 | Require a current installed baseline and a shared barrier before dispatching a weekly command | `electron/electronAPI.d.ts` (optional profile-evidence contract); `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts` (per-device weekly state registration) | permanent | `weekly-manual-lifecycle.fork.spec.ts`; `weekly-manual-planning.fork.spec.ts`; `weekly-close-reminders.fork.spec.ts` |
 | 24 | Record proof of a weekly task outcome from a fresh SuperSync upload response in the row's acknowledgement transaction | `src/app/op-log/core/types/sync-results.types.ts`; `src/app/op-log/persistence/{acknowledge-operations.util,operation-log-store-rows,operation-log-store.service}.ts`; `src/app/op-log/sync/{operation-log-sync,operation-log-upload}.service.ts` | permanent | `weekly-exact-upload.fork.spec.ts` |
+| 25 | Carry the weekly command receipt beside the active outcome in the existing task update payload | `src/app/root-store/meta/task-shared.actions.ts` | permanent | `weekly-task-command-registry.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -158,14 +159,16 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/{prepare-weekly-batch,weekly-batch-outcome,weekly-batch-capture,weekly-task.service}.ts` — source admission, ordered preparation, payload validation and durable capture of weekly batch outcomes.
 - `src/app/features/tasks/weekly-planning/{weekly-task-overview,weekly-overview-token}.ts` and
   `packages/plugin-api/src/weekly-task-types.ts` — internal overview of active tasks and both
-  archive parts, restore preview, and versioned types with opaque tokens.
+  archive parts, restore preview, and versioned overview and command types with opaque tokens.
   After a preview lock timeout, the overview keeps independently readable archive parts
   and the preview reports an incomplete snapshot.
 - `src/app/features/tasks/weekly-planning/project-batch-task-ids.ts` — shared deletion projection, temporary ID resolution and project membership checks for project batches.
 - `src/app/plugins/batch-dispatcher.ts` — public batch validation, create IDs and dispatch with the caller's write admission.
 - `src/app/plugins/legacy-task-projection.ts` — shared task, patch and state projection for plugin reads and lifecycle hooks.
 - `src/app/plugins/{weekly-task-document,weekly-task-port}.ts` — mounted document registration, weekly overview routing and the legacy save-state adapter.
+- `src/app/plugins/weekly-task-command-registry.ts` — reserve weekly intents before the runner queue and reconcile against local OPS.
 - `src/app/plugins/weekly-task-command-registry.fork.spec.ts` — joining a queued weekly command and recovering its accepted reference.
+- `src/app/features/tasks/weekly-planning/weekly-command-receipt.ts` and `src/app/op-log/persistence/weekly-command-log.ts` — canonical fingerprints and accepted references bound to local task operations.
 - `src/app/plugins/legacy-action-projection.ts` and `src/app/plugins/legacy-operation-projection.ts` — public ACTION payloads and replay records.
 - `src/app/features/tasks/weekly-planning/weekly-task-done-date.ts` — validation of captured analytics date evidence.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
@@ -190,7 +193,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   cache, committed client and value checks, server clock correction and UTC intervals.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
-- `src/app/op-log/persistence/{operation-acknowledgement,weekly-exact-upload}.ts` — transaction delegation, weekly outcome fingerprint and internal proof lookup.
+- `src/app/op-log/persistence/{operation-acknowledgement,weekly-exact-upload}.ts` — transaction delegation, weekly outcome fingerprint with optional command receipt, and internal proof lookup.
 - `src/app/op-log/persistence/weekly-exact-upload.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`

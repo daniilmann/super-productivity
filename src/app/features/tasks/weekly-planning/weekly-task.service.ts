@@ -31,6 +31,7 @@ import {
 } from './weekly-active-outcome';
 import { dispatchAndConfirm } from './weekly-batch-capture';
 import type { WeeklyBatchIdentity } from './weekly-batch-outcome';
+import type { WeeklyCommandReceipt } from './weekly-command-receipt';
 import {
   encodeLifecycle,
   getWeeklyOverviewTime,
@@ -53,6 +54,12 @@ type ActiveLifecycleCommand = ActiveWeeklyIntent & {
 };
 
 type PrepareWeeklyAction = (identity: WeeklyBatchIdentity, time: WeeklyTime) => Action;
+
+interface ActiveCommandAdmission {
+  readonly clientId: string;
+  readonly receipt: WeeklyCommandReceipt;
+  readonly isCurrent: () => boolean;
+}
 
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskService {
@@ -113,6 +120,7 @@ export class WeeklyTaskService {
 
   async executeActiveLifecycle(
     command: ActiveLifecycleCommand,
+    admission?: ActiveCommandAdmission,
   ): Promise<{ opId: string }> {
     const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
@@ -177,12 +185,14 @@ export class WeeklyTaskService {
           return TaskSharedActions.updateTask({
             task: { id: taskId, changes: activeLifecycleChanges(weeklyOutcome.fields) },
             weeklyOutcome,
+            ...(admission && { weeklyCommandReceipt: admission.receipt }),
           });
         };
       },
       (action) => {
         store.dispatch(action);
       },
+      admission,
     );
   }
 
@@ -190,6 +200,7 @@ export class WeeklyTaskService {
     writeEnabled: boolean,
     readCurrent: () => PrepareWeeklyAction,
     dispatch: (action: Action) => void,
+    admission?: ActiveCommandAdmission,
   ): Promise<{ opId: string }> {
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
@@ -234,6 +245,9 @@ export class WeeklyTaskService {
         const acceptedAtUtc = interval.lowerUtc;
         const identity = { clientId, opId: uuidv7(), acceptedAtUtc };
         const action = prepare(identity, { nowUtc: acceptedAtUtc, interval });
+        if (admission && (admission.clientId !== clientId || !admission.isCurrent())) {
+          throw new Error('weeklyTaskUnavailable');
+        }
         await dispatchAndConfirm(action, dispatch);
         return { opId: identity.opId };
       });
