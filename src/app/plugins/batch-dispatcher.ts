@@ -84,9 +84,11 @@ export const readPublicBatchRequest = (value: unknown): BatchUpdateRequest => {
 export const batchDispatcher = (
   injector: Injector,
   store: Store,
+  request: BatchUpdateRequest,
 ): ((action: BatchAction) => Promise<void> | undefined) => {
   const writeEnabled = injector.get(WEEKLY_TASK_WRITE_ENABLED);
   const entities = store.selectSignal(selectTaskEntities);
+  readBatchCompletionTasks(request.operations, entities(), request.projectId);
   const projects = store.selectSignal(selectProjectFeatureState);
   return (action) => {
     const { operations, projectId } = action;

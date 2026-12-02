@@ -1286,7 +1286,7 @@ export class PluginBridgeService implements OnDestroy {
    */
   async batchUpdateForProject(request: BatchUpdateRequest): Promise<BatchUpdateResult> {
     request = projectBatch.readPublicBatchRequest(request);
-    const sendChunk = projectBatch.batchDispatcher(this._injector, this._store);
+    const sendChunk = projectBatch.batchDispatcher(this._injector, this._store, request);
 
     // Generate IDs for all create operations upfront
     // We need consistent IDs across all chunks
