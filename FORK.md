@@ -161,6 +161,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-close-reminders.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-manual-planning.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-first-plan.fork.spec.ts` — first local task add and weekly plan after empty-profile hydration in the same session.
+- `src/app/features/tasks/weekly-planning/weekly-first-plan-after-remote-download.fork.spec.ts` — first local task plan after a full SuperSync download, in the same session and after startup hydration.
 - `src/app/features/tasks/weekly-planning/weekly-local-pending-retry.fork.spec.ts` — local task edits during weekly plan admission and title replay after restart.
 - `src/app/features/tasks/weekly-planning/{prepare-weekly-batch,weekly-batch-outcome,weekly-batch-capture,weekly-task.service}.ts` — source admission, ordered preparation, payload validation and durable capture of weekly batch outcomes.
 - `src/app/features/tasks/weekly-planning/{weekly-task-overview,weekly-overview-token}.ts` and
