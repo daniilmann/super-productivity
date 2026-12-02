@@ -36,6 +36,7 @@ import { createLWWUpdateOp, mergeAndIncrementClocks } from './lww-update-op.util
 import {
   isPriorityOnlyConflictPatch,
   reconcilePriorityFieldGroups,
+  taskSnapshotWithIncomingPriority,
 } from './weekly-priority-conflict';
 import {
   LWWResolution,
@@ -336,7 +337,7 @@ export class ConflictLocalWinOpsService {
     const localWinOp = createLWWUpdateOp(
       conflict.entityType,
       conflict.entityId,
-      entityState,
+      taskSnapshotWithIncomingPriority(conflict, entityState),
       clientId,
       newClock,
       preservedTimestamp,

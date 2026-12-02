@@ -569,13 +569,11 @@ export const survivingLocalFields = (
 ): Record<string, unknown> | undefined => {
   const { localOps, remoteOps, entityType, entityId } = conflict;
   const readable = localOps.filter((op) => !isAdditiveTimeOp(op));
-  if (!supersededPatchFields(readable, entityType, payloadKey, entityId)) {
-    return undefined;
-  }
-  if (!remoteOps.every((op) => isLwwUpdatePayload(op.payload))) {
-    return remoteOps.every((op) => op.actionType === ActionType.TASK_SHARED_UPDATE)
-      ? survivingPriorityFields(conflict, entityState)
-      : undefined;
+  if (
+    !remoteOps.every((op) => isLwwUpdatePayload(op.payload)) ||
+    !supersededPatchFields(readable, entityType, payloadKey, entityId)
+  ) {
+    return survivingPriorityFields(conflict, entityState);
   }
   const written = mergeChangedFields(readable, payloadKey, entityId);
   const surviving = Object.keys(written).filter(

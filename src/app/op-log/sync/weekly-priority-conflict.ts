@@ -21,14 +21,15 @@ type PriorityPair = {
 type FieldGroup = { timestamp: number; changes: Record<string, unknown> };
 const isPriorityPair = createIs<PriorityPair>();
 
+const isTaskUpdate = (op: Operation): boolean =>
+  op.entityType === 'TASK' &&
+  op.opType === OpType.Update &&
+  !isMultiEntityOperation(op) &&
+  op.actionType !== ActionType.TASK_SHARED_MOVE_TO_ARCHIVE &&
+  op.actionType !== ActionType.TASK_SHARED_RESTORE;
+
 const readPriority = (op: Operation): PriorityPair | undefined => {
-  if (
-    op.entityType !== 'TASK' ||
-    op.opType !== OpType.Update ||
-    isMultiEntityOperation(op)
-  ) {
-    return undefined;
-  }
+  if (!isTaskUpdate(op)) return undefined;
   if (isLwwUpdatePayload(op.payload)) {
     const data = op.payload.actionPayload;
     if (!isPriorityPair(data)) return undefined;
@@ -109,19 +110,36 @@ export const survivingPriorityFields = (
   conflict: EntityConflict,
   entity: Record<string, unknown>,
 ): PriorityPair | undefined => {
-  if (!isPriorityPair(entity)) return undefined;
+  if (
+    conflict.entityType !== 'TASK' ||
+    !conflict.remoteOps.every(isTaskUpdate) ||
+    !isPriorityPair(entity)
+  ) {
+    return undefined;
+  }
+  // A queued LWW row may be the only pending carrier of the accepted revision.
   for (const op of conflict.localOps) {
-    if (op.actionType !== ActionType.TASK_SHARED_UPDATE) continue;
     const pair = readPriority(op);
-    if (
-      pair?.priority === entity.priority &&
-      deepEqual(pair.weeklyFieldOrigins.priority, entity.weeklyFieldOrigins.priority)
-    ) {
-      return pair;
-    }
+    if (pair && samePriority(pair, entity)) return pair;
   }
   return undefined;
 };
+
+const samePriority = (a: PriorityPair, b: PriorityPair): boolean =>
+  a.priority === b.priority &&
+  deepEqual(a.weeklyFieldOrigins.priority, b.weeklyFieldOrigins.priority);
+
+const withPriority = (
+  fields: Record<string, unknown>,
+  pair: PriorityPair,
+): Record<string, unknown> => ({
+  ...fields,
+  ...pair,
+  weeklyFieldOrigins: {
+    ...(fields['weeklyFieldOrigins'] as object | undefined),
+    ...pair.weeklyFieldOrigins,
+  },
+});
 
 export const reconcileSurvivingPriority = (
   conflict: EntityConflict,
@@ -131,16 +149,51 @@ export const reconcileSurvivingPriority = (
   if (!bestPriority(conflict.localOps)) return fields;
   const remaining = withoutPriority(fields);
   const pair = survivingPriorityFields(conflict, entity);
-  return pair
-    ? {
-        ...remaining,
-        ...pair,
-        weeklyFieldOrigins: {
-          ...(remaining['weeklyFieldOrigins'] as object | undefined),
-          ...pair.weeklyFieldOrigins,
-        },
-      }
-    : remaining;
+  return pair ? withPriority(remaining, pair) : remaining;
+};
+
+const incomingSnapshotPriority = (conflict: EntityConflict): PriorityPair | undefined => {
+  if (
+    conflict.entityType !== 'TASK' ||
+    !conflict.localOps.every(isTaskUpdate) ||
+    !conflict.remoteOps.every(isTaskUpdate)
+  ) {
+    return undefined;
+  }
+  return bestPriority(
+    conflict.remoteOps.filter((op) => op.actionType === ActionType.TASK_SHARED_UPDATE),
+  )?.pair;
+};
+
+/** A whole-task local winner still takes a stronger incoming priority revision. */
+export const taskSnapshotWithIncomingPriority = (
+  conflict: EntityConflict,
+  entity: unknown,
+): unknown => {
+  const pair = incomingSnapshotPriority(conflict);
+  if (!pair || !entity || typeof entity !== 'object') return entity;
+  const task = entity as Partial<Task>;
+  return comparePriorityOrigins(
+    pair.weeklyFieldOrigins.priority,
+    task.weeklyFieldOrigins?.priority ?? null,
+  ) > 0
+    ? withPriority(entity as Record<string, unknown>, pair)
+    : entity;
+};
+
+export const carriesIncomingSnapshotPriority = (
+  conflict: EntityConflict,
+  localWinOp: Operation,
+): boolean => {
+  if (
+    !isLwwUpdatePayload(localWinOp.payload) ||
+    localWinOp.payload.lwwUpdateMode !== 'replace'
+  ) {
+    return false;
+  }
+  const incoming = incomingSnapshotPriority(conflict);
+  const data = localWinOp.payload.actionPayload;
+  return !!incoming && isPriorityPair(data) && samePriority(incoming, data);
 };
 
 export const isPriorityOnlyConflictPatch = (fields: Record<string, unknown>): boolean =>

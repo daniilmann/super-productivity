@@ -45,6 +45,7 @@ import { ConflictBulkPreservationService } from './conflict-bulk-preservation.se
 import { ConflictEntityStateService } from './conflict-entity-state.service';
 import { ConflictRecreationOpsService } from './conflict-recreation-ops.service';
 import { ConflictLocalWinOpsService } from './conflict-local-win-ops.service';
+import { carriesIncomingSnapshotPriority } from './weekly-priority-conflict';
 import { ConflictResolutionNotifierService } from './conflict-resolution-notifier.service';
 import { ConflictDetectionService } from './conflict-detection.service';
 import { createLWWUpdateOp, mergeAndIncrementClocks } from './lww-update-op.util';
@@ -418,6 +419,12 @@ export class ConflictResolutionService {
     )) {
       compensatedRemoteOps.set(remoteOp.id, remoteOp);
       compensationOpIdsToApply.add(localWinOpId);
+    }
+
+    for (const { conflict, localWinOp } of resolutions) {
+      if (localWinOp && carriesIncomingSnapshotPriority(conflict, localWinOp)) {
+        compensationOpIdsToApply.add(localWinOp.id);
+      }
     }
 
     const newLocalWinOpsById = new Map(newLocalWinOps.map((op) => [op.id, op]));
