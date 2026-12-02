@@ -1,13 +1,20 @@
 import { EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import type { WeeklyIframeMethods } from '@super-productivity/plugin-api';
+import type {
+  WeeklyDraftSaveMethod,
+  WeeklyIframeMethods,
+} from '@super-productivity/plugin-api';
+import { of } from 'rxjs';
 import { DataInitService } from '../core/data-init/data-init.service';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
+import { SyncWrapperService } from '../imex/sync/sync-wrapper.service';
+import type { SyncStatusChangePayload } from '../op-log/sync-providers/provider-manager.service';
 import type { PluginBaseCfg, PluginManifest } from './plugin-api.model';
 import { PluginBridgeService } from './plugin-bridge.service';
 import { PluginCleanupService } from './plugin-cleanup.service';
 import { PluginRunner } from './plugin-runner';
 import { PluginSecurityService } from './plugin-security';
+import { WeeklyTaskSaveState } from './save-confirmation/weekly-task-save-state';
 import { buildPluginIframeHtml, handlePluginMessage } from './util/plugin-iframe.util';
 import { WeeklyTaskCommandRegistry } from './weekly-task-command-registry';
 import { matches, mount, unmount } from './weekly-task-document';
@@ -35,9 +42,10 @@ const pluginCode = `
     context.runWeeklyIntent({ mode: request.mode, intent: request.intent }, run => run()));
 `;
 const indexHtml = '<!doctype html><script>window.weeklyApi = PluginAPI;</script>';
+type MountedWeeklyApi = WeeklyIframeMethods & WeeklyDraftSaveMethod;
 
 export const withWeeklyDocument = async <T>(
-  use: (api: WeeklyIframeMethods) => Promise<T>,
+  use: (api: MountedWeeklyApi) => Promise<T>,
 ): Promise<T> => {
   const scope = createWeeklyTaskPluginTestInjector(
     TestBed.inject(EnvironmentInjector),
@@ -47,8 +55,15 @@ export const withWeeklyDocument = async <T>(
       PluginCleanupService,
       PluginSecurityService,
       { provide: DataInitService, useValue: {} },
+      {
+        provide: SyncWrapperService,
+        useValue: {
+          syncState$: of<SyncStatusChangePayload>('IN_SYNC'),
+        } satisfies Pick<SyncWrapperService, 'syncState$'>,
+      },
       WeeklyTaskService,
       WeeklyTaskCommandRegistry,
+      WeeklyTaskSaveState,
     ],
   );
   const iframe = document.createElement('iframe');
@@ -92,7 +107,7 @@ export const withWeeklyDocument = async <T>(
       iframe.srcdoc = buildPluginIframeHtml(config);
       document.body.append(iframe);
       await loaded;
-      const child: (Window & { weeklyApi?: WeeklyIframeMethods }) | null =
+      const child: (Window & { weeklyApi?: MountedWeeklyApi }) | null =
         iframe.contentWindow;
       if (!child?.weeklyApi) throw new Error('Expected the mounted weekly task API');
       return await use(child.weeklyApi);
