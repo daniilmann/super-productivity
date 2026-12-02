@@ -3,6 +3,9 @@ import { Store } from '@ngrx/store';
 import { deepEqual } from '@sp/sync-core';
 import type {
   AcceptedRef,
+  WeeklySaveApplication,
+  WeeklySaveAttempt,
+  WeeklySaveCandidate,
   WeeklyTaskSaveState as SaveState,
 } from '@super-productivity/plugin-api';
 import { combineLatest, firstValueFrom } from 'rxjs';
@@ -33,6 +36,7 @@ import { WeeklyOpsFreshness } from '../../op-log/persistence/weekly-ops-freshnes
 import { LockService } from '../../op-log/sync/lock.service';
 import { IS_ONLINE$ } from '../../util/is-online.token';
 import { WEEKLY_TASK_PLUGIN_ID } from '../weekly-task-message';
+import { runWeeklySaveApplication } from './weekly-save-application';
 
 export type WeeklyTaskSaveStateResult = SaveState;
 
@@ -51,6 +55,38 @@ type Evidence = {
   proof?: WeeklyExactUpload;
 };
 
+export interface WeeklySaveEvidence {
+  readonly basis: Evidence['basis'];
+  readonly requestId: string;
+  readonly opId: string;
+  readonly clientId: string;
+  readonly resultId: string;
+  readonly outcomeSha256: string;
+}
+
+export type PublishWeeklySaveState = (
+  result: SaveState,
+  proof?: WeeklySaveEvidence,
+) => void;
+
+interface SavePublication {
+  readonly evidence: WeeklySaveEvidence;
+  readonly signal: AbortSignal;
+}
+
+const publicationEvidence = (
+  ref: Ref,
+  evidence?: Evidence,
+): WeeklySaveEvidence | undefined =>
+  evidence?.proof && {
+    basis: evidence.basis,
+    requestId: evidence.outcome.requestId,
+    opId: evidence.proof.opId,
+    clientId: evidence.proof.clientId,
+    resultId: ref.resultId,
+    outcomeSha256: evidence.proof.outcomeSha256,
+  };
+
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskSaveState {
   private readonly _client = inject(ClientIdService);
@@ -65,7 +101,7 @@ export class WeeklyTaskSaveState {
   async read(
     ref: Ref,
     isCurrent: () => boolean,
-    respond?: (result: SaveState) => void,
+    respond?: PublishWeeklySaveState,
   ): Promise<SaveState> {
     const [online, status] = await firstValueFrom(
       combineLatest([this._online, this._syncState]),
@@ -73,10 +109,10 @@ export class WeeklyTaskSaveState {
     const sync = !online ? 'offline' : status === 'ERROR' ? 'error' : 'ok';
     const unknown: SaveState = { state: 'unknown', sync };
     let published = false;
-    const publish = (result: SaveState): SaveState => {
+    const publish = (result: SaveState, proof?: WeeklySaveEvidence): SaveState => {
       if (published || !isCurrent()) return unknown;
       published = true;
-      respond?.(result);
+      respond?.(result, proof);
       return result;
     };
     try {
@@ -86,8 +122,12 @@ export class WeeklyTaskSaveState {
         if (!isCurrent() || !hasBarrier()) return publish(unknown);
         return this._locks.request(LOCK_NAMES.TASK_ARCHIVE, async () => {
           if (!isCurrent() || !hasBarrier()) return publish(unknown);
-          const evidence = await this._readEvidence(ref);
-          return publish({ ...this._result(ref, evidence), sync });
+          const evidence = await this._readEvidence(ref, isCurrent);
+          const result = this._result(ref, evidence);
+          return publish(
+            { ...result, sync },
+            result.state === 'saved' ? publicationEvidence(ref, evidence) : undefined,
+          );
         });
       });
     } catch {
@@ -95,17 +135,57 @@ export class WeeklyTaskSaveState {
     }
   }
 
-  private async _readEvidence(ref: Ref): Promise<Evidence | undefined> {
+  apply(
+    ref: Ref,
+    candidate: WeeklySaveCandidate,
+    attempt: WeeklySaveAttempt,
+    isCurrent: () => boolean,
+    publication?: SavePublication,
+  ): Promise<WeeklySaveApplication> {
     const basis = this._freshness.installedBasis;
-    const [clientId, entry, lastSeq, prunedThrough, rawRebuild] = await Promise.all([
-      this._client.loadCommittedClientId(),
+    return runWeeklySaveApplication({
+      candidate,
+      attempt,
+      isDocumentCurrent: isCurrent,
+      documentSignal: publication?.signal,
+      locks: this._locks,
+      readComparison: async (isLive) => {
+        const evidence = await this._readEvidence(ref, isLive);
+        const proof = publicationEvidence(ref, evidence);
+        const published = publication?.evidence;
+        const isExact =
+          proof &&
+          evidence?.basis === basis &&
+          (!published || (published.basis === basis && deepEqual(published, proof)));
+        return () => {
+          if (!isExact) return 'unknown';
+          const current = this._result(ref, evidence);
+          if (current.state === 'superseded') return 'superseded';
+          return current.state === 'saved' &&
+            current.resultId === candidate.resultId &&
+            current.savedAt === candidate.savedAt
+            ? 'saved'
+            : 'unknown';
+        };
+      },
+    });
+  }
+
+  private async _readEvidence(
+    ref: Ref,
+    isCurrent: () => boolean,
+  ): Promise<Evidence | undefined> {
+    const basis = this._freshness.installedBasis;
+    const clientId = await this._client.loadCommittedClientId();
+    if (!isCurrent() || !clientId) return undefined;
+    const [entry, lastSeq, prunedThrough, rawRebuild] = await Promise.all([
       this._log.getOpById(ref.opId),
       this._log.getLastSeq(),
       this._log.getPrunedThrough(),
       this._log.isRawRebuildIncomplete(),
     ]);
     if (
-      !clientId ||
+      !isCurrent() ||
       !entry ||
       rawRebuild ||
       entry.source !== 'local' ||
@@ -130,6 +210,7 @@ export class WeeklyTaskSaveState {
       readRestoreArchives(this._archive),
       this._log.readWeeklyExactUpload(ref.opId),
     ]);
+    if (!isCurrent()) return undefined;
     const archived =
       Object.hasOwn(archives.young.entities, outcome.taskId) ||
       Object.hasOwn(archives.old.entities, outcome.taskId);

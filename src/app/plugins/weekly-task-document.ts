@@ -1,10 +1,12 @@
+import { deepEqual } from '@sp/sync-core';
 import { PluginIframeMessageType } from '@super-productivity/plugin-api';
 import type {
   AcceptedRef,
   WeeklyIntentReply,
-  WeeklyTaskSaveState,
+  WeeklySaveCandidate,
 } from '@super-productivity/plugin-api';
 import { createEquals } from 'typia';
+import type { WeeklySaveEvidence } from './save-confirmation/weekly-task-save-state';
 import { readWeeklyIntentRequest } from './weekly-task-command-registry';
 import { registerDocumentApi, type Registration } from './weekly-task-document-bootstrap';
 import { weeklyMessageError } from './weekly-task-message';
@@ -24,11 +26,21 @@ const isAcceptedRef = createEquals<AcceptedRef['ref']>();
 const isIntentReply = createEquals<WeeklyIntentReply>();
 
 type FrameWindow = Window & typeof globalThis;
+type SavePublication = {
+  callId: number;
+  ref: AcceptedRef['ref'];
+  candidate: WeeklySaveCandidate;
+  evidence: WeeklySaveEvidence;
+  permit: object;
+};
 type Connection = {
   source: FrameWindow;
   binding: string;
   port: MessagePort;
   isLive: () => boolean;
+  saveCallId: number;
+  savePublication?: SavePublication;
+  saveLifetime?: AbortController;
 };
 
 const connections = new WeakMap<PluginIframeConfig, Connection>();
@@ -81,13 +93,21 @@ export const mount = (
       iframe.contentDocument === document &&
       iframe.contentWindow === source &&
       document.defaultView === source;
-    const connection = { source, binding, port: channel.port1, isLive };
+    const connection: Connection = {
+      source,
+      binding,
+      port: channel.port1,
+      isLive,
+      saveCallId: 0,
+    };
     const revoke = (): void => {
       if (connections.get(config) !== connection) return;
       connections.delete(config);
       cleanups.delete(listener);
       iframe.removeEventListener('load', onLoad);
       channel.port1.close();
+      connection.savePublication = undefined;
+      connection.saveLifetime?.abort();
     };
     const onLoad = (): void => {
       if (!isLive()) revoke();
@@ -97,7 +117,13 @@ export const mount = (
     connections.set(config, connection);
     cleanups.set(listener, revoke);
     iframe.addEventListener('load', onLoad);
-    return { binding, port: channel.port2, revoke };
+    return {
+      binding,
+      port: channel.port2,
+      revoke,
+      applySave: (callId, candidate, attempt) =>
+        applyDocumentSave(config, connection, callId, candidate, attempt),
+    };
   };
   cleanups.set(listener, revokeRegistration);
   Object.defineProperty(window, key, { configurable: true, value: register });
@@ -174,6 +200,32 @@ const getBoundMethods = (
     config.manifest,
   ));
 
+const applyDocumentSave = async (
+  config: PluginIframeConfig,
+  connection: Connection,
+  ...[callId, candidate, attempt]: Parameters<Registration['applySave']>
+): ReturnType<Registration['applySave']> => {
+  if (!connection.isLive()) return { state: 'unknown', reason: 'inactive' };
+  const { savePublication, saveLifetime } = connection;
+  if (
+    !savePublication ||
+    !saveLifetime ||
+    savePublication.callId !== callId ||
+    !deepEqual(candidate, savePublication.candidate)
+  ) {
+    return { state: 'unknown', reason: 'proof' };
+  }
+  connection.savePublication = undefined;
+  return getBoundMethods(config).applyWeeklyTaskSave(
+    savePublication.ref,
+    savePublication.candidate,
+    attempt,
+    savePublication.permit,
+    savePublication.evidence,
+    saveLifetime.signal,
+  );
+};
+
 const dispatchLegacySaveState = async (
   event: MessageEvent<unknown>,
   config: PluginIframeConfig,
@@ -215,14 +267,25 @@ const dispatchRead = async (
   const { callId, args } = data;
   if (typeof callId !== 'number' || !Number.isSafeInteger(callId) || callId <= 0) return;
   const isLive = (): boolean => connection.isLive() && isCurrent();
-  const respond = (response: { result: unknown } | { error: string }): void => {
+  const overview = data.method === WEEKLY_TASK_OVERVIEW_METHOD;
+  const respond = (
+    response: { result: unknown } | { error: string },
+    publication?: SavePublication,
+  ): void => {
     const type =
       'result' in response
         ? PluginIframeMessageType.API_RESPONSE
         : PluginIframeMessageType.API_ERROR;
-    if (isLive()) connection.port.postMessage({ type, callId, ...response });
+    if (!isLive()) return;
+    connection.port.postMessage({ type, callId, ...response });
+    if (!overview && callId > connection.saveCallId) {
+      const previous = connection.saveLifetime;
+      connection.saveCallId = callId;
+      connection.savePublication = publication;
+      connection.saveLifetime = publication ? new AbortController() : undefined;
+      previous?.abort();
+    }
   };
-  const overview = data.method === WEEKLY_TASK_OVERVIEW_METHOD;
   const inputError = overview ? 'invalidQuery' : 'invalidInput';
   if (
     Object.getPrototypeOf(data) !== Object.prototype ||
@@ -253,8 +316,13 @@ const dispatchRead = async (
       await getBoundMethods(config).getWeeklyTaskSaveState(
         arg,
         permit,
-        (result: WeeklyTaskSaveState) => {
-          respond({ result });
+        (result, evidence) => {
+          respond(
+            { result },
+            result.state === 'saved' && evidence
+              ? { callId, ref: arg, candidate: result, evidence, permit }
+              : undefined,
+          );
         },
       );
     }
@@ -334,6 +402,7 @@ export const dispatchDocumentMessage = (
       case WEEKLY_SAVE_METHOD:
         return dispatchRead(event, config, data, isCurrent);
       case 'applyWeeklyTaskCommand':
+      case 'applyWeeklyTaskSave':
         return Promise.resolve();
     }
   }

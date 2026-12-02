@@ -3,6 +3,9 @@ import type {
   AcceptedRef,
   WeeklyIntentRequest,
   WeeklyPluginMethods,
+  WeeklySaveApplication,
+  WeeklySaveAttempt,
+  WeeklySaveCandidate,
   WeeklyTaskSaveState as SaveState,
   WeeklyTaskOverview,
   WeeklyTaskOverviewQuery,
@@ -10,7 +13,11 @@ import type {
 import { canonicalWeeklyJson } from '../features/tasks/weekly-planning/weekly-command-receipt';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
 import { bindSaveState } from './save-confirmation/save-state.service';
-import { WeeklyTaskSaveState } from './save-confirmation/weekly-task-save-state';
+import {
+  WeeklyTaskSaveState,
+  type PublishWeeklySaveState,
+  type WeeklySaveEvidence,
+} from './save-confirmation/weekly-task-save-state';
 import {
   readWeeklyIntentRequest,
   WeeklyTaskCommandRegistry,
@@ -36,8 +43,16 @@ type ForkTaskMethods = {
   getWeeklyTaskSaveState: (
     ref: AcceptedRef['ref'],
     permit?: object,
-    respond?: (result: SaveState) => void,
+    respond?: PublishWeeklySaveState,
   ) => Promise<SaveState>;
+  applyWeeklyTaskSave: (
+    ref: AcceptedRef['ref'],
+    candidate: WeeklySaveCandidate,
+    attempt: WeeklySaveAttempt,
+    permit: object,
+    evidence: WeeklySaveEvidence,
+    signal: AbortSignal,
+  ) => Promise<WeeklySaveApplication>;
   getSyncedDataSaveState: ReturnType<typeof bindSaveState>;
   getWeeklyTaskOverview: (
     query?: WeeklyTaskOverviewQuery,
@@ -137,5 +152,9 @@ export const createForkTaskMethods = (
     },
     getWeeklyTaskSaveState: async (ref, permit, respond) =>
       injector.get(WeeklyTaskSaveState).read(ref, requireReadPermit(permit), respond),
+    applyWeeklyTaskSave: async (ref, candidate, attempt, permit, evidence, signal) =>
+      injector
+        .get(WeeklyTaskSaveState)
+        .apply(ref, candidate, attempt, requireReadPermit(permit), { evidence, signal }),
   };
 };

@@ -1,9 +1,19 @@
-import type { WeeklyIframeMethods } from '@super-productivity/plugin-api';
+import type {
+  ApplyWeeklyTaskSave,
+  WeeklyDraftSaveMethod,
+  WeeklyIframeMethods,
+  WeeklySaveCandidate,
+  WeeklyTaskSaveState,
+} from '@super-productivity/plugin-api';
 
 export type Registration = {
   binding: string;
   port: MessagePort;
   revoke: () => void;
+  applySave: (
+    callId: number,
+    ...args: Parameters<ApplyWeeklyTaskSave>
+  ) => ReturnType<ApplyWeeklyTaskSave>;
 };
 
 // Serialized into srcdoc. All runtime dependencies are local to the child realm
@@ -21,7 +31,7 @@ export const registerDocumentApi = (
     MESSAGE_RESPONSE: string;
     MESSAGE_ERROR: string;
   },
-): Partial<WeeklyIframeMethods> => {
+): Partial<WeeklyIframeMethods & WeeklyDraftSaveMethod> => {
   type Finish = (reply?: { result: unknown } | { error: string }) => void;
   type Reply = {
     type: string;
@@ -37,8 +47,9 @@ export const registerDocumentApi = (
   const registration = register?.(document, window);
   if (!registration) return {};
 
-  const { port, binding, revoke } = registration;
+  const { port, binding, revoke, applySave } = registration;
   const pending = new Map<number | string, Finish>();
+  const candidates = new WeakMap<WeeklySaveCandidate, number>();
   let nextCallId = 0;
   let closed = false;
   port.addEventListener('message', (event: MessageEvent<Reply>) => {
@@ -118,14 +129,41 @@ export const registerDocumentApi = (
     method: string,
     arg: unknown,
     sendError: string,
+    onResult?: (result: Result, callId: number) => void,
   ): Promise<Result> => {
     const callId = ++nextCallId;
-    return send(callId, { type: types.API_CALL, callId, method, args: [arg] }, sendError);
+    const response = send<Result>(
+      callId,
+      { type: types.API_CALL, callId, method, args: [arg] },
+      sendError,
+    );
+    return onResult
+      ? response.then((result) => {
+          if (!closed) onResult(result, callId);
+          return result;
+        })
+      : response;
   };
   return {
     getWeeklyTaskOverview: (query = {}) =>
       read('getWeeklyTaskOverview', query, 'invalidQuery'),
-    getWeeklyTaskSaveState: (ref) => read('getWeeklyTaskSaveState', ref, 'invalidInput'),
+    getWeeklyTaskSaveState: (ref) =>
+      read<WeeklyTaskSaveState>(
+        'getWeeklyTaskSaveState',
+        ref,
+        'invalidInput',
+        (result, callId) => {
+          if (result.state === 'saved') candidates.set(result, callId);
+        },
+      ),
+    applyWeeklyTaskSave: (candidate, attempt) => {
+      if (closed) return Promise.resolve({ state: 'unknown', reason: 'inactive' });
+      const callId = candidates.get(candidate);
+      if (callId === undefined)
+        return Promise.resolve({ state: 'unknown', reason: 'proof' });
+      candidates.delete(candidate);
+      return applySave(callId, candidate, attempt);
+    },
     sendWeeklyTaskIntent: (request, messageId) => {
       if (typeof messageId !== 'string' || !messageId.trim() || messageId.length > 256) {
         return Promise.reject(new Error('invalidInput'));

@@ -167,9 +167,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/project-batch-task-ids.ts` — shared deletion projection, temporary ID resolution and project membership checks for project batches.
 - `src/app/plugins/batch-dispatcher.ts` — public batch validation, create IDs and dispatch with the caller's write admission.
 - `src/app/plugins/legacy-task-projection.ts` — shared task, patch and state projection for plugin reads and lifecycle hooks.
-- `src/app/plugins/{weekly-task-document,weekly-task-document-bootstrap,weekly-task-message,weekly-task-port}.ts` — mounted document registration, weekly reads and contextual intents, and the legacy save-state adapter.
+- `src/app/plugins/{weekly-task-document,weekly-task-document-bootstrap,weekly-task-message,weekly-task-port}.ts` — mounted document registration, weekly reads and contextual intents, one-use application of the latest save candidate, and the legacy save-state adapter.
 - `src/app/plugins/weekly-task-document.fork.spec.ts` — two plans and subsequent reconciliation over a mounted document port and runner.
 - `src/app/plugins/save-confirmation/weekly-task-save-state.ts` — current task save candidate from an exact upload and the installed projection.
+- `src/app/plugins/save-confirmation/weekly-save-application.ts` — application deadline, live form and document checks, and synchronous draft admission under both locks.
 - `src/app/features/tasks/weekly-planning/weekly-shared-barrier.ts` — shared browser or packaged Electron barrier for weekly writes and proof reads.
 - `src/app/plugins/weekly-task-command-registry.ts` — reserve weekly intents before the runner queue and reconcile against local OPS.
 - `src/app/plugins/weekly-task-command-registry.fork.spec.ts` — joining a queued weekly command and recovering its accepted reference.
