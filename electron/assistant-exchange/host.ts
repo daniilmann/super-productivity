@@ -25,6 +25,7 @@ import {
 } from './credential-setup';
 import type { AssistantCredentialSetup } from './credential-setup';
 import type { AssistantDraftStore } from './draft-channel';
+import type { ReadAssistantSource } from './dialogue-provenance';
 import type { AssistantMeasurementSnapshot } from './measurement-model';
 import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
 
@@ -39,6 +40,7 @@ interface AssistantDialogueContext {
     runtime?: AssistantRuntime;
     getTrustBinding?: () => string | undefined;
     recover?: (krRef: string) => ReturnType<AssistantC1Api['recoverMeasurements']>;
+    readSource?: ReadAssistantSource;
     transferRef?: (
       krRef: string,
       snapshot: AssistantMeasurementSnapshot,
@@ -51,6 +53,11 @@ interface AssistantWindowLifetime {
   signal: AbortSignal;
   onClosed: () => void;
 }
+
+const getRuntimeReadSource = (
+  runtime: AssistantRuntime | undefined,
+): ReadAssistantSource | undefined =>
+  runtime && 'readSource' in runtime ? runtime.readSource : undefined;
 
 interface AssistantWindowDraft {
   parent: BrowserWindow;
@@ -228,7 +235,7 @@ export const createAssistantExchange = (
         : undefined;
     const drafts = createC1Drafts({
       dialogue,
-      readSource: runtime && 'readSource' in runtime ? runtime.readSource : undefined,
+      readSource: verifiedDocument?.readSource ?? getRuntimeReadSource(runtime),
       transferRef: verifiedDocument?.transferRef,
       scope,
       krRef,

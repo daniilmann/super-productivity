@@ -3,7 +3,7 @@ import type {
   OperationSyncCapable,
   SyncOperation,
 } from '../op-log/sync-providers/provider.interface';
-import { readPositionedKrOps } from './assistant-kr-contiguous-read';
+import { isKrInitialImport, readPositionedKrOps } from './assistant-kr-contiguous-read';
 import { isUuid } from './assistant-kr-journal-projection';
 import { krWirePosition, verifyKrInitialStock } from './assistant-kr-readback-format';
 import type {
@@ -19,6 +19,45 @@ import {
 } from './assistant-kr-stock-read';
 
 type Download = Pick<OperationSyncCapable, 'downloadOps'>;
+
+export const readKrGenesis = async (
+  provider: Download,
+  line: KrReadbackLine,
+  initial: KrInitialStock,
+  decrypt: (ops: SyncOperation[]) => Promise<SyncOperation[]>,
+  isCurrent: () => boolean,
+): Promise<boolean> => {
+  if (initial.kind !== 'clean-pairing' || !isCurrent()) return false;
+  const page = await provider.downloadOps(0, undefined, 1);
+  const row = page.ops[0];
+  const expectsMore = page.latestSeq > 1;
+  if (
+    !isCurrent() ||
+    page.gapDetected ||
+    page.ops.length !== 1 ||
+    !Number.isSafeInteger(page.latestSeq) ||
+    page.latestSeq < 1 ||
+    page.hasMore !== expectsMore ||
+    row.serverSeq !== 1 ||
+    !isKrInitialImport(row.op)
+  )
+    return false;
+  const position = await krWirePosition(row);
+  if (!isCurrent()) return false;
+  const op = (await decrypt([row.op])).at(0);
+  return (
+    isCurrent() &&
+    op?.id === position.opId &&
+    op.isPayloadEncrypted === false &&
+    (await verifyKrInitialStock(
+      initial,
+      line,
+      position,
+      await readKrStockValues(initialPluginData(op.payload)),
+    )) &&
+    isCurrent()
+  );
+};
 
 export interface KrOwnPageCheck {
   readonly opIds: ReadonlySet<string>;

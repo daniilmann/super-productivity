@@ -1,11 +1,13 @@
 import { app, powerMonitor, protocol } from 'electron';
 import type { BrowserWindow, WebContents } from 'electron';
+import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
 import { getIsLocked, getIsQuiting } from '../shared-state';
 import { getPinnedAssistantRecipient, isSameAssistantScope } from './consent-broker';
 import type { AssistantScope } from './consent-broker';
 import { canOpenAssistant } from './host';
 import type { AssistantExchange } from './host';
 import { createKrHostChannel } from './kr-host-channel';
+import { captureKrReadAuthority } from './kr-read-authority';
 import type { KrLine } from './kr-host-protocol';
 import { jcs, sha256 } from './kr-format';
 import type { KrAttestation } from './kr-pair';
@@ -35,6 +37,7 @@ export interface AssistantKrBinding {
 export interface AssistantProfilePort {
   getActiveScope: () => Readonly<AssistantScope> | undefined;
   getKrBinding?: () => AssistantKrBinding | undefined;
+  getKrReadAuthority?: () => KrReadAuthorityCapture | undefined;
   // Notify synchronously on every change (including removal or reactivation).
   onScopeChanged: (invalidate: () => void) => () => void;
   // The trusted profile supplies its durable, owner-confirmed wipe boundary.
@@ -191,11 +194,14 @@ const createAssistantPluginLoader = (
         return false;
       }
       const assets = readAssistantPluginAssets(zip);
+      const binding = readKrBinding(scope, profile.getKrBinding);
+      const bindingBytes = binding && jcs(binding);
+      const documentScope = binding ? { ...scope, lineId: binding.line.lineId } : scope;
       const throughGeneration = profile.getDraftWipeThroughGeneration?.({ ...scope });
       const document = createAssistantPluginDocument(
         parent,
         assets,
-        scope,
+        documentScope,
         getScope,
         revoke,
         throughGeneration,
@@ -204,8 +210,12 @@ const createAssistantPluginLoader = (
       const getLiveScope = (): AssistantScope | undefined =>
         document.isLive() ? getScope() : undefined;
       if (await document.verify()) {
-        const binding = readKrBinding(scope, profile.getKrBinding);
-        const bindingBytes = binding && jcs(binding);
+        const readAuthority = (): KrReadAuthorityCapture | undefined =>
+          binding && captureKrReadAuthority(binding.line, profile.getKrReadAuthority);
+        const authority = readAuthority();
+        const authorityBytes = authority && jcs(authority);
+        const authorityDeadline =
+          authority && performance.now() + Math.max(0, authority.until - Date.now());
         const zipSha256 = sha256(zip);
         const digestTrustBinding = (current?: AssistantKrBinding): string | undefined => {
           const recipient = kr && getPinnedAssistantRecipient(kr.runtime.getRecipient);
@@ -221,18 +231,25 @@ const createAssistantPluginLoader = (
             ? trustBinding
             : undefined;
         let krRevoked = false;
-        const isKrLive = (): boolean => {
+        const bindingIsCurrent = (): boolean => {
           const current = readKrBinding(scope, profile.getKrBinding);
+          const currentAuthority = readAuthority();
           return (
-            !krRevoked &&
             !!getLiveScope() &&
             (!trustBinding || !!getTrustBinding()) &&
             !!current &&
-            jcs(current) === bindingBytes
+            jcs(current) === bindingBytes &&
+            (authorityDeadline === undefined || performance.now() < authorityDeadline) &&
+            (currentAuthority && jcs(currentAuthority)) === authorityBytes
           );
+        };
+        const isKrLive = (): boolean => {
+          krRevoked ||= !bindingIsCurrent();
+          return !krRevoked;
         };
         const key = binding && kr?.attestation(binding);
         let runtime: AssistantRuntime | undefined;
+        let readSource: ReturnType<typeof createKrSession>['readSource'] | undefined;
         let recover: ReturnType<typeof createKrSession>['recover'] | undefined;
         let transferRef: ReturnType<typeof createKrSession>['transferRef'] | undefined;
         if (binding && isKrLive()) {
@@ -241,6 +258,7 @@ const createAssistantPluginLoader = (
             parentFrame,
             binding.line,
             isKrLive,
+            authority,
           );
           const krSession = createKrSession(
             binding.line,
@@ -256,6 +274,7 @@ const createAssistantPluginLoader = (
           };
           document.setKrHost((request) => krSession.exit(request));
           recover = krSession.recover;
+          readSource = krSession.readSource;
           transferRef = krSession.transferRef;
           if (key && kr && trustBinding) {
             runtime = {
@@ -264,10 +283,10 @@ const createAssistantPluginLoader = (
               readSource: krSession.readSource,
               registerOffered: krSession.registerOffered,
             };
-            trustTimer = setInterval(() => {
-              if (!getTrustBinding()) revoke();
-            }, 250);
           }
+          trustTimer = setInterval(() => {
+            if (!bindingIsCurrent()) revoke();
+          }, 250);
         }
         const opened = await exchange.open(
           parent,
@@ -279,6 +298,7 @@ const createAssistantPluginLoader = (
               runtime,
               getTrustBinding: runtime && getTrustBinding,
               recover,
+              readSource,
               transferRef,
               revokeKr: closeKr,
             },

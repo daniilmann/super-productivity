@@ -1,12 +1,18 @@
 import type { AssistantMeasurementSnapshot } from '../../../electron/assistant-exchange/measurement-package';
 import type {
+  KrAppend,
   KrTarget,
   KrWirePair,
 } from '../../../electron/assistant-exchange/kr-host-protocol';
 import { ActionType, OpType } from '../op-log/core/operation.types';
 import type { AssistantPluginOperation } from '../op-log/persistence/assistant-journal.types';
 import type { KrRecord } from '../../../electron/assistant-exchange/kr-document';
-import { decodePersistedGzipBytes, SENTINEL } from './util/plugin-data-codec';
+import { MAX_PLUGIN_DATA_SIZE } from './plugin-persistence.model';
+import {
+  decodePersistedGzipBytes,
+  encodeForPersist,
+  SENTINEL,
+} from './util/plugin-data-codec';
 
 export const OFFERED = 'assistant-offered:';
 const DECISION = 'assistant-decision:';
@@ -43,6 +49,22 @@ export const readJournalHead = (
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 export const decodeExact = async (raw: string): Promise<string> =>
   raw.startsWith(SENTINEL) ? utf8.decode(await decodePersistedGzipBytes(raw)) : raw;
+
+export const prepareKrJournalAppend = async (
+  { insert, parents }: KrAppend,
+  before: string | undefined,
+): Promise<string | undefined> => {
+  if (
+    !isJournalKey(insert.key) ||
+    new Blob([insert.value]).size > MAX_PLUGIN_DATA_SIZE ||
+    parents.length > 2 ||
+    parents.some(({ key }) => !isJournalKey(key)) ||
+    (before !== undefined && (await decodeExact(before)) !== insert.value)
+  ) {
+    return undefined;
+  }
+  return before ?? encodeForPersist(insert.value);
+};
 
 export const readKrSnapshot = async (
   krRef: string,
@@ -93,6 +115,7 @@ export const readKrJournal = async (
   rawByKey: (key: string) => string | undefined,
   isCurrent: (exact: ReadonlyMap<string, string | undefined>) => boolean,
 ): Promise<KrRecord[] | undefined> => {
+  if (!isUuid(proposalId)) return undefined;
   const records: KrRecord[] = [];
   const inspected = new Map<string, string | undefined>();
   let key = OFFERED + proposalId;

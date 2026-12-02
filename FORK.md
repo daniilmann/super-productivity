@@ -238,8 +238,11 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - A stock `SYNC_IMPORT` at position 1 requires the independently held clean-pairing
   anchor. It commits to the source position and empty protected inventory. Gaps, missing
   keys, unknown protected effects and later full-state boundaries leave readback
-  unconfirmed. Pinned Telos supports clean genesis. B3 supplies `KR_READ_AUTHORITY`
-  and native publication and revocation. `bindKrLiveCut` maps SQL coordinates to the
+  unconfirmed. The verified C1 loader captures the independent public anchor from
+  `AssistantProfilePort.getKrReadAuthority` and passes it through the existing
+  frame-bound KR host session. Angular checks the authenticated position 1 before
+  appending to the proposal journal. The originating receipt check uses the same
+  document-scoped authority for the full history. `bindKrLiveCut` maps SQL coordinates to the
   authenticated live cut and observed head. `KrOperatorTailPort` specifies the separate
   authorized native tail reader for B6. B3/B6 supply its verified capture or archive.
   The Angular specs cover stock pagination, exact canonical bytes, independent

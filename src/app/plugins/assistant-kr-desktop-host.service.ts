@@ -23,22 +23,21 @@ import {
   AssistantCommitHostService,
   AssistantCommitOwner,
 } from './assistant-commit-host.service';
+import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
 import {
   AssistantKrLinkProofService,
   KrLinkEvidence,
 } from './assistant-kr-link-proof.service';
 import { AssistantKrReadbackService } from './assistant-kr-readback.service';
-import { MAX_PLUGIN_DATA_SIZE } from './plugin-persistence.model';
+import type { KrReadAuthorityPort } from './assistant-kr-readback-ports';
+import { bindKrSessionAuthority } from './assistant-kr-session-authority';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import { upsertPluginUserData } from './store/plugin.actions';
 import { selectPluginUserDataFeatureState } from './store/plugin-user-data.reducer';
-import { encodeForPersist } from './util/plugin-data-codec';
 
 import {
-  decodeExact,
-  isJournalKey,
   localOperation,
-  isUuid,
+  prepareKrJournalAppend,
   readExactKrProjection,
   readKrJournal,
   readKrSnapshot,
@@ -51,6 +50,7 @@ const PREFIX = 'sp-telos:';
 interface DesktopSession {
   readonly id: string;
   readonly line: KrLine;
+  readonly authority: KrReadAuthorityPort;
   readonly proofs: Map<string, Admission>;
   readonly attempts: Map<string, ActiveAttempt>;
   readonly claimed: Set<string>;
@@ -77,6 +77,7 @@ export class AssistantKrDesktopHostService {
   private readonly _ordinary = inject(PluginUserPersistenceService);
   private readonly _commit = inject(AssistantCommitHostService);
   private readonly _proof = inject(AssistantKrLinkProofService);
+  private readonly _reader = inject(AssistantKrAuthenticatedReadService);
   private readonly _readback = inject(AssistantKrReadbackService);
   private readonly _capture = inject(OperationCaptureService);
   private readonly _hydration = inject(HydrationStateService);
@@ -108,24 +109,29 @@ export class AssistantKrDesktopHostService {
     if (command.operation === 'open') {
       this._close();
       this._opening = documentId;
-      const isCurrent = await this._proof.bind(command.line);
-      if (!isCurrent || this._opening !== documentId || Date.now() >= deadline)
-        return false;
+      const { line, authority } = command;
+      const bound = await this._proof.bind(line);
+      if (!bound || this._opening !== documentId || Date.now() >= deadline) return false;
       this._opening = undefined;
-      this._session = {
+      const session: DesktopSession = {
         id: documentId,
-        line: command.line,
+        line,
+        ...bindKrSessionAuthority(
+          line,
+          authority,
+          () => this._session === session && bound(),
+        ),
         proofs: new Map(),
         attempts: new Map(),
         claimed: new Set(),
         recovery: createKrRecoveryReader(
-          command.line,
+          line,
           this._entities,
           (entityId) => this._ordinary.hasPendingWrite(entityId),
           (queries, current) => this._commit.recover(queries, current),
         ),
-        isCurrent,
       };
+      this._session = session;
       return true;
     }
     if (command.operation === 'close' && this._opening === documentId)
@@ -148,8 +154,15 @@ export class AssistantKrDesktopHostService {
               (exact) => isLive() && this._matches(exact),
             )
           : undefined;
-      case 'journal':
-        return this._journal(command.proposalId, isLive);
+      case 'journal': {
+        if (!this._canRead()) return undefined;
+        const entities = this._entities();
+        return readKrJournal(
+          command.proposalId,
+          (key) => entities.find(({ id }) => id === PREFIX + key)?.data,
+          (exact) => isLive() && this._matches(exact),
+        );
+      }
       case 'recoveryCandidates':
         return session.recovery.candidates(
           command.krRef,
@@ -158,7 +171,7 @@ export class AssistantKrDesktopHostService {
       case 'recover':
         return session.recovery.recover(command, () => isLive() && this._canRead());
       case 'append':
-        return this._append(command.append, isLive);
+        return this._append(session, command.append, isLive);
       case 'links':
         return this._links(
           session,
@@ -203,6 +216,7 @@ export class AssistantKrDesktopHostService {
           isLive,
           (exact) => this._matches(exact),
           (key) => this._raw(key),
+          session.authority,
           publishStatus,
         );
     }
@@ -240,40 +254,22 @@ export class AssistantKrDesktopHostService {
     return this._entities().find(({ id }) => id === PREFIX + key)?.data;
   }
 
-  private async _journal(
-    proposalId: string,
-    isLive: () => boolean,
-  ): Promise<KrRecord[] | undefined> {
-    if (!this._canRead() || !isUuid(proposalId)) return undefined;
-    const entities = this._entities();
-    return readKrJournal(
-      proposalId,
-      (key) => entities.find(({ id }) => id === PREFIX + key)?.data,
-      (exact) => isLive() && this._matches(exact),
-    );
-  }
-
   private async _append(
-    { insert, parents, target }: KrAppend,
+    session: DesktopSession,
+    append: KrAppend,
     isLive: () => boolean,
   ): Promise<boolean> {
-    if (
-      !isJournalKey(insert.key) ||
-      new Blob([insert.value]).size > MAX_PLUGIN_DATA_SIZE ||
-      parents.length > 2 ||
-      parents.some(({ key }) => !isJournalKey(key))
-    ) {
-      return false;
-    }
-    const exact = await this._exact(target, parents);
-    if (!exact || !isLive()) return false;
+    const { insert, parents, target } = append;
     const before = this._raw(insert.key);
-    if (before !== undefined && (await decodeExact(before)) !== insert.value)
-      return false;
-    const wrapper = await encodeForPersist(insert.value);
+    const wrapper = await prepareKrJournalAppend(append, before);
+    if (wrapper === undefined || !isLive()) return false;
+    const exact = await this._exact(target, parents);
+    if (!exact) return false;
+    const admitted = await this._reader.admit(session.line, isLive, session.authority);
+    if (!admitted) return false;
     const written = await this._write.flushThenRunExclusive(() => {
       const expected = new Map(exact).set(insert.key, before);
-      if (!isLive() || !this._matches(expected)) return Promise.resolve(false);
+      if (!admitted() || !this._matches(expected)) return Promise.resolve(false);
       if (before === undefined) {
         this._store.dispatch(
           upsertPluginUserData({
@@ -286,7 +282,7 @@ export class AssistantKrDesktopHostService {
     if (!written) return false;
     await this._write.flushPendingWrites();
     this._upload.trigger();
-    return isLive() && this._canRead() && this._raw(insert.key) === (before ?? wrapper);
+    return isLive() && this._canRead() && this._raw(insert.key) === wrapper;
   }
 
   private async _links(
@@ -315,6 +311,7 @@ export class AssistantKrDesktopHostService {
         { entityId: PREFIX + decision.key, wrapper: decisionWrapper },
       ],
       isLive,
+      session.authority,
     );
     const offeredProof = evidence?.links.at(0);
     const decisionProof = evidence?.links.at(1);

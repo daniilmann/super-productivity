@@ -1,4 +1,4 @@
-import { inject, Injectable, InjectionToken } from '@angular/core';
+import { inject, Injectable } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
 import { distinctUntilChanged, map } from 'rxjs';
@@ -9,6 +9,10 @@ import { HydrationStateService } from '../op-log/apply/hydration-state.service';
 import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
 import { SyncProviderId } from '../op-log/sync-providers/provider.const';
 import { SyncProviderManager } from '../op-log/sync-providers/provider-manager.service';
+import type {
+  OperationSyncCapable,
+  SyncOperation,
+} from '../op-log/sync-providers/provider.interface';
 import { pinSuperSyncCursor } from '../op-log/sync-providers/super-sync/assistant-cursor-observation';
 import type { SuperSyncPrivateCfg } from '../op-log/sync-providers/super-sync/super-sync';
 import { WrappedProviderService } from '../op-log/sync-providers/wrapped-provider.service';
@@ -16,6 +20,7 @@ import { OperationEncryptionService } from '../op-log/sync/operation-encryption.
 import {
   hasSameKrHead,
   readAuthenticatedKrHistory,
+  readKrGenesis,
 } from './assistant-kr-authenticated-reader';
 import type { KrOwnPageCheck } from './assistant-kr-authenticated-reader';
 import type { PluginUserDataState } from './plugin-persistence.model';
@@ -27,10 +32,6 @@ import type {
 } from './assistant-kr-readback-ports';
 import { isKrStockId, readKrStockValues } from './assistant-kr-stock-read';
 import { selectPluginUserDataFeatureState } from './store/plugin-user-data.reducer';
-
-export const KR_READ_AUTHORITY = new InjectionToken<KrReadAuthorityPort>(
-  'Trusted KR read authority',
-);
 
 const matchesScope = (line: KrLine, config: SuperSyncPrivateCfg | null): boolean => {
   if (!config?.isEncryptionEnabled || config.accessToken.length > 8192) return false;
@@ -52,24 +53,22 @@ const matchesScope = (line: KrLine, config: SuperSyncPrivateCfg | null): boolean
   );
 };
 
-const matchesAuthority = (
-  scope: KrLine,
-  authority: KrReadAuthority | undefined,
-  ownWithoutPort: boolean,
-): boolean => {
-  if (!authority) return ownWithoutPort;
-  return (
-    !!authority.registryRevision &&
-    Number.isFinite(authority.until) &&
-    sameKrReadbackLine(scope, authority.scope) &&
-    scope.profileId === authority.scope.profileId &&
-    scope.generation === authority.scope.generation
-  );
-};
+const matchesAuthority = (scope: KrLine, authority: KrReadAuthority): boolean =>
+  !!authority.registryRevision &&
+  Date.now() < authority.until &&
+  sameKrReadbackLine(scope, authority.scope) &&
+  scope.profileId === authority.scope.profileId &&
+  scope.generation === authority.scope.generation;
+
+interface KrReadAccess {
+  readonly provider: OperationSyncCapable;
+  readonly authority: KrReadAuthority;
+  readonly isCurrent: () => boolean;
+  readonly decrypt: (page: SyncOperation[]) => Promise<SyncOperation[]>;
+}
 
 @Injectable({ providedIn: 'root' })
 export class AssistantKrAuthenticatedReadService {
-  private readonly _authority = inject(KR_READ_AUTHORITY, { optional: true });
   private readonly _providers = inject(SyncProviderManager);
   private readonly _wrapped = inject(WrappedProviderService);
   private readonly _crypto = inject(OperationEncryptionService);
@@ -116,8 +115,30 @@ export class AssistantKrAuthenticatedReadService {
   }
 
   /** Trusted C1 entry. Telos receives protected values and positions only. */
-  observe(scope: KrLine, isLive: () => boolean): Promise<KrHostObservation | undefined> {
-    return this._read(scope, isLive);
+  observe(
+    scope: KrLine,
+    isLive: () => boolean,
+    authorityPort: KrReadAuthorityPort,
+  ): Promise<KrHostObservation | undefined> {
+    return this._read(scope, isLive, authorityPort);
+  }
+
+  /** Authenticate position 1 before writing an offered or decision record. */
+  async admit(
+    scope: KrLine,
+    isLive: () => boolean,
+    authorityPort: KrReadAuthorityPort,
+  ): Promise<(() => boolean) | undefined> {
+    try {
+      const capture = await this._access(scope, isLive, authorityPort);
+      if (!capture) return undefined;
+      const { provider, authority, decrypt, isCurrent } = capture;
+      return (await readKrGenesis(provider, scope, authority.initial, decrypt, isCurrent))
+        ? isCurrent
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Host-internal own-link verification uses the same authenticated pages and fence. */
@@ -125,6 +146,7 @@ export class AssistantKrAuthenticatedReadService {
     scope: KrLine,
     isLive: () => boolean,
     checkPage: KrOwnPageCheck,
+    authorityPort: KrReadAuthorityPort,
   ): Promise<
     | {
         readonly head: number;
@@ -133,7 +155,7 @@ export class AssistantKrAuthenticatedReadService {
       }
     | undefined
   > {
-    const observation = await this._read(scope, isLive, checkPage);
+    const observation = await this._read(scope, isLive, authorityPort, checkPage);
     if (!observation?.isCurrent()) return undefined;
     return {
       head: observation.readback.head,
@@ -145,37 +167,19 @@ export class AssistantKrAuthenticatedReadService {
   private async _read(
     scope: KrLine,
     isLive: () => boolean,
+    authorityPort: KrReadAuthorityPort,
     checkOwnPage?: KrOwnPageCheck,
   ): Promise<KrHostObservation | undefined> {
     const active = this._providers.getActiveProvider();
     const stock = this._stock();
-    const isReady = (): boolean =>
-      this._ready() &&
-      !this._hydration.isInSyncWindow() &&
-      !this._capture.hasUnrecoveredPersistFailure();
     try {
-      if (!isLive() || !isReady()) return undefined;
-      const bound = await this.bind(scope);
-      if (!active || !bound || active !== this._providers.getActiveProvider())
-        return undefined;
-      const authority = await this._authority?.open(scope);
-      if (!matchesAuthority(scope, authority, !this._authority && !!checkOwnPage))
-        return undefined;
-      const isBound = (): boolean =>
-        isLive() &&
-        isReady() &&
-        stock === this._stock() &&
-        bound() &&
-        (!authority || (Date.now() < authority.until && authority.isCurrent()));
-      if (!isBound()) return undefined;
-      const config = await this._providers.getProviderConfig(SyncProviderId.SuperSync);
-      const provider = await this._wrapped.getOperationSyncCapable(active, {
-        fenceEpoch: this._providers.syncEpoch,
-      });
-      if (provider?.providerMode !== 'superSyncOps' || !isBound() || !config)
-        return undefined;
-      const key = await provider.getEncryptKey?.();
-      if (!key || key !== config.encryptKey || !isBound()) return undefined;
+      const capture = await this._access(
+        scope,
+        () => isLive() && stock === this._stock(),
+        authorityPort,
+      );
+      if (!active || !capture) return undefined;
+      const { provider, authority, decrypt, isCurrent: isBound } = capture;
       const applied = await provider.getLastServerSeq();
       const cursorIsCurrent = pinSuperSyncCursor(active, applied);
       if (!cursorIsCurrent || !isBound()) return undefined;
@@ -195,9 +199,9 @@ export class AssistantKrAuthenticatedReadService {
         {
           line,
           applied,
-          initial: authority?.initial,
+          initial: authority.initial,
           isCurrent,
-          decrypt: (page) => this._crypto.decryptOperations(page, key),
+          decrypt,
         },
         checkOwnPage,
       );
@@ -216,8 +220,8 @@ export class AssistantKrAuthenticatedReadService {
       if (!(await refreshHead())) return undefined;
       return {
         line,
-        registryRevision: authority?.registryRevision ?? '',
-        initial: authority?.initial?.anchor,
+        registryRevision: authority.registryRevision,
+        initial: authority.initial.anchor,
         current,
         readback,
         isCurrent,
@@ -226,5 +230,45 @@ export class AssistantKrAuthenticatedReadService {
     } catch {
       return undefined;
     }
+  }
+
+  private async _access(
+    scope: KrLine,
+    isLive: () => boolean,
+    authorityPort: KrReadAuthorityPort,
+  ): Promise<KrReadAccess | undefined> {
+    const active = this._providers.getActiveProvider();
+    const bound = await this.bind(scope);
+    if (!active || !bound || active !== this._providers.getActiveProvider())
+      return undefined;
+    const authority = await authorityPort.open(scope);
+    if (!authority || !matchesAuthority(scope, authority)) return undefined;
+    let revoked = false;
+    const isCurrent = (): boolean => {
+      revoked ||=
+        !isLive() ||
+        !this._ready() ||
+        this._hydration.isInSyncWindow() ||
+        this._capture.hasUnrecoveredPersistFailure() ||
+        !bound() ||
+        Date.now() >= authority.until ||
+        !authority.isCurrent();
+      return !revoked;
+    };
+    if (!isCurrent()) return undefined;
+    const config = await this._providers.getProviderConfig(SyncProviderId.SuperSync);
+    const provider = await this._wrapped.getOperationSyncCapable(active, {
+      fenceEpoch: this._providers.syncEpoch,
+    });
+    if (provider?.providerMode !== 'superSyncOps' || !isCurrent() || !config)
+      return undefined;
+    const key = await provider.getEncryptKey?.();
+    if (!key || key !== config.encryptKey || !isCurrent()) return undefined;
+    return {
+      provider,
+      authority,
+      isCurrent,
+      decrypt: (page) => this._crypto.decryptOperations(page, key),
+    };
   }
 }

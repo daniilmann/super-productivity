@@ -20,6 +20,7 @@ import {
 } from './assistant-kr-exact-links';
 import type { KrLinkValue, KrOwnLink } from './assistant-kr-exact-links';
 import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
+import type { KrReadAuthorityPort } from './assistant-kr-readback-ports';
 import { ReceiptStore, sha256 } from './save-confirmation/receipt-store';
 import type { Receipt } from './save-confirmation/receipt-store';
 
@@ -49,6 +50,7 @@ export class AssistantKrLinkProofService {
     line: KrLine,
     values: readonly KrLinkValue[],
     isLive: () => boolean,
+    authority: KrReadAuthorityPort,
   ): Promise<KrLinkEvidence | undefined> {
     const active = this._providers.getActiveProvider();
     const bound = await this.bind(line);
@@ -71,7 +73,7 @@ export class AssistantKrLinkProofService {
       const config = await this._providers.getProviderConfig(SyncProviderId.SuperSync);
       if (!config || !isBound()) return undefined;
       const expected = exactRemoteLinks(links);
-      const history = await this._reader.readOwn(line, isBound, expected);
+      const history = await this._reader.readOwn(line, isBound, expected, authority);
       if (!history || !expected.complete() || !history.isCurrent()) return undefined;
       let invalidated = false;
       const isCurrent = (): boolean => !invalidated && history.isCurrent();

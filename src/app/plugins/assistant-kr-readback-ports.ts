@@ -38,11 +38,14 @@ export type KrInitialStock =
       readonly rows: readonly KrStockDescriptor[];
     };
 
-export interface KrReadAuthority {
+export interface KrReadAuthorityCapture {
   readonly scope: KrHostLine;
   readonly registryRevision: string;
   readonly until: number;
-  readonly initial?: KrInitialStock;
+  readonly initial: KrInitialStock;
+}
+
+export interface KrReadAuthority extends KrReadAuthorityCapture {
   /** Monotonic lifetime of the C1 document and the independently held registry revision. */
   isCurrent(): boolean;
 }

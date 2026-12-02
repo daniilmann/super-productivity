@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WebContents, WebFrameMain } from 'electron';
+import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
 import { KR_HOST_REPLY, KR_HOST_REQUEST } from './kr-host-protocol';
 import type {
   KrHostCommand,
@@ -23,6 +24,7 @@ export const createKrHostChannel = (
   frame: WebFrameMain,
   line: KrLine,
   isLive: () => boolean,
+  authority?: KrReadAuthorityCapture,
 ): KrHostChannel => {
   const documentId = randomUUID();
   const pending = new Map<string, (value?: unknown) => void>();
@@ -78,7 +80,7 @@ export const createKrHostChannel = (
   };
 
   contents.ipc.on(KR_HOST_REPLY, onReply);
-  const opened = exchange({ operation: 'open', line });
+  const opened = exchange({ operation: 'open', line, authority });
   return {
     request: async <K extends KrHostOperation>(
       command: { operation: K } & KrHostOperations[K][0],

@@ -13,7 +13,7 @@ import type {
 const KNOWN_OPERATION_TYPES = new Set<string>(Object.values(OpType));
 const LOAD_ALL_DATA_ACTION: string = ActionType.LOAD_ALL_DATA;
 
-const isInitialImport = (op: SyncOperation): boolean =>
+export const isKrInitialImport = (op: SyncOperation): boolean =>
   op.opType === 'SYNC_IMPORT' &&
   op.actionType === LOAD_ALL_DATA_ACTION &&
   op.entityType === 'ALL' &&
@@ -53,7 +53,7 @@ export const readPositionedKrOps = async (
     }
     const first = result.ops[0];
     const startsWithImport =
-      cursor === 0 && first.serverSeq === 1 && isInitialImport(first.op);
+      cursor === 0 && first.serverSeq === 1 && isKrInitialImport(first.op);
     if (result.snapshotVectorClock !== undefined && !startsWithImport) return undefined;
     const ops: KrWireRow[] = [];
     for (const { op, serverSeq } of result.ops) {

@@ -10,6 +10,7 @@ import { OperationWriteFlushService } from '../op-log/sync/operation-write-flush
 import { AssistantCommitHostService } from './assistant-commit-host.service';
 import { decodeExact, isKrKey, WIPE } from './assistant-kr-journal-projection';
 import { AssistantKrLinkProofService } from './assistant-kr-link-proof.service';
+import type { KrReadAuthorityPort } from './assistant-kr-readback-ports';
 import { sha256 } from './save-confirmation/receipt-store';
 
 const PREFIX = 'sp-telos:';
@@ -58,6 +59,7 @@ export class AssistantKrReadbackService {
     isLive: () => boolean,
     matches: (exact: ReadonlyMap<string, string | undefined>) => boolean,
     rawByKey: (key: string) => string | undefined,
+    authority: KrReadAuthorityPort,
     publish?: (value: KrHostStatus) => void,
   ): Promise<KrHostStatus> {
     try {
@@ -67,6 +69,7 @@ export class AssistantKrReadbackService {
         isLive,
         matches,
         rawByKey,
+        authority,
         publish,
       );
       if (confirmed && isLive()) return confirmed;
@@ -83,6 +86,7 @@ export class AssistantKrReadbackService {
     isLive: () => boolean,
     matches: (exact: ReadonlyMap<string, string | undefined>) => boolean,
     rawByKey: (key: string) => string | undefined,
+    authority: KrReadAuthorityPort,
     publish?: (value: KrHostStatus) => void,
   ): Promise<KrHostStatus | undefined> {
     const journal = await this._opLog.assistantJournal();
@@ -110,7 +114,7 @@ export class AssistantKrReadbackService {
       return undefined;
     exact.set(krKey, krWrapper);
     if (!isLive() || !matches(exact)) return undefined;
-    const evidence = await this._proof.read(line, links, isLive);
+    const evidence = await this._proof.read(line, links, isLive, authority);
     if (!evidence || evidence.clientId !== plan.clientId) return undefined;
     const valueSha256 = await sha256(new TextEncoder().encode(factBytes));
     if (!matches(exact) || !(await evidence.refreshHead())) return undefined;
