@@ -77,13 +77,12 @@ const canAdmit = (candidate: KrPublicProfile, previous: StoredProfile): boolean 
           scope.generation >= signer.scope.generation,
       );
     }
+    if (replacement?.trust.state !== 'closed') return false;
     const previousDigests = signer.trust.outcomeDigests;
+    const replacementDigests = new Set(replacement.trust.outcomeDigests);
     return (
-      !replacement ||
-      (replacement.trust.state === 'closed' &&
-        replacement.trust.outcomeDigests.every((digest) =>
-          previousDigests.includes(digest),
-        ))
+      replacementDigests.size === previousDigests.length &&
+      previousDigests.every((digest) => replacementDigests.has(digest))
     );
   });
 };
