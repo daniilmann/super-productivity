@@ -223,6 +223,8 @@ export class WeeklyTaskService {
         ) {
           throw new Error('Weekly task write has no current installed projection');
         }
+        // Release the lock so writes captured during the reads can finish before retrying.
+        if (this._flush.hasPendingWrites()) return false;
         if (getIsApplyingRemoteOps() || getPhantomChangeRisk(capture)) {
           throw new Error('Weekly task write has unsettled changes');
         }
