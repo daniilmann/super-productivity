@@ -55,7 +55,7 @@ export const getWeeklyOverviewTime = (interval: WeeklyTime['interval']): WeeklyT
 const projectReason = (fact: WeeklyTaskReason | undefined): WeeklyTaskReason | null =>
   fact ? { transitionId: fact.transitionId, reason: fact.reason } : null;
 
-const projectReturn = (task: Task, time: WeeklyTime): WeeklyTaskReturn | null => {
+export const projectReturn = (task: Task, time: WeeklyTime): WeeklyTaskReturn | null => {
   const fact = getLastReturn(task, time);
   if (!fact) return null;
   const { assignmentId, endDate, endUtc, zone, reason } = fact;
@@ -136,7 +136,7 @@ const getWriteAvailability = (
   return { available: true };
 };
 
-const rowWriteAvailability = (
+export const rowWriteAvailability = (
   task: Task,
   { interval }: WeeklyTime,
   availability: WeeklyTaskWriteAvailability,

@@ -1,3 +1,4 @@
+import { Log } from '../../core/log';
 import {
   hasWeeklyRestoreOutcome,
   WeeklyRestoreReplayError,
@@ -7,10 +8,15 @@ import {
   ActionType,
   extractActionPayload,
   type Operation,
+  type OperationLogEntry,
 } from '../core/operation.types';
+import {
+  isReturnReasonUpdate,
+  readReturnReasonOperation,
+} from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import { encodeOperation } from './compact/operation-codec.service';
-import { STORE_NAMES } from './db-keys.const';
-import type { OpLogTx } from './op-log-db-adapter';
+import { OPS_INDEXES, STORE_NAMES } from './db-keys.const';
+import type { OpLogDbAdapter, OpLogTx } from './op-log-db-adapter';
 import {
   decodeStoredEntry,
   type StoredOperationLogEntry,
@@ -20,16 +26,19 @@ export const RESTORE_PARTS = ['young', 'old'] as const;
 export type RestorePart = (typeof RESTORE_PARTS)[number];
 const RESTORE_EVIDENCE_PREFIX = 'weekly_restore:';
 
+export const RETURN_REASON_APPLICATION = { kind: 'returnReason' } as const;
+export type ArchiveApplication = RestoreApplication | typeof RETURN_REASON_APPLICATION;
+
 export type RestoreArchiveReplay =
   | { op: Operation; mode: 'checkpoint' }
-  | { op: Operation; mode: 'direct'; application: RestoreApplication };
+  | { op: Operation; mode: 'direct'; application: ArchiveApplication };
 
-export interface RestoreEvidence {
+export interface RestoreEvidence<T extends ArchiveApplication = RestoreApplication> {
   opId: string;
   clientId: string;
   fingerprint: string;
   seq: number | null;
-  application: RestoreApplication;
+  application: T;
   completed: Record<RestorePart, boolean>;
 }
 
@@ -86,7 +95,9 @@ const validParticipant = (id: string, result: unknown, inputs: unknown): boolean
   );
 };
 
-const validApplication = (value: unknown): value is RestoreApplication => {
+const validApplication = (value: unknown): value is ArchiveApplication => {
+  if (isRecord(value) && value.kind === 'returnReason')
+    return Object.keys(value).length === 1;
   if (
     !isRecord(value) ||
     typeof value.rootId !== 'string' ||
@@ -117,8 +128,9 @@ const acceptedRestorePayload = (
 
 const matchesAcceptedParticipants = (
   op: Operation,
-  application: RestoreApplication,
+  application: ArchiveApplication,
 ): boolean => {
+  if ('kind' in application) return !!readReturnReasonOperation(op);
   const plan = acceptedRestorePayload(op)?.weeklyOutcome;
   if (
     !isRecord(plan) ||
@@ -167,8 +179,8 @@ export const identifyRestore = async (op: Operation): Promise<RestoreIdentity> =
 export const createRestoreEvidence = (
   op: Operation,
   { fingerprint }: RestoreIdentity,
-  application: RestoreApplication,
-): RestoreEvidence => {
+  application: ArchiveApplication,
+): RestoreEvidence<ArchiveApplication> => {
   if (!validApplication(application) || !matchesAcceptedParticipants(op, application))
     throw invalidRestoreEvidence();
   return {
@@ -185,7 +197,7 @@ export const requireRestoreEvidence = (
   value: unknown,
   op: Operation,
   { fingerprint }: RestoreIdentity,
-): RestoreEvidence => {
+): RestoreEvidence<ArchiveApplication> => {
   if (value === undefined)
     throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
   if (
@@ -237,6 +249,49 @@ export const isAppliedWeeklyRestore = (row: StoredOperationLogEntry): boolean =>
   return acceptedRestorePayload(decodeStoredEntry(row).op) !== undefined;
 };
 
+const isLocalPendingReturnReason = (row: StoredOperationLogEntry): boolean => {
+  const { op } = decodeStoredEntry(row);
+  return isReturnReasonUpdate(op.actionType, extractActionPayload(op.payload));
+};
+
+export const isPendingArchiveRow = (row: StoredOperationLogEntry): boolean =>
+  (row.applicationStatus === 'archive_pending' || row.applicationStatus === 'failed') &&
+  (row.source === 'remote' || isLocalPendingReturnReason(row));
+
+export const readPendingArchiveRows = async (
+  adapter: OpLogDbAdapter,
+): Promise<OperationLogEntry[]> => {
+  const conditions = [
+    ['remote', 'archive_pending'],
+    ['remote', 'failed'],
+    ['local', 'archive_pending'],
+    ['local', 'failed'],
+  ];
+  let rows: StoredOperationLogEntry[];
+  try {
+    rows = (
+      await Promise.all(
+        conditions.map((condition) =>
+          adapter.getAllFromIndex<StoredOperationLogEntry>(
+            STORE_NAMES.OPS,
+            OPS_INDEXES.BY_SOURCE_AND_STATUS,
+            condition,
+          ),
+        ),
+      )
+    ).flat();
+  } catch (e) {
+    Log.warn(
+      'OperationLogStoreService: bySourceAndStatus index not found, using fallback scan',
+      e,
+    );
+    rows = await adapter.getAll<StoredOperationLogEntry>(STORE_NAMES.OPS);
+  }
+  return rows
+    .filter((row) => !row.rejectedAt && isPendingArchiveRow(row))
+    .map(decodeStoredEntry);
+};
+
 export const clearOperationsAndRestoreEvidence = async (tx: OpLogTx): Promise<void> => {
   await tx.clear(STORE_NAMES.OPS);
   await tx.iterate(STORE_NAMES.META, {}, (_value, key) =>
@@ -248,7 +303,7 @@ export const clearOperationsAndRestoreEvidence = async (tx: OpLogTx): Promise<vo
 
 interface StagedRestore {
   identity: RestoreIdentity;
-  evidence: RestoreEvidence;
+  evidence: RestoreEvidence<ArchiveApplication>;
 }
 
 // The existing checkpoint callback carries the same operation objects from the
@@ -257,7 +312,7 @@ const stagedRestores = new WeakMap<Operation, StagedRestore>();
 
 export const withStagedRestores = async (
   ops: readonly Operation[],
-  results: ReadonlyMap<string, RestoreApplication>,
+  results: ReadonlyMap<string, ArchiveApplication>,
   checkpoint: () => void | Promise<void>,
 ): Promise<void> => {
   const staged = await Promise.all(
@@ -279,7 +334,7 @@ export const hasStagedRestore = (op: Operation): boolean => stagedRestores.has(o
 
 const stageRestore = async (
   op: Operation,
-  result: RestoreApplication,
+  result: ArchiveApplication,
 ): Promise<[Operation, StagedRestore]> => {
   try {
     const identity = await identifyRestore(op);
@@ -289,14 +344,24 @@ const stageRestore = async (
   }
 };
 
-export const persistStagedRestore = (
+export const persistReducerArchiveCheckpoints = async (
   tx: OpLogTx,
-  op: Operation,
-  row: StoredOperationLogEntry,
-): Promise<void> | undefined => {
-  const staged = stagedRestores.get(op);
-  if (!staged) return undefined;
-  return persistRestoreCheckpoint(tx, op, row, staged);
+  seqs: number[],
+  ops: Operation[],
+): Promise<void> => {
+  for (const [index, seq] of seqs.entries()) {
+    const row = await tx.get<StoredOperationLogEntry>(STORE_NAMES.OPS, seq);
+    if (row?.applicationStatus !== 'pending') {
+      throw new Error(
+        `Reducer checkpoint requires pending remote operation at seq ${String(seq)}.`,
+      );
+    }
+    const op = ops[index];
+    const staged = stagedRestores.get(op);
+    if (staged) await persistRestoreCheckpoint(tx, op, row, staged);
+    row.applicationStatus = 'archive_pending';
+    await tx.put(STORE_NAMES.OPS, row);
+  }
 };
 
 type UnsequencedRow = Omit<StoredOperationLogEntry, 'seq'>;

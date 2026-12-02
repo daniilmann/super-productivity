@@ -948,7 +948,9 @@ const handleUpdateTask = (
       ...cleanedTaskUpdate,
       changes: {
         ...cleanedTaskUpdate.changes,
-        modified: weeklyOutcome?.acceptedAtUtc ?? Date.now(),
+        ...(weeklyOutcome?.kind !== 'setReturnReason' && {
+          modified: weeklyOutcome?.acceptedAtUtc ?? Date.now(),
+        }),
       },
     },
     taskState,

@@ -1,4 +1,6 @@
 import { deepEqual } from '@sp/sync-core';
+import { applyReturnReasonToArchive } from '../../features/archive/weekly-return-reason-archive';
+import { readReturnReasonOperation } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import {
   archiveTasks,
   removeRestoreIds,
@@ -16,6 +18,8 @@ import type { OpLogDbAdapter, OpLogTx } from './op-log-db-adapter';
 import type { StoredOperationLogEntry } from './operation-log-store-rows';
 import {
   assertRestoreRow,
+  RETURN_REASON_APPLICATION,
+  type ArchiveApplication,
   createRestoreEvidence,
   identifyRestore,
   requireRestoreEvidence,
@@ -28,14 +32,17 @@ import {
 const archiveStores = { young: STORE_NAMES.ARCHIVE_YOUNG, old: STORE_NAMES.ARCHIVE_OLD };
 type RestoreIdentity = Awaited<ReturnType<typeof identifyRestore>>;
 
-const hasUnresolvedRestore = ({ application }: RestoreEvidence): boolean =>
+type ArchiveEvidence = RestoreEvidence<ArchiveApplication>;
+
+const hasUnresolvedRestore = ({ application }: ArchiveEvidence): boolean =>
+  !('kind' in application) &&
   Object.values(application.byId).some(({ status }) => status === 'unresolved');
 
 const readEvidence = async (
   tx: OpLogTx,
   op: Operation,
   identity: RestoreIdentity,
-): Promise<RestoreEvidence> =>
+): Promise<ArchiveEvidence> =>
   requireRestoreEvidence(
     await tx.get<unknown>(STORE_NAMES.META, identity.key),
     op,
@@ -44,11 +51,12 @@ const readEvidence = async (
 
 const readCheckedArchive = async (
   tx: OpLogTx,
-  evidence: RestoreEvidence,
+  evidence: ArchiveEvidence,
   part: RestorePart,
 ): Promise<ArchiveStoreEntry | undefined> => {
   const entry = await tx.get<ArchiveStoreEntry>(archiveStores[part], SINGLETON_KEY);
   if (
+    !('kind' in evidence.application) &&
     !archiveMatchesRestoreInput(archiveTasks(entry?.data), evidence.application, part)
   ) {
     throw new WeeklyRestoreReplayError('weeklyRestoreArchiveChanged');
@@ -69,7 +77,11 @@ const saveDirectRestore = async (
       return;
     }
     const evidence = requireRestoreEvidence(previous, op, identity);
-    if (evidence.completed.old) return;
+    if (
+      evidence.completed.old ||
+      ('kind' in application && deepEqual(evidence.application, application))
+    )
+      return;
     if (evidence.seq !== null || !deepEqual(evidence.application, application))
       throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
   });
@@ -79,7 +91,7 @@ const checkCheckpoint = async (
   tx: OpLogTx,
   op: Operation,
   identity: RestoreIdentity,
-  evidence: RestoreEvidence,
+  evidence: ArchiveEvidence,
 ): Promise<void> => {
   const row = await tx.getFromIndex<StoredOperationLogEntry>(
     STORE_NAMES.OPS,
@@ -113,18 +125,52 @@ export const readLocalRestoreCheckpoint = async (
   const identity = await identifyRestore(entry.op);
   return db.transaction([STORE_NAMES.OPS, STORE_NAMES.META], 'readonly', async (tx) => {
     const evidence = await readEvidence(tx, entry.op, identity);
-    if (entry.source !== 'local' || evidence.seq !== entry.seq)
+    if (
+      'kind' in evidence.application ||
+      entry.source !== 'local' ||
+      evidence.seq !== entry.seq
+    )
       throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
     await checkCheckpoint(tx, entry.op, identity, evidence);
-    return evidence;
+    return { ...evidence, application: evidence.application };
   });
 };
+
+// Cold recovery can finish a remote reason's reducers before it restores archive
+// progress. Its immutable note patch is enough to reconstruct that checkpoint.
+const ensureReasonCheckpoint = (
+  db: OpLogDbAdapter,
+  op: Operation,
+  identity: RestoreIdentity,
+): Promise<void> =>
+  db.transaction([STORE_NAMES.OPS, STORE_NAMES.META], 'readwrite', async (tx) => {
+    const previous = await tx.get<unknown>(STORE_NAMES.META, identity.key);
+    if (
+      previous !== undefined &&
+      requireRestoreEvidence(previous, op, identity).seq !== null
+    )
+      return;
+    if (!readReturnReasonOperation(op)) return;
+    const row = await tx.getFromIndex<StoredOperationLogEntry>(
+      STORE_NAMES.OPS,
+      OPS_INDEXES.BY_ID,
+      op.id,
+    );
+    if (!row || row.source !== 'remote')
+      throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
+    const evidence = {
+      ...createRestoreEvidence(op, identity, RETURN_REASON_APPLICATION),
+      seq: row.seq,
+    };
+    await checkCheckpoint(tx, op, identity, evidence);
+    await tx.put(STORE_NAMES.META, evidence, identity.key);
+  });
 
 const preflightRestore = (
   db: OpLogDbAdapter,
   { op, mode }: RestoreArchiveReplay,
   identity: RestoreIdentity,
-): Promise<RestoreEvidence> =>
+): Promise<ArchiveEvidence> =>
   db.transaction(
     [STORE_NAMES.OPS, STORE_NAMES.META, ...Object.values(archiveStores)],
     'readonly',
@@ -143,7 +189,7 @@ const commitRestorePart = (
   op: Operation,
   identity: RestoreIdentity,
   part: RestorePart,
-  expected: RestoreEvidence,
+  expected: ArchiveEvidence,
 ): Promise<void> => {
   const stores: string[] = [archiveStores[part], STORE_NAMES.META];
   if (expected.seq !== null) stores.push(STORE_NAMES.OPS);
@@ -160,7 +206,14 @@ const commitRestorePart = (
     const entry = await readCheckedArchive(tx, evidence, part);
     if (entry) {
       const before = archiveTasks(entry.data);
-      const task = removeRestoreIds(before, evidence.application, part);
+      const { application } = evidence;
+      const reason = 'kind' in application && readReturnReasonOperation(op);
+      const task =
+        'kind' in application
+          ? reason
+            ? applyReturnReasonToArchive(before, reason)
+            : before
+          : removeRestoreIds(before, application, part);
       if (task !== before) {
         await tx.put(archiveStores[part], { ...entry, data: { ...entry.data, task } });
       }
@@ -178,6 +231,8 @@ export const applyWeeklyRestoreArchives = async (
   try {
     const identity = await identifyRestore(replay.op);
     if (replay.mode === 'direct') await saveDirectRestore(db, replay, identity);
+    else if (readReturnReasonOperation(replay.op))
+      await ensureReasonCheckpoint(db, replay.op, identity);
     const evidence = await preflightRestore(db, replay, identity);
     for (const part of RESTORE_PARTS) {
       if (!evidence.completed[part])

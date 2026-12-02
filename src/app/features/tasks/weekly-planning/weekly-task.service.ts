@@ -58,6 +58,11 @@ import {
   type ActiveCommandAdmission,
 } from './accept-weekly-task-write';
 
+import {
+  prepareWeeklyReturnReason,
+  type ReturnReasonCommand,
+} from './prepare-weekly-return-reason';
+
 type ActiveLifecycleCommand = (ActiveWeeklyIntent | ArchiveReopenCommand) & {
   taskId: string;
   requestId: string;
@@ -128,12 +133,16 @@ export class WeeklyTaskService {
   }
 
   async executeActiveCommand(
-    command: ActiveLifecycleCommand | PriorityCommand,
+    command: ActiveLifecycleCommand | PriorityCommand | ReturnReasonCommand,
     admission?: ActiveCommandAdmission,
   ): Promise<{ opId: string }> {
     const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
+    const store = this._injector.get<Store<RootState>>(Store);
+    if (command.kind === 'setReturnReason') {
+      return this._setReturnReason(command, store, admission);
+    }
     const { taskId, requestId, expectedToken, ...requested } = command;
     const intent =
       requested.kind === 'plan'
@@ -141,7 +150,6 @@ export class WeeklyTaskService {
         : requested;
     if (intent.kind === 'plan' && !isCalendarWeek(intent.week))
       throw new Error('invalidInput');
-    const store = this._injector.get<Store<RootState>>(Store);
     if (command.kind === 'reopen') {
       const active = store.selectSignal(selectTaskFeatureState);
       if (!Object.hasOwn(active().entities, taskId)) {
@@ -200,6 +208,35 @@ export class WeeklyTaskService {
       },
       admission,
       intent.kind !== 'setPriority',
+    );
+    if (!committed) throw new Error('staleTask');
+    return committed;
+  }
+
+  private async _setReturnReason(
+    command: ReturnReasonCommand,
+    store: Store<RootState>,
+    admission?: ActiveCommandAdmission,
+  ): Promise<{ opId: string }> {
+    const active = store.selectSignal(selectTaskFeatureState);
+    const committed = await acceptWeeklyTaskWrite(
+      this._injector,
+      this._injector.get(WEEKLY_TASK_WRITE_ENABLED),
+      (archives) => {
+        if (!archives) throw new Error('incompleteSnapshot');
+        return prepareWeeklyReturnReason(
+          command,
+          active,
+          archives,
+          this._encodeOverviewToken,
+          admission?.receipt,
+        );
+      },
+      (action) => {
+        store.dispatch(action);
+      },
+      admission,
+      true,
     );
     if (!committed) throw new Error('staleTask');
     return committed;

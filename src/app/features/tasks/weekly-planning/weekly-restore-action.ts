@@ -66,7 +66,7 @@ export const withRestoreArchiveReplay = <T extends Action>(
 ): T & RestoreArchiveCarrier => ({ ...action, [restoreArchiveReplay]: replay });
 
 export const requireRestoreArchiveReplay = (
-  action: AcceptedRestoreAction & RestoreArchiveCarrier,
+  action: Action & RestoreArchiveCarrier,
 ): RestoreArchiveReplay => {
   const replay = action[restoreArchiveReplay];
   if (!replay) throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');

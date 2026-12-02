@@ -7,7 +7,12 @@ import {
   readPriorityOutcome,
   type WeeklyPriorityOutcome,
 } from './weekly-priority-outcome';
-import { mergeWeeklyTaskLww } from './weekly-task-merge';
+import {
+  assertReturnReasonOperation,
+  readReturnReasonOutcome,
+  type WeeklyReturnReasonOutcome,
+} from './weekly-return-reason-outcome';
+import { mergeNotes, mergeWeeklyTaskLww } from './weekly-task-merge';
 import {
   doneDateChanges,
   getDoneDateOrigin,
@@ -44,7 +49,8 @@ export type WeeklyDoneDateOutcome = Pick<
 export type WeeklyActiveOutcome =
   | WeeklyLifecycleOutcome
   | WeeklyDoneDateOutcome
-  | WeeklyPriorityOutcome;
+  | WeeklyPriorityOutcome
+  | WeeklyReturnReasonOutcome;
 export type ReceiptedWeeklyOutcome = Extract<WeeklyActiveOutcome, { requestId: string }>;
 
 export const isReceiptedWeeklyOutcome = (
@@ -150,6 +156,8 @@ export const readWeeklyActiveOutcome = (value: unknown): WeeklyLifecycleOutcome 
 export const readWeeklyTaskUpdateOutcome = (value: unknown): WeeklyActiveOutcome => {
   const priority = readPriorityOutcome(value);
   if (priority) return priority;
+  const reason = readReturnReasonOutcome(value);
+  if (reason) return reason;
   if (!isWeeklyDoneDateOutcome(value)) return readWeeklyActiveOutcome(value);
   const { taskId, operation, acceptedAtUtc, fields } = value;
   const { doneDate } = fields.weeklyFieldOrigins;
@@ -190,6 +198,10 @@ export const assertWeeklyActiveOperation = (
   const outcome = readWeeklyTaskUpdateOutcome(payload['weeklyOutcome']);
   if (outcome.kind === 'setPriority') {
     assertPriorityOperation(payload, op, outcome);
+    return outcome;
+  }
+  if (outcome.kind === 'setReturnReason') {
+    assertReturnReasonOperation(payload, op, outcome);
     return outcome;
   }
   const { taskId, operation, acceptedAtUtc } = outcome;
@@ -292,6 +304,15 @@ export const mergeWeeklyTaskUpdate = (
       return { ...changes, priority: task.priority };
     }
     return changes;
+  }
+  if (outcome.kind === 'setReturnReason') {
+    const weeklyReturnNotes = mergeNotes(
+      task.weeklyReturnNotes,
+      outcome.fields.weeklyReturnNotes,
+    );
+    return deepEqual(task.weeklyReturnNotes, weeklyReturnNotes)
+      ? undefined
+      : { weeklyReturnNotes };
   }
   if (outcome.kind !== 'setPriority') return mergeWeeklyActiveOutcome(task, outcome);
   const merged = mergeWeeklyTaskLww(task, outcome.fields, 'patch');

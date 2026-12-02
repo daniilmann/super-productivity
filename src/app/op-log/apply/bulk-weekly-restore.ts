@@ -1,3 +1,8 @@
+import { applyReturnReasonToArchive } from '../../features/archive/weekly-return-reason-archive';
+import {
+  isReturnReasonUpdate,
+  readReturnReasonOutcome,
+} from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import type { Action } from '@ngrx/store';
 import type { RemoteApplyWindowPort } from '@sp/sync-core';
 import {
@@ -26,14 +31,19 @@ import {
   type Operation,
 } from '../core/operation.types';
 import type { ApplyOperationsOptions } from '../core/types/apply.types';
-import { withStagedRestores } from '../persistence/weekly-restore-evidence';
+import {
+  RETURN_REASON_APPLICATION,
+  withStagedRestores,
+  type ArchiveApplication,
+} from '../persistence/weekly-restore-evidence';
 import { convertOpToAction } from './operation-converter.util';
 
 type AffectsArchive = (action: Action) => boolean;
 
 const isAcceptedRestoreOp = (op: Operation): boolean =>
-  op.actionType === ActionType.TASK_SHARED_RESTORE &&
-  hasWeeklyRestoreOutcome(extractActionPayload(op.payload));
+  (op.actionType === ActionType.TASK_SHARED_RESTORE &&
+    hasWeeklyRestoreOutcome(extractActionPayload(op.payload))) ||
+  isReturnReasonUpdate(op.actionType, extractActionPayload(op.payload));
 
 const mayChangeArchives = (
   action: Action,
@@ -57,12 +67,12 @@ const mayChangeArchives = (
 };
 
 class WeeklyRestorePass {
-  private readonly _results = new Map<string, RestoreApplication>();
+  private readonly _results = new Map<string, ArchiveApplication>();
 
   constructor(
     private _archives: RestoreArchives | undefined,
     private readonly _affectsArchive: AffectsArchive,
-    private readonly _collect: (results: ReadonlyMap<string, RestoreApplication>) => void,
+    private readonly _collect: (results: ReadonlyMap<string, ArchiveApplication>) => void,
   ) {}
 
   prepare(state: unknown, action: Action): Action {
@@ -92,6 +102,19 @@ class WeeklyRestorePass {
   }
 
   record(opId: string, action: Action): void {
+    if (isReturnReasonUpdate(action.type, action) && 'weeklyOutcome' in action) {
+      const outcome = readReturnReasonOutcome(action.weeklyOutcome);
+      if (outcome) {
+        this._results.set(opId, RETURN_REASON_APPLICATION);
+        if (this._archives) {
+          this._archives = {
+            young: applyReturnReasonToArchive(this._archives.young, outcome),
+            old: applyReturnReasonToArchive(this._archives.old, outcome),
+          };
+        }
+      }
+      return;
+    }
     if (!this._archives) return;
     if (isAcceptedRestoreAction(action)) {
       const application = requireRestoreApplication(action);
@@ -165,7 +188,7 @@ export const prepareWeeklyRestoreReplay = async (
   } catch {
     // The reducer reports a stable failure without exposing the storage error.
   }
-  let committed: ReadonlyMap<string, RestoreApplication> = new Map();
+  let committed: ReadonlyMap<string, ArchiveApplication> = new Map();
   return {
     window: {
       startApplyingRemoteOps: () => undefined,
@@ -202,12 +225,14 @@ export const prepareWeeklyRestoreReplay = async (
 const archiveReplayAction = (
   op: Operation,
   checkpointed: boolean,
-  application?: RestoreApplication,
+  application?: ArchiveApplication,
 ): ReturnType<typeof convertOpToAction> => {
   const action = convertOpToAction(op);
-  if (!isAcceptedRestoreAction(action)) return action;
+  const updatesReason = isReturnReasonUpdate(action.type, action);
+  if (!isAcceptedRestoreAction(action) && !updatesReason) return action;
   if (checkpointed) return withRestoreArchiveReplay(action, { op, mode: 'checkpoint' });
-  return application
-    ? withRestoreArchiveReplay(action, { op, mode: 'direct', application })
+  const direct = updatesReason ? RETURN_REASON_APPLICATION : application;
+  return direct
+    ? withRestoreArchiveReplay(action, { op, mode: 'direct', application: direct })
     : action;
 };

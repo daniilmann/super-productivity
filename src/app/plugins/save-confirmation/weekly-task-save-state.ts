@@ -24,6 +24,13 @@ import {
   isReceiptedWeeklyOutcome,
   type ReceiptedWeeklyOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
+import { reasonTaskSources } from '../../features/tasks/weekly-planning/prepare-weekly-return-reason';
+import { type WeeklyReturnReasonOutcome } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
+import {
+  getWeeklyOverviewTime,
+  projectReturn,
+} from '../../features/tasks/weekly-planning/weekly-task-overview';
+import { ServerClock } from './server-clock';
 import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
 import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
 import { matchesRestorePlacement } from '../../features/tasks/weekly-planning/weekly-restore-placement';
@@ -69,7 +76,7 @@ type Evidence = {
   prunedThrough: number | null;
   entry: OperationLogEntry;
   outcome: ReceiptedWeeklyOutcome | RestoreResult;
-  archived: boolean;
+  archives: RestoreArchives;
   proof?: WeeklyExactUpload;
 };
 
@@ -118,6 +125,7 @@ export class WeeklyTaskSaveState {
   private readonly _locks = inject(LockService);
   private readonly _syncState = inject(SyncWrapperService).syncState$;
   private readonly _online = inject(IS_ONLINE$);
+  private readonly _clock = inject(ServerClock);
 
   async read(
     ref: Ref,
@@ -226,7 +234,7 @@ export class WeeklyTaskSaveState {
     entry: OperationLogEntry,
     ref: Ref,
     isCurrent: () => boolean,
-  ): Promise<Pick<Evidence, 'outcome' | 'archived' | 'proof'> | undefined> {
+  ): Promise<Pick<Evidence, 'outcome' | 'archives' | 'proof'> | undefined> {
     const payload = extractActionPayload(entry.op.payload);
     const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
     if (receipt?.pluginId !== WEEKLY_TASK_PLUGIN_ID || receipt.resultId !== ref.resultId)
@@ -240,10 +248,6 @@ export class WeeklyTaskSaveState {
       this._log.readWeeklyExactUpload(ref.opId),
     ]);
     if (!isCurrent()) return undefined;
-    const archived =
-      !!outcome &&
-      (Object.hasOwn(archives.young.entities, outcome.taskId) ||
-        Object.hasOwn(archives.old.entities, outcome.taskId));
     const exact =
       proof?.opId === ref.opId &&
       proof.seq === entry.seq &&
@@ -258,7 +262,7 @@ export class WeeklyTaskSaveState {
     if (!accepted || !isCurrent()) return undefined;
     return {
       outcome: accepted,
-      archived,
+      archives,
       ...(exact && { proof }),
     };
   }
@@ -308,10 +312,18 @@ export class WeeklyTaskSaveState {
     ) {
       return { state: 'unknown' };
     }
-    const { entry, outcome, archived, proof } = evidence;
+    const { entry, outcome, archives, proof } = evidence;
     if (entry.rejectedAt !== undefined || entry.reducerRejectedAt !== undefined)
       return { state: 'failed' };
     const active = this._active();
+    // A replayed reason can be checked as soon as the installed basis is
+    // proven, even during startup before the task feature marks data loaded.
+    if (outcome.kind === 'setReturnReason') {
+      if (entry.applicationStatus !== 'applied') return { state: 'unknown' };
+      if (!this._matchesReturnReason(outcome, active, archives))
+        return { state: 'superseded' };
+      return this._confirmed(ref, entry, proof);
+    }
     const { entities, isDataLoaded } = active;
     if (!isDataLoaded) return { state: 'unknown' };
     if (outcome.kind === 'restore') {
@@ -320,6 +332,9 @@ export class WeeklyTaskSaveState {
       return this._confirmed(ref, entry, proof);
     }
     const { taskId } = outcome;
+    const archived =
+      Object.hasOwn(archives.young.entities, taskId) ||
+      Object.hasOwn(archives.old.entities, taskId);
     const task = Object.hasOwn(entities, taskId) ? entities[taskId] : undefined;
     if (!task || archived) return { state: 'superseded' };
     if (task.weeklyPlanning && !isKnownWeeklyPlanning(task.weeklyPlanning))
@@ -336,6 +351,28 @@ export class WeeklyTaskSaveState {
     if (!matches) return { state: 'superseded' };
 
     return this._confirmed(ref, entry, proof);
+  }
+
+  private _matchesReturnReason(
+    { taskId, assignmentId, fields }: WeeklyReturnReasonOutcome,
+    active: TaskState,
+    archives: RestoreArchives,
+  ): boolean {
+    const { task, location, archive } = reasonTaskSources(active, archives, taskId);
+    if (!task) return false;
+    const time = getWeeklyOverviewTime(this._clock.nowInterval());
+    const sources = location === 'active' ? [task] : archive;
+    return sources.every((copy) => {
+      const current = projectReturn(copy, time);
+      return (
+        current?.certainty === 'confirmed' &&
+        current.assignmentId === assignmentId &&
+        deepEqual(
+          copy.weeklyReturnNotes?.[assignmentId],
+          fields.weeklyReturnNotes[assignmentId],
+        )
+      );
+    });
   }
 
   private _confirmed(

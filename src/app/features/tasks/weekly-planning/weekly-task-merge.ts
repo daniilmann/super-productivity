@@ -95,7 +95,7 @@ const chooseLifecycle = (
   return { ok: true, value: editOrder > 0 ? candidate : known };
 };
 
-const mergeNotes = (
+export const mergeNotes = (
   ...sources: (WeeklyReturnNotes | undefined)[]
 ): WeeklyReturnNotes | undefined => {
   if (sources.every((notes) => notes === undefined)) return undefined;
@@ -105,6 +105,7 @@ const mergeNotes = (
       const current = result.get(assignmentId);
       if (current) {
         const order =
+          (candidate.revision.generation ?? 0) - (current.revision.generation ?? 0) ||
           compareOperations(candidate.revision, current.revision) ||
           compareOperations(
             { ...candidate.revision, opId: candidate.noteId },

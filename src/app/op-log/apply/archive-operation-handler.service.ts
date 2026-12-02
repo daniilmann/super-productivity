@@ -27,6 +27,7 @@ import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { selectAllTagIds } from '../../features/tag/store/tag.reducer';
 import { dropDeletedTagsFromArchivedTasks } from './drop-deleted-tags-from-archived-tasks';
+import { isReturnReasonUpdate } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import {
   isAcceptedRestoreAction,
   requireRestoreArchiveReplay,
@@ -300,6 +301,12 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
       return; // Local: already written by TaskArchiveService before dispatch
     }
 
+    if (isReturnReasonUpdate(action.type, action)) {
+      await this._getTaskArchiveService().applyRestoreArchives(
+        requireRestoreArchiveReplay(action),
+      );
+      return;
+    }
     const { id, changes } = (action as ReturnType<typeof TaskSharedActions.updateTask>)
       .task;
 

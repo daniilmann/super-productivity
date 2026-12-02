@@ -20,6 +20,7 @@ import {
 import type { PrepareWeeklyAction } from './prepare-weekly-active-lifecycle';
 import { dispatchAndConfirm } from './weekly-batch-capture';
 import type { WeeklyCommandReceipt } from './weekly-command-receipt';
+import { isReturnReasonUpdate } from './weekly-return-reason-outcome';
 import { isAcceptedRestoreAction } from './weekly-restore-action';
 import { readWeeklyBarrier } from './weekly-shared-barrier';
 
@@ -100,7 +101,7 @@ export const acceptWeeklyTaskWrite = async (
         throw new Error('weeklyTaskUnavailable');
       }
       await dispatchAndConfirm(action, dispatch);
-      if (isAcceptedRestoreAction(action)) {
+      if (isAcceptedRestoreAction(action) || isReturnReasonUpdate(action.type, action)) {
         await finishLocalArchiveReopen(injector, identity.opId);
       }
       return { opId: identity.opId };

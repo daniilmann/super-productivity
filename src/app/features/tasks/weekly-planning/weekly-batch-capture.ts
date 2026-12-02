@@ -5,7 +5,11 @@ import { PermanentDeferredWriteError } from '../../../op-log/core/errors/sync-er
 import type { Operation } from '../../../op-log/core/operation.types';
 import type { PersistentAction } from '../../../op-log/core/persistent-action.interface';
 import type { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
-import { withStagedRestores } from '../../../op-log/persistence/weekly-restore-evidence';
+import {
+  RETURN_REASON_APPLICATION,
+  withStagedRestores,
+  type ArchiveApplication,
+} from '../../../op-log/persistence/weekly-restore-evidence';
 import {
   getNativePriorityCapture,
   loadNativePriorityClient,
@@ -17,6 +21,7 @@ import {
   isAcceptedRestoreAction,
   requireRestoreApplication,
 } from './weekly-restore-action';
+import { isReturnReasonUpdate } from './weekly-return-reason-outcome';
 import { readAcceptedRestore, restoreIdentity } from './weekly-restore-outcome';
 import {
   readWeeklyTaskUpdateOutcome,
@@ -138,7 +143,7 @@ const findCommittedBatch = async (
 export const appendWeeklyBatch = async (
   store: OperationLogStoreService,
   op: Operation,
-  application?: ReturnType<typeof requireRestoreApplication>,
+  application?: ArchiveApplication,
 ): Promise<boolean> => {
   if (await findCommittedBatch(store, op)) return false;
   try {
@@ -235,6 +240,9 @@ export const writeIdentity = (action: PersistentAction): OperationWrite | undefi
   const restore = isAcceptedRestoreAction(action)
     ? requireRestoreApplication(action)
     : undefined;
+  const archive =
+    restore ??
+    (isReturnReasonUpdate(action.type, action) ? RETURN_REASON_APPLICATION : undefined);
   const reserved = !!(identity || native);
   return {
     timestamp: identity?.acceptedAtUtc ?? native?.timestamp ?? Date.now(),
@@ -247,8 +255,8 @@ export const writeIdentity = (action: PersistentAction): OperationWrite | undefi
         ? Object.fromEntries(Object.entries(payload))
         : prepareNativePriorityPayload(native, payload, clientId),
     append: (store: OperationLogStoreService, op: Operation) =>
-      restore
-        ? appendWeeklyBatch(store, op, restore)
+      archive
+        ? appendWeeklyBatch(store, op, archive)
         : appendTaskOperation(store, op, native, reserved),
   };
 };

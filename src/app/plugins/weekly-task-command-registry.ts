@@ -34,6 +34,9 @@ interface Reservation {
   readonly result: Promise<AcceptedRef>;
 }
 
+const needsArchiveCompletion = ({ kind }: WeeklyTaskCommand): boolean =>
+  kind === 'reopen' || kind === 'setReturnReason';
+
 const UNKNOWN = { state: 'unknown' } as const;
 class UnprovenWeeklyReceipt extends Error {}
 const isRequest = createEquals<WeeklyIntentRequest>();
@@ -193,7 +196,7 @@ export class WeeklyTaskCommandRegistry {
         { pluginId, requestId: command.requestId, clientId, commandSha256 },
         true,
       );
-      if (previous?.state === 'accepted' && command.kind === 'reopen') {
+      if (previous?.state === 'accepted' && needsArchiveCompletion(command)) {
         try {
           await this.#tasks.resumeArchiveReopen(previous.ref.opId, clientId, isCurrent);
         } catch {
@@ -228,16 +231,13 @@ export class WeeklyTaskCommandRegistry {
     });
     requireCurrent(isCurrent);
     if (previous?.state === 'accepted') {
-      if (command.kind === 'reopen') {
+      if (needsArchiveCompletion(command)) {
         await this.#tasks.resumeArchiveReopen(previous.ref.opId, clientId, isCurrent);
       }
       return previous;
     }
     if (previous) throw new UnprovenWeeklyReceipt();
 
-    if (command.kind === 'setReturnReason') {
-      throw new Error('unsupportedFormat');
-    }
     const resultId = crypto.randomUUID();
     const { opId } = await apply(command, {
       clientId,

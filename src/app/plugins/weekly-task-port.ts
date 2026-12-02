@@ -121,9 +121,6 @@ export const createForkTaskMethods = (
   ) => {
     const admission = permit && permits.get(permit);
     if (!admission?.isCurrent()) throw new Error('weeklyTaskUnavailable');
-    if (command.kind === 'setReturnReason') {
-      throw new Error('unsupportedFormat');
-    }
     if (permit) permits.delete(permit);
     const { opId } = await injector
       .get(WeeklyTaskService)

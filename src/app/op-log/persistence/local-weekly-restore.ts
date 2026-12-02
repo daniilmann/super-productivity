@@ -5,6 +5,7 @@ import { ArchiveDbAdapter } from '../../core/persistence/archive-db-adapter.serv
 import { ClientIdService } from '../../core/util/client-id.service';
 import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
 import { WeeklyRestoreArchivePending } from '../../features/tasks/weekly-planning/weekly-restore-action';
+import { readReturnReasonOperation } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { ActionType, type OperationLogEntry } from '../core/operation.types';
@@ -47,7 +48,8 @@ export const resumeLocalArchiveReopen = async (
   await locks.request(LOCK_NAMES.OPERATION_LOG, async () => {
     const entry = await log.getOpById(opId);
     if (!entry) throw new WeeklyRestoreArchivePending();
-    if (entry.op.actionType !== ActionType.TASK_SHARED_RESTORE) return;
+    const updatesReason = !!readReturnReasonOperation(entry.op);
+    if (entry.op.actionType !== ActionType.TASK_SHARED_RESTORE && !updatesReason) return;
     const currentClient = await injector.get(ClientIdService).loadCommittedClientId();
     if (
       !isCurrent() ||
@@ -59,10 +61,18 @@ export const resumeLocalArchiveReopen = async (
       throw new Error('weeklyTaskUnavailable');
     }
     if (entry.applicationStatus === 'applied') return;
-    if (entry.applicationStatus !== 'archive_pending')
+    if (
+      entry.applicationStatus !== 'archive_pending' &&
+      !(updatesReason && entry.applicationStatus === 'failed')
+    )
       throw new WeeklyRestoreArchivePending();
     await locks.request(LOCK_NAMES.TASK_ARCHIVE, async () => {
       const archive = injector.get(ArchiveDbAdapter);
+      if (updatesReason) {
+        if (!isCurrent() || !hasBarrier()) throw new WeeklyRestoreArchivePending();
+        await finish(log, archive, entry);
+        return;
+      }
       const { application } = await archive.readLocalRestoreCheckpoint(entry);
       const { entities, isDataLoaded } = injector
         .get(Store)

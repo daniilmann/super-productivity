@@ -8,6 +8,7 @@ import {
   readWeeklyCommandReceipt,
   type WeeklyCommandReceipt,
 } from '../../features/tasks/weekly-planning/weekly-command-receipt';
+import { isReturnReasonUpdate } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
 import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
 import {
   ActionType,
@@ -24,7 +25,7 @@ import {
   type StoredOperationLogEntry,
 } from './operation-log-store-rows';
 
-const sameRestoreEnvelope = (sent: SyncOperation, stored: Operation): boolean =>
+const sameOperationEnvelope = (sent: SyncOperation, stored: Operation): boolean =>
   canonicalWeeklyJson({ ...sent, payload: null }) ===
   canonicalWeeklyJson({ ...stored, payload: null });
 
@@ -102,8 +103,9 @@ export const captureWeeklyUploadOutcomes = (
       actual.id !== op.id ||
       actual.clientId !== clientId ||
       op.clientId !== clientId ||
-      (op.actionType === ActionType.TASK_SHARED_RESTORE &&
-        !sameRestoreEnvelope(actual, op))
+      ((op.actionType === ActionType.TASK_SHARED_RESTORE ||
+        isReturnReasonUpdate(op.actionType, extractActionPayload(op.payload))) &&
+        !sameOperationEnvelope(actual, op))
     )
       continue;
     const outcomeJson = outcomeJsonFor({ ...op, payload: actual.payload });

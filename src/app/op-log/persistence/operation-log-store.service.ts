@@ -1384,17 +1384,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           STORE_NAMES.VECTOR_CLOCK,
           SINGLETON_KEY,
         );
-        for (const [index, seq] of seqs.entries()) {
-          const entry = await tx.get<StoredOperationLogEntry>(STORE_NAMES.OPS, seq);
-          if (entry?.applicationStatus !== 'pending') {
-            throw new Error(
-              `Reducer checkpoint requires pending remote operation at seq ${seq}.`,
-            );
-          }
-          await restore.persistStagedRestore(tx, ops[index], entry);
-          entry.applicationStatus = 'archive_pending';
-          await tx.put(STORE_NAMES.OPS, entry);
-        }
+        await restore.persistReducerArchiveCheckpoints(tx, seqs, ops);
 
         for (const opId of rejectedOpIds) {
           const entry = await tx.getFromIndex<StoredOperationLogEntry>(
@@ -1872,36 +1862,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
    */
   async getFailedRemoteOps(): Promise<OperationLogEntry[]> {
     await this._ensureInit();
-    let storedEntries: StoredOperationLogEntry[];
-    try {
-      const [archivePendingEntries, failedEntries] = await Promise.all([
-        this._adapter.getAllFromIndex<StoredOperationLogEntry>(
-          STORE_NAMES.OPS,
-          OPS_INDEXES.BY_SOURCE_AND_STATUS,
-          ['remote', 'archive_pending'],
-        ),
-        this._adapter.getAllFromIndex<StoredOperationLogEntry>(
-          STORE_NAMES.OPS,
-          OPS_INDEXES.BY_SOURCE_AND_STATUS,
-          ['remote', 'failed'],
-        ),
-      ]);
-      storedEntries = [...archivePendingEntries, ...failedEntries];
-    } catch (e) {
-      // Fallback for databases created before version 3 index migration
-      Log.warn(
-        'OperationLogStoreService: bySourceAndStatus index not found, using fallback scan',
-      );
-      const allOps = await this._adapter.getAll<StoredOperationLogEntry>(STORE_NAMES.OPS);
-      storedEntries = allOps.filter(
-        (entry) =>
-          entry.source === 'remote' &&
-          (entry.applicationStatus === 'archive_pending' ||
-            entry.applicationStatus === 'failed'),
-      );
-    }
-    // Decode and filter out rejected ops
-    return storedEntries.filter((e) => !e.rejectedAt).map(decodeStoredEntry);
+    return restore.readPendingArchiveRows(this._adapter);
   }
 
   async deleteOpsWhere(predicate: (entry: OperationLogEntry) => boolean): Promise<void> {

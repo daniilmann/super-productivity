@@ -3,6 +3,7 @@ import type { Task } from '../task.model';
 import { isCompletedTask, isWontDoTask } from '../util/is-wont-do-task';
 import { classifyCutoff, getWeekBounds, type WeekBounds } from './week-calendar';
 import type { WeeklyDoneDateOrigin } from './weekly-task-done-date';
+export type { WeeklyReturnNotes } from './weekly-return-note';
 
 export type WeeklyState = 'cancelled' | 'closed' | 'planned' | 'backlog';
 export type WeeklyOperation = Readonly<{ clientId: string; opId: string }>;
@@ -37,9 +38,6 @@ export const isKnownWeeklyPlanning = (
   planning: Task['weeklyPlanning'],
 ): planning is WeeklyPlanning => planning?.format === 1 && !!planning.revision;
 
-export type WeeklyReturnNotes = Readonly<
-  Record<string, Readonly<{ noteId: string; revision: WeeklyOperation; reason: string }>>
->;
 export type WeeklyFieldOrigins = Readonly<{
   title?: WeeklyOperation;
   priority?: WeeklyPriorityOrigin;
