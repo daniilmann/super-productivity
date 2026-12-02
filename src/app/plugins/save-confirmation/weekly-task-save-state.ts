@@ -18,7 +18,8 @@ import {
 import { selectProjectFeatureState } from '../../features/project/store/project.selectors';
 import { selectSectionFeatureState } from '../../features/section/store/section.selectors';
 import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
-import type { TaskState } from '../../features/tasks/task.model';
+import type { Task, TaskState } from '../../features/tasks/task.model';
+import { classifyCutoff } from '../../features/tasks/weekly-planning/week-calendar';
 import {
   assertWeeklyActiveOperation,
   isReceiptedWeeklyOutcome,
@@ -26,10 +27,6 @@ import {
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { reasonTaskSources } from '../../features/tasks/weekly-planning/prepare-weekly-return-reason';
 import { type WeeklyReturnReasonOutcome } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
-import {
-  getWeeklyOverviewTime,
-  projectReturn,
-} from '../../features/tasks/weekly-planning/weekly-task-overview';
 import { ServerClock } from './server-clock';
 import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
 import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
@@ -39,7 +36,11 @@ import {
   type RestorePlan,
 } from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
-import { isKnownWeeklyPlanning } from '../../features/tasks/weekly-planning/weekly-task-state';
+import {
+  isKnownWeeklyPlanning,
+  lastReturnFact,
+  type WeeklyTime,
+} from '../../features/tasks/weekly-planning/weekly-task-state';
 import { SyncWrapperService } from '../../imex/sync/sync-wrapper.service';
 import { LOCK_NAMES } from '../../op-log/core/operation-log.const';
 import {
@@ -64,6 +65,7 @@ type Ref = AcceptedRef['ref'];
 type Result =
   | Omit<Extract<SaveState, { state: 'saved' }>, 'sync'>
   | Omit<Exclude<SaveState, { state: 'saved' }>, 'sync'>;
+type ReturnComparison = 'current' | 'superseded' | 'unknown';
 type RestoreResult = {
   kind: 'restore';
   requestId: string;
@@ -111,6 +113,22 @@ const publicationEvidence = (
     resultId: ref.resultId,
     outcomeSha256: evidence.proof.outcomeSha256,
   };
+
+const compareReturn = (
+  task: Task,
+  assignmentId: string,
+  interval: WeeklyTime['interval'],
+): ReturnComparison => {
+  const before = lastReturnFact(task, 'before')?.assignmentId === assignmentId;
+  const elapsed = lastReturnFact(task, 'atOrAfter');
+  const after = elapsed?.assignmentId === assignmentId;
+  if (before === after) return before ? 'current' : 'superseded';
+
+  // When the cutoff changes the answer, only server time can settle it.
+  const side = interval && elapsed && classifyCutoff(interval, elapsed.endUtc);
+  if (!side || side === 'uncertain') return 'unknown';
+  return (side === 'before' ? before : after) ? 'current' : 'superseded';
+};
 
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskSaveState {
@@ -320,9 +338,8 @@ export class WeeklyTaskSaveState {
     // proven, even during startup before the task feature marks data loaded.
     if (outcome.kind === 'setReturnReason') {
       if (entry.applicationStatus !== 'applied') return { state: 'unknown' };
-      if (!this._matchesReturnReason(outcome, active, archives))
-        return { state: 'superseded' };
-      return this._confirmed(ref, entry, proof);
+      const state = this._compareReturnReason(outcome, active, archives);
+      return state === 'current' ? this._confirmed(ref, entry, proof) : { state };
     }
     const { entities, isDataLoaded } = active;
     if (!isDataLoaded) return { state: 'unknown' };
@@ -353,26 +370,29 @@ export class WeeklyTaskSaveState {
     return this._confirmed(ref, entry, proof);
   }
 
-  private _matchesReturnReason(
+  private _compareReturnReason(
     { taskId, assignmentId, fields }: WeeklyReturnReasonOutcome,
     active: TaskState,
     archives: RestoreArchives,
-  ): boolean {
+  ): ReturnComparison {
     const { task, location, archive } = reasonTaskSources(active, archives, taskId);
-    if (!task) return false;
-    const time = getWeeklyOverviewTime(this._clock.nowInterval());
+    if (!task) return 'superseded';
+    const interval = this._clock.nowInterval();
     const sources = location === 'active' ? [task] : archive;
-    return sources.every((copy) => {
-      const current = projectReturn(copy, time);
-      return (
-        current?.certainty === 'confirmed' &&
-        current.assignmentId === assignmentId &&
-        deepEqual(
+    let comparison: 'current' | 'unknown' = 'current';
+    for (const copy of sources) {
+      if (
+        !deepEqual(
           copy.weeklyReturnNotes?.[assignmentId],
           fields.weeklyReturnNotes[assignmentId],
         )
-      );
-    });
+      )
+        return 'superseded';
+      const match = compareReturn(copy, assignmentId, interval);
+      if (match === 'superseded') return match;
+      if (match === 'unknown') comparison = match;
+    }
+    return comparison;
   }
 
   private _confirmed(

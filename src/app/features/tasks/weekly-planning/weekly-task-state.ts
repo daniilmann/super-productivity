@@ -175,7 +175,7 @@ export const getWeeklyState = (task: Task, time: WeeklyTime): WeeklyState => {
     : 'backlog';
 };
 
-const lastReturnFact = (task: Task, side: Cutoff): ReturnFact | undefined => {
+export const lastReturnFact = (task: Task, side: Cutoff): ReturnFact | undefined => {
   const previous = planningOf(task)?.lastReturn;
   const assignment = openAssignment(task);
   if (
