@@ -189,6 +189,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/legacy-task-projection.ts` — shared task, patch and state projection for plugin reads and lifecycle hooks.
 - `src/app/plugins/{weekly-task-document,weekly-task-document-bootstrap,weekly-task-message,weekly-task-port}.ts` — mounted document registration, weekly reads and contextual intents, one-use application of the latest save candidate, and the legacy save-state adapter.
 - `src/app/plugins/weekly-task-document.fork.spec.ts` — two plans and subsequent reconciliation over a mounted document port and runner.
+- `src/app/plugins/weekly-archive-reopen.fork.spec.ts` with `weekly-archive-reopen-document.fixture.spec.ts` — mounted archive preview, reopening at the weekly cutoff, and confirmed tree restoration through the operation log.
 - `src/app/plugins/save-confirmation/weekly-task-save-state.ts` — current task save candidate from an exact upload and the installed projection.
 - `src/app/plugins/save-confirmation/weekly-save-application.ts` — application deadline, live form and document checks, and synchronous draft admission under both locks.
 - `src/app/features/tasks/weekly-planning/weekly-shared-barrier.ts` — shared browser or packaged Electron barrier for weekly writes and proof reads.
