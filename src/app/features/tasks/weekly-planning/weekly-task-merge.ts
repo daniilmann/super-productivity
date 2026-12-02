@@ -124,6 +124,11 @@ type FieldValue<K extends IndependentField> = {
   origin: WeeklyPriorityOrigin | null;
 };
 
+export const comparePriorityOrigins = (
+  a: WeeklyPriorityOrigin,
+  b: WeeklyPriorityOrigin | null,
+): number => (a.generation ?? 0) - (b?.generation ?? 0) || compareOperations(a, b);
+
 const fieldValue = <K extends IndependentField>(task: Task, field: K): FieldValue<K> => ({
   value: task[field],
   origin: task.weeklyFieldOrigins?.[field] ?? null,
@@ -139,17 +144,15 @@ const chooseField = <K extends IndependentField>(
   const origin: WeeklyPriorityOrigin | null =
     candidate.weeklyFieldOrigins?.[field] ?? null;
   const value = candidate[field];
-  const generationOrder =
-    field === 'priority'
-      ? (origin?.generation ?? 0) - (current.origin?.generation ?? 0)
-      : 0;
   const legacyPriorityClear =
     field === 'priority' &&
     origin?.generation === undefined &&
     (allowOmittedPriority || Object.hasOwn(candidate, field));
   const hasRankedValue =
     origin !== null &&
-    (generationOrder || compareOperations(origin, current.origin)) > 0 &&
+    (field === 'priority'
+      ? comparePriorityOrigins(origin, current.origin)
+      : compareOperations(origin, current.origin)) > 0 &&
     (value !== undefined || legacyPriorityClear);
   const hasLegacyValue =
     allowLegacyValue && origin === null && current.origin === null && value !== undefined;

@@ -34,6 +34,10 @@ import { selectPlannerState } from '../../features/planner/store/planner.selecto
 import { ConflictEntityStateService } from './conflict-entity-state.service';
 import { createLWWUpdateOp, mergeAndIncrementClocks } from './lww-update-op.util';
 import {
+  isPriorityOnlyConflictPatch,
+  reconcilePriorityFieldGroups,
+} from './weekly-priority-conflict';
+import {
   LWWResolution,
   MergedResolution,
   latestProjectMoveEntityIds,
@@ -108,7 +112,7 @@ export class ConflictLocalWinOpsService {
     // NOTE (#9426): `isFieldPatchEligible` refuses multi-entity ops, which is
     // load-bearing: a patched conflict bypasses `resolutions` and would starve
     // `_preservePartiallyRejectedLocalBulkPlanOps` while rejecting the bulk row.
-    const groups = fieldPatchGroups(sides);
+    const groups = reconcilePriorityFieldGroups(conflict, fieldPatchGroups(sides));
     const asSnapshot = MERGED_SNAPSHOT_TYPES.has(entityType);
     if (
       (!RECREATE_FALLBACK[entityType] && !asSnapshot) ||
@@ -170,7 +174,7 @@ export class ConflictLocalWinOpsService {
         clock,
         timestamp,
         'patch',
-        moves,
+        isPriorityOnlyConflictPatch(changes) ? undefined : moves,
         true,
       );
     });
@@ -199,7 +203,9 @@ export class ConflictLocalWinOpsService {
           ),
           Math.max(...localOps.map((op) => op.timestamp)),
           'patch',
-          latestProjectMoveEntityIds(entityId, localOps),
+          isPriorityOnlyConflictPatch(fields)
+            ? undefined
+            : latestProjectMoveEntityIds(entityId, localOps),
           true,
         ),
     });

@@ -30,6 +30,10 @@ import {
 } from '../../core/util/vector-clock';
 import { isMultiEntityOperation } from '../util/get-op-entity-ids.util';
 import {
+  reconcileSurvivingPriority,
+  survivingPriorityFields,
+} from './weekly-priority-conflict';
+import {
   isAdditiveTimeOp,
   isDisjointMergeEligible,
   isOpaqueChangeOp,
@@ -565,20 +569,26 @@ export const survivingLocalFields = (
 ): Record<string, unknown> | undefined => {
   const { localOps, remoteOps, entityType, entityId } = conflict;
   const readable = localOps.filter((op) => !isAdditiveTimeOp(op));
-  if (
-    !remoteOps.every((op) => isLwwUpdatePayload(op.payload)) ||
-    !supersededPatchFields(readable, entityType, payloadKey, entityId)
-  ) {
+  if (!supersededPatchFields(readable, entityType, payloadKey, entityId)) {
     return undefined;
+  }
+  if (!remoteOps.every((op) => isLwwUpdatePayload(op.payload))) {
+    return remoteOps.every((op) => op.actionType === ActionType.TASK_SHARED_UPDATE)
+      ? survivingPriorityFields(conflict, entityState)
+      : undefined;
   }
   const written = mergeChangedFields(readable, payloadKey, entityId);
   const surviving = Object.keys(written).filter(
     (field) => !NOISE_FIELDS.has(field) && deepEqual(entityState[field], written[field]),
   );
-  if (surviving.length === 0) return undefined;
   // A surviving done toggle carries its derived `doneOn` (`sideChanges`).
   const fields = surviving.includes('isDone') ? [...surviving, 'doneOn'] : surviving;
-  return Object.fromEntries(fields.map((field) => [field, entityState[field]]));
+  const patch = reconcileSurvivingPriority(
+    conflict,
+    entityState,
+    Object.fromEntries(fields.map((field) => [field, entityState[field]])),
+  );
+  return Object.keys(patch).length > 0 ? patch : undefined;
 };
 
 /**

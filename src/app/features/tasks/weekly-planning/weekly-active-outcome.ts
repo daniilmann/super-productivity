@@ -295,7 +295,7 @@ export const mergeWeeklyTaskUpdate = (
   }
   if (outcome.kind !== 'setPriority') return mergeWeeklyActiveOutcome(task, outcome);
   const merged = mergeWeeklyTaskLww(task, outcome.fields, 'patch');
-  if (!merged.ok) throw new Error(`Weekly task update: ${merged.error}`);
+  if ('error' in merged) throw new Error(`Weekly task update: ${merged.error}`);
   const { priority, weeklyFieldOrigins } = merged.value;
   if (outcome.origin === 'native') return { ...changes, priority, weeklyFieldOrigins };
   return weeklyFieldOrigins?.priority === outcome.fields.weeklyFieldOrigins.priority
