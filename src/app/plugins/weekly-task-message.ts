@@ -20,6 +20,7 @@ const commandErrors = new Set([
   'staleWeek',
   'uncertainTime',
   'incompleteSnapshot',
+  'ambiguousRestore',
   'writeDisabled',
 ]);
 

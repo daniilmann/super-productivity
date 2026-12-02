@@ -227,10 +227,7 @@ export const assertRestoreRow = (
   row: StoredOperationLogEntry,
   { bytes }: RestoreIdentity,
 ): void => {
-  if (
-    row.source !== 'remote' ||
-    canonicalOperation(decodeStoredEntry(row).op) !== bytes
-  ) {
+  if (canonicalOperation(decodeStoredEntry(row).op) !== bytes) {
     throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
   }
 };
@@ -278,6 +275,8 @@ export const withStagedRestores = async (
   }
 };
 
+export const hasStagedRestore = (op: Operation): boolean => stagedRestores.has(op);
+
 const stageRestore = async (
   op: Operation,
   result: RestoreApplication,
@@ -298,6 +297,33 @@ export const persistStagedRestore = (
   const staged = stagedRestores.get(op);
   if (!staged) return undefined;
   return persistRestoreCheckpoint(tx, op, row, staged);
+};
+
+type UnsequencedRow = Omit<StoredOperationLogEntry, 'seq'>;
+type AppendRow = (row: UnsequencedRow) => Promise<number>;
+
+export const add = (
+  tx: OpLogTx,
+  op: Operation,
+  row: UnsequencedRow,
+  append: AppendRow,
+): Promise<number> => {
+  const staged = stagedRestores.get(op);
+  if (!staged) return append(row);
+  return appendStagedRestore(tx, op, row, staged, append);
+};
+
+const appendStagedRestore = async (
+  tx: OpLogTx,
+  op: Operation,
+  row: UnsequencedRow,
+  staged: StagedRestore,
+  append: AppendRow,
+): Promise<number> => {
+  const pending = { ...row, applicationStatus: 'archive_pending' } as const;
+  const seq = await append(pending);
+  await persistRestoreCheckpoint(tx, op, { ...pending, seq }, staged);
+  return seq;
 };
 
 const persistRestoreCheckpoint = async (

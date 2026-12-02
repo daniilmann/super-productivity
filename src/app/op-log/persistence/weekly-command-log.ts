@@ -9,6 +9,7 @@ import {
   readWeeklyCommandReceipt,
   type WeeklyCommandReceipt,
 } from '../../features/tasks/weekly-planning/weekly-command-receipt';
+import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import {
   ActionType,
@@ -34,7 +35,8 @@ const readReceipt = (
     source !== 'local' ||
     reducerRejectedAt !== undefined ||
     op.clientId !== clientId ||
-    op.actionType !== ActionType.TASK_SHARED_UPDATE
+    (op.actionType !== ActionType.TASK_SHARED_UPDATE &&
+      op.actionType !== ActionType.TASK_SHARED_RESTORE)
   ) {
     return undefined;
   }
@@ -42,8 +44,10 @@ const readReceipt = (
     const payload = extractActionPayload(op.payload);
     const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
     const outcome = assertWeeklyActiveOperation(op.actionType, payload, op);
-    if (receipt && isReceiptedWeeklyOutcome(outcome)) {
-      const { requestId } = outcome;
+    const requestId = isReceiptedWeeklyOutcome(outcome)
+      ? outcome.requestId
+      : assertWeeklyRestoreOperation(op.actionType, payload, op)?.requestId;
+    if (receipt && requestId) {
       return { key: JSON.stringify([receipt.pluginId, requestId]), receipt };
     }
   } catch {

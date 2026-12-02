@@ -5,6 +5,7 @@ import { PermanentDeferredWriteError } from '../../../op-log/core/errors/sync-er
 import type { Operation } from '../../../op-log/core/operation.types';
 import type { PersistentAction } from '../../../op-log/core/persistent-action.interface';
 import type { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
+import { withStagedRestores } from '../../../op-log/persistence/weekly-restore-evidence';
 import {
   getNativePriorityCapture,
   loadNativePriorityClient,
@@ -12,6 +13,11 @@ import {
 import type { Task } from '../task.model';
 import { isReducerRejectedAction } from '../../../root-store/meta/reducer-failure-guard.meta-reducer';
 import { OpLog } from '../../../core/log';
+import {
+  isAcceptedRestoreAction,
+  requireRestoreApplication,
+} from './weekly-restore-action';
+import { readAcceptedRestore, restoreIdentity } from './weekly-restore-outcome';
 import {
   readWeeklyTaskUpdateOutcome,
   WEEKLY_ACTIVE_TASK_UPDATE_ACTION,
@@ -83,6 +89,9 @@ export const dispatchAndConfirm = async (
 export const identityForAction = (
   action: PersistentAction,
 ): WeeklyBatchIdentity | undefined => {
+  if (isAcceptedRestoreAction(action)) {
+    return restoreIdentity(readAcceptedRestore(action.weeklyOutcome));
+  }
   const outcome: unknown = action['weeklyOutcome'];
   if (outcome === undefined) return undefined;
   if (action.type === WEEKLY_PROJECT_BATCH_ACTION)
@@ -129,10 +138,18 @@ const findCommittedBatch = async (
 export const appendWeeklyBatch = async (
   store: OperationLogStoreService,
   op: Operation,
+  application?: ReturnType<typeof requireRestoreApplication>,
 ): Promise<boolean> => {
   if (await findCommittedBatch(store, op)) return false;
   try {
-    await store.appendWithVectorClockOverwrite(op, 'local');
+    const append = async (): Promise<void> => {
+      await store.appendWithVectorClockOverwrite(op, 'local');
+    };
+    if (application) {
+      await withStagedRestores([op], new Map([[op.id, application]]), append);
+    } else {
+      await append();
+    }
   } catch (error) {
     if (!(await findCommittedBatch(store, op))) throw error;
   }
@@ -215,6 +232,9 @@ export const writeIdentity = (action: PersistentAction): OperationWrite | undefi
     return undefined;
   }
   const identity = identityForAction(action);
+  const restore = isAcceptedRestoreAction(action)
+    ? requireRestoreApplication(action)
+    : undefined;
   const reserved = !!(identity || native);
   return {
     timestamp: identity?.acceptedAtUtc ?? native?.timestamp ?? Date.now(),
@@ -223,9 +243,13 @@ export const writeIdentity = (action: PersistentAction): OperationWrite | undefi
     hasNativePriority: !!native,
     client: (clients: ClientIdService) => clientForOperation(clients, native, identity),
     payload: (payload: Record<string, unknown>, clientId: string) =>
-      prepareNativePriorityPayload(native, payload, clientId),
+      restore
+        ? Object.fromEntries(Object.entries(payload))
+        : prepareNativePriorityPayload(native, payload, clientId),
     append: (store: OperationLogStoreService, op: Operation) =>
-      appendTaskOperation(store, op, native, reserved),
+      restore
+        ? appendWeeklyBatch(store, op, restore)
+        : appendTaskOperation(store, op, native, reserved),
   };
 };
 

@@ -8,6 +8,7 @@ import {
   readWeeklyCommandReceipt,
   type WeeklyCommandReceipt,
 } from '../../features/tasks/weekly-planning/weekly-command-receipt';
+import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
 import {
   ActionType,
   extractActionPayload,
@@ -22,6 +23,10 @@ import {
   decodeStoredEntry,
   type StoredOperationLogEntry,
 } from './operation-log-store-rows';
+
+const sameRestoreEnvelope = (sent: SyncOperation, stored: Operation): boolean =>
+  canonicalWeeklyJson({ ...sent, payload: null }) ===
+  canonicalWeeklyJson({ ...stored, payload: null });
 
 export interface WeeklyExactUpload {
   opId: string;
@@ -51,10 +56,18 @@ export const fingerprintWeeklyActiveOutcome = (
 ): Promise<string> => hashWeeklyJson(canonicalOutcome(outcome, receipt));
 
 const outcomeJsonFor = (op: Operation): string | undefined => {
-  if (op.entityType !== 'TASK' || op.actionType !== ActionType.TASK_SHARED_UPDATE)
+  if (
+    op.entityType !== 'TASK' ||
+    (op.actionType !== ActionType.TASK_SHARED_UPDATE &&
+      op.actionType !== ActionType.TASK_SHARED_RESTORE)
+  )
     return undefined;
   try {
     const payload = extractActionPayload(op.payload);
+    if (op.actionType === ActionType.TASK_SHARED_RESTORE) {
+      const restore = assertWeeklyRestoreOperation(op.actionType, payload, op);
+      return restore?.requestId ? canonicalWeeklyJson(op.payload) : undefined;
+    }
     const outcome = assertWeeklyActiveOperation(op.actionType, payload, op);
     if (outcome && outcome.origin !== 'native') {
       const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
@@ -66,6 +79,13 @@ const outcomeJsonFor = (op: Operation): string | undefined => {
     // Unreadable operations can still follow the ordinary acknowledgement path.
   }
   return undefined;
+};
+
+export const fingerprintWeeklyRestoreOperation = (
+  op: Operation,
+): Promise<string> | undefined => {
+  const json = outcomeJsonFor(op);
+  return json === undefined ? undefined : hashWeeklyJson(json);
 };
 
 /** Freeze the actual outgoing payload before the encryption step wraps it. */
@@ -81,7 +101,9 @@ export const captureWeeklyUploadOutcomes = (
       source !== 'local' ||
       actual.id !== op.id ||
       actual.clientId !== clientId ||
-      op.clientId !== clientId
+      op.clientId !== clientId ||
+      (op.actionType === ActionType.TASK_SHARED_RESTORE &&
+        !sameRestoreEnvelope(actual, op))
     )
       continue;
     const outcomeJson = outcomeJsonFor({ ...op, payload: actual.payload });

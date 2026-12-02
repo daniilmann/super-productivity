@@ -100,6 +100,8 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 36 | Preserve the original task priority revision through field patches, retries after ordinary updates, and whole-task replacements | `src/app/op-log/sync/{conflict-field-patch.util,conflict-local-win-ops.service,conflict-resolution.service}.ts` | permanent | `weekly-priority-write-order.fork.spec.ts`; `weekly-priority-follow-up.fork.spec.ts` |
 | 37 | Dispatch ordinary task fields immediately, bind native priority to the same committed operation, and confirm the result for dependent callers | `src/app/core/util/client-id.service.ts`; `src/app/features/tasks/task-bulk-action.service.ts`; `src/app/features/boards/board-panel/panel-task-changes.service.ts`; `src/app/op-log/capture/{operation-capture.meta-reducer,operation-log.effects}.ts`; `src/app/plugins/plugin-bridge.service.ts` | permanent | `weekly-priority-write-order.fork.spec.ts`; `weekly-priority-native-replay.fork.spec.ts`; bulk action specs |
 
+| 38  | Reopen an archived weekly task in one local operation, resume unfinished archive writes, and verify exact upload against all restore participants                                                 | `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/op-log/{apply/{archive-operation-handler.effects,operation-converter.util},persistence/{archive-store.service,operation-log-store.service},validation/validate-operation-payload}.ts`; `src/app/root-store/meta/task-shared-meta-reducers/section-shared.reducer.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                         | permanent               | `weekly-archive-reopen.fork.spec.ts`; archive, replay and exact upload specs                                                                                                                                                                                                                                        |
+
 ## Upstream change budget
 
 In the fast gate, each changed upstream file may add at most this many lines against the pinned upstream base; deleted lines do not count, and new fork files are not counted. Binary changes to upstream files and replacements with symbolic links cannot be measured by this budget and fail the gate. Edit the number below to change the budget; the gate reads it from here. Raising the budget requires the repository owner's approval.
@@ -207,6 +209,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
 - `src/app/op-log/sync/weekly-priority-conflict.ts` — independent priority selection and exact transport patches during TASK conflict resolution.
 - `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.
+- `src/app/features/tasks/weekly-planning/{accept-weekly-task-write,prepare-weekly-archive-reopen,weekly-restore-outcome}.ts` — shared write admission, archive reopen preparation, and validation of the captured restore.
 - `src/app/op-log/apply/bulk-weekly-restore.ts` — archive projection and results scoped to the successful reducer pass.
 - `src/app/root-store/meta/task-shared-meta-reducers/weekly-restore-active.ts` — exact active changes from the accepted restore result.
 - `src/app/features/archive/weekly-restore-archive.ts` — archive projections and exact per-part removal by ID.
@@ -218,6 +221,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/op-log/persistence/weekly-restore-archive-transaction.ts` — checks unfinished archive parts and verifies the checkpoint in each part's write transaction. Unresolved participants keep their copies while confirmed removals commit.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
+- `src/app/op-log/persistence/local-weekly-restore.ts` — finish or resume the original local restore checkpoint under the archive lock.
 - `src/app/op-log/validation/weekly-planning-validation.ts` — stored weekly field validation for task slices and whole snapshots.
 - `src/app/op-log/validation/weekly-task-validation.fork.spec.ts`
 - `src/app/pages/config-page/config-page.component.fork.spec.ts`

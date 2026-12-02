@@ -18,6 +18,7 @@ import { OP_LOG_SYNC_LOGGER } from '../core/sync-logger.adapter';
 import { isValidDBDateStr } from '../../util/get-db-date-str';
 import { assertWeeklyActiveOperation } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { assertWeeklyBatchOperation } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
+import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
 
 /**
  * Result of validating an operation payload.
@@ -631,13 +632,16 @@ export const validateOperationPayload = (op: Operation): PayloadValidationResult
     if (!assertWeeklyActiveOperation(op.actionType, actionPayload, op)) {
       assertWeeklyBatchOperation(op.actionType, actionPayload, op);
     }
+    assertWeeklyRestoreOperation(op.actionType, actionPayload, op);
   } catch {
     return {
       success: false,
       error:
-        op.actionType === ActionType.TASK_SHARED_UPDATE
-          ? 'Invalid weekly task operation'
-          : 'Invalid weekly batch operation',
+        op.actionType === ActionType.TASK_SHARED_RESTORE
+          ? 'Invalid weekly restore operation'
+          : op.actionType === ActionType.TASK_SHARED_UPDATE
+            ? 'Invalid weekly task operation'
+            : 'Invalid weekly batch operation',
     };
   }
 

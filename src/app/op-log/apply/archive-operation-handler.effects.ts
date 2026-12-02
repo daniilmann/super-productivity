@@ -9,6 +9,7 @@ import {
 import { devError } from '../../util/dev-error';
 import { SnackService } from '../../core/snack/snack.service';
 import { T } from '../../t.const';
+import { isAcceptedRestoreAction } from '../../features/tasks/weekly-planning/weekly-restore-action';
 
 /**
  * Unified effect for all archive-affecting operations.
@@ -84,6 +85,7 @@ export class ArchiveOperationHandlerEffects {
     () =>
       this._localActions$.pipe(
         filter(isArchiveAffectingAction),
+        filter((action) => !isAcceptedRestoreAction(action)),
         mergeMap(async (action) => {
           try {
             await this._archiveOperationHandler.enqueueLocalOperation(action);

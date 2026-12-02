@@ -13,6 +13,7 @@ import {
   hashWeeklyJson,
 } from '../features/tasks/weekly-planning/weekly-command-receipt';
 import { isValidWeeklyReason } from '../features/tasks/weekly-planning/weekly-task-state';
+import { WeeklyRestoreArchivePending } from '../features/tasks/weekly-planning/weekly-restore-action';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
 import { WeeklyCommandLog } from '../op-log/persistence/weekly-command-log';
@@ -119,7 +120,7 @@ export class WeeklyTaskCommandRegistry {
     const existing = this.#requests.get(key);
     if (existing) return this._join(existing, fingerprint, isCurrent);
     if (mode === 'reconcile') {
-      return this._reconcile(pluginId, intent.requestId, fingerprint, isCurrent);
+      return this._reconcile(pluginId, intent, fingerprint, isCurrent);
     }
 
     const command = structuredClone(intent);
@@ -139,7 +140,10 @@ export class WeeklyTaskCommandRegistry {
     try {
       void enqueue(() =>
         this._submit(pluginId, command, reservation, isCurrent, apply),
-      ).then(resolve, reject);
+      ).then(resolve, (error: unknown) => {
+        if (error instanceof WeeklyRestoreArchivePending) this.#requests.delete(key);
+        reject(error);
+      });
     } catch (error) {
       reject(error);
     }
@@ -174,7 +178,7 @@ export class WeeklyTaskCommandRegistry {
 
   private async _reconcile(
     pluginId: string,
-    requestId: string,
+    command: WeeklyTaskCommand,
     fingerprint: Reservation['fingerprint'],
     isCurrent: () => boolean,
   ): Promise<WeeklyIntentReply> {
@@ -185,12 +189,18 @@ export class WeeklyTaskCommandRegistry {
       ]);
       if (!clientId || !commandSha256) return UNKNOWN;
       requireCurrent(isCurrent);
-      return (
-        (await this.#commands.find(
-          { pluginId, requestId, clientId, commandSha256 },
-          true,
-        )) ?? UNKNOWN
+      const previous = await this.#commands.find(
+        { pluginId, requestId: command.requestId, clientId, commandSha256 },
+        true,
       );
+      if (previous?.state === 'accepted' && command.kind === 'reopen') {
+        try {
+          await this.#tasks.resumeArchiveReopen(previous.ref.opId, clientId, isCurrent);
+        } catch {
+          return UNKNOWN;
+        }
+      }
+      return previous ?? UNKNOWN;
     } finally {
       requireCurrent(isCurrent);
     }
@@ -217,13 +227,15 @@ export class WeeklyTaskCommandRegistry {
       commandSha256,
     });
     requireCurrent(isCurrent);
-    if (previous?.state === 'accepted') return previous;
+    if (previous?.state === 'accepted') {
+      if (command.kind === 'reopen') {
+        await this.#tasks.resumeArchiveReopen(previous.ref.opId, clientId, isCurrent);
+      }
+      return previous;
+    }
     if (previous) throw new UnprovenWeeklyReceipt();
 
-    if (
-      command.kind === 'setReturnReason' ||
-      (command.kind === 'reopen' && command.restoreToken !== undefined)
-    ) {
+    if (command.kind === 'setReturnReason') {
       throw new Error('unsupportedFormat');
     }
     const resultId = crypto.randomUUID();

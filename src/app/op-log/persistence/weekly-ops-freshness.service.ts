@@ -78,11 +78,13 @@ export class WeeklyOpsFreshness {
     lastSeq: number,
     prunedThrough: number | null,
   ): boolean {
+    const frontier = this._frontier.frontierSeq;
     return (
       basis !== null &&
       basis === this.installedBasis &&
       (!basis.importStamp || basis.importStamp.clientId === clientId) &&
-      this._frontier.frontierSeq === lastSeq &&
+      (frontier === lastSeq ||
+        (frontier === null && lastSeq === 0 && basis.anchorSeq === 0)) &&
       this._frontier.isSaveSafeAt(lastSeq) &&
       prunedThrough !== null &&
       prunedThrough <= basis.anchorSeq &&

@@ -11,14 +11,23 @@ import type {
 import { combineLatest, firstValueFrom } from 'rxjs';
 import { ArchiveDbAdapter } from '../../core/persistence/archive-db-adapter.service';
 import { ClientIdService } from '../../core/util/client-id.service';
-import { readRestoreArchives } from '../../features/archive/weekly-restore-archive';
+import {
+  readRestoreArchives,
+  type RestoreArchives,
+} from '../../features/archive/weekly-restore-archive';
 import { selectTaskFeatureState } from '../../features/tasks/store/task.selectors';
+import type { TaskState } from '../../features/tasks/task.model';
 import {
   assertWeeklyActiveOperation,
   isReceiptedWeeklyOutcome,
   type ReceiptedWeeklyOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { readWeeklyCommandReceipt } from '../../features/tasks/weekly-planning/weekly-command-receipt';
+import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
+import {
+  matchesRestoreProjection,
+  type RestorePlan,
+} from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
 import { isKnownWeeklyPlanning } from '../../features/tasks/weekly-planning/weekly-task-state';
 import { SyncWrapperService } from '../../imex/sync/sync-wrapper.service';
@@ -30,6 +39,7 @@ import {
 import { OperationLogStoreService } from '../../op-log/persistence/operation-log-store.service';
 import {
   fingerprintWeeklyActiveOutcome,
+  fingerprintWeeklyRestoreOperation,
   type WeeklyExactUpload,
 } from '../../op-log/persistence/weekly-exact-upload';
 import { WeeklyOpsFreshness } from '../../op-log/persistence/weekly-ops-freshness.service';
@@ -44,13 +54,18 @@ type Ref = AcceptedRef['ref'];
 type Result =
   | Omit<Extract<SaveState, { state: 'saved' }>, 'sync'>
   | Omit<Exclude<SaveState, { state: 'saved' }>, 'sync'>;
+type RestoreResult = {
+  kind: 'restore';
+  requestId: string;
+  matches?: (active: TaskState) => boolean;
+};
 type Evidence = {
   basis: WeeklyOpsFreshness['installedBasis'];
   clientId: string;
   lastSeq: number;
   prunedThrough: number | null;
   entry: OperationLogEntry;
-  outcome: ReceiptedWeeklyOutcome;
+  outcome: ReceiptedWeeklyOutcome | RestoreResult;
   archived: boolean;
   proof?: WeeklyExactUpload;
 };
@@ -197,39 +212,76 @@ export class WeeklyTaskSaveState {
     )
       return undefined;
 
+    const accepted = await this._readAccepted(entry, ref, isCurrent);
+    return accepted && { ...accepted, basis, clientId, entry, lastSeq, prunedThrough };
+  }
+
+  private async _readAccepted(
+    entry: OperationLogEntry,
+    ref: Ref,
+    isCurrent: () => boolean,
+  ): Promise<Pick<Evidence, 'outcome' | 'archived' | 'proof'> | undefined> {
     const payload = extractActionPayload(entry.op.payload);
     const receipt = readWeeklyCommandReceipt(payload['weeklyCommandReceipt']);
-    const outcome = assertWeeklyActiveOperation(entry.op.actionType, payload, entry.op);
-    if (
-      receipt?.pluginId !== WEEKLY_TASK_PLUGIN_ID ||
-      receipt.resultId !== ref.resultId ||
-      !isReceiptedWeeklyOutcome(outcome)
-    )
+    if (receipt?.pluginId !== WEEKLY_TASK_PLUGIN_ID || receipt.resultId !== ref.resultId)
       return undefined;
+    const active = assertWeeklyActiveOperation(entry.op.actionType, payload, entry.op);
+    const restore = assertWeeklyRestoreOperation(entry.op.actionType, payload, entry.op);
+    const outcome = isReceiptedWeeklyOutcome(active) ? active : undefined;
+    if (!outcome && !restore?.requestId) return undefined;
     const [archives, proof] = await Promise.all([
       readRestoreArchives(this._archive),
       this._log.readWeeklyExactUpload(ref.opId),
     ]);
     if (!isCurrent()) return undefined;
     const archived =
-      Object.hasOwn(archives.young.entities, outcome.taskId) ||
-      Object.hasOwn(archives.old.entities, outcome.taskId);
+      !!outcome &&
+      (Object.hasOwn(archives.young.entities, outcome.taskId) ||
+        Object.hasOwn(archives.old.entities, outcome.taskId));
     const exact =
       proof?.opId === ref.opId &&
       proof.seq === entry.seq &&
-      proof.clientId === clientId &&
+      proof.clientId === entry.op.clientId &&
       Number.isSafeInteger(proof.confirmedAt) &&
-      proof.outcomeSha256 === (await fingerprintWeeklyActiveOutcome(outcome, receipt));
+      proof.outcomeSha256 ===
+        (await (outcome
+          ? fingerprintWeeklyActiveOutcome(outcome, receipt)
+          : fingerprintWeeklyRestoreOperation(entry.op)));
+    const accepted =
+      outcome ?? (restore && (await this._readRestoreResult(entry, restore, archives)));
+    if (!accepted || !isCurrent()) return undefined;
     return {
-      basis,
-      clientId,
-      entry,
-      outcome,
-      lastSeq,
-      prunedThrough,
+      outcome: accepted,
       archived,
       ...(exact && { proof }),
     };
+  }
+
+  private async _readRestoreResult(
+    entry: OperationLogEntry,
+    restore: RestorePlan,
+    archives: RestoreArchives,
+  ): Promise<RestoreResult | undefined> {
+    if (!restore.requestId) return undefined;
+    const result: RestoreResult = { kind: 'restore', requestId: restore.requestId };
+    if (
+      entry.applicationStatus !== 'applied' ||
+      entry.rejectedAt !== undefined ||
+      entry.reducerRejectedAt !== undefined
+    )
+      return result;
+    const checkpoint = await this._archive.readLocalRestoreCheckpoint(entry);
+    if (checkpoint.completed.young && checkpoint.completed.old) {
+      result.matches = (active) =>
+        matchesRestoreProjection(
+          restore,
+          checkpoint.application,
+          active,
+          archives.young,
+          archives.old,
+        );
+    }
+    return result;
   }
 
   private _result(ref: Ref, evidence?: Evidence): Result {
@@ -247,8 +299,14 @@ export class WeeklyTaskSaveState {
     const { entry, outcome, archived, proof } = evidence;
     if (entry.rejectedAt !== undefined || entry.reducerRejectedAt !== undefined)
       return { state: 'failed' };
-    const { entities, isDataLoaded } = this._active();
+    const active = this._active();
+    const { entities, isDataLoaded } = active;
     if (!isDataLoaded) return { state: 'unknown' };
+    if (outcome.kind === 'restore') {
+      if (!outcome.matches) return { state: 'unknown' };
+      if (!outcome.matches(active)) return { state: 'superseded' };
+      return this._confirmed(ref, entry, proof);
+    }
     const { taskId } = outcome;
     const task = Object.hasOwn(entities, taskId) ? entities[taskId] : undefined;
     if (!task || archived) return { state: 'superseded' };
@@ -265,6 +323,14 @@ export class WeeklyTaskSaveState {
           deepEqual(task.weeklyPlanning, fields.weeklyPlanning);
     if (!matches) return { state: 'superseded' };
 
+    return this._confirmed(ref, entry, proof);
+  }
+
+  private _confirmed(
+    ref: Ref,
+    entry: OperationLogEntry,
+    proof?: WeeklyExactUpload,
+  ): Result {
     if (proof)
       return { state: 'saved', resultId: ref.resultId, savedAt: proof.confirmedAt };
     return { state: entry.syncedAt === undefined ? 'pending' : 'unknown' };

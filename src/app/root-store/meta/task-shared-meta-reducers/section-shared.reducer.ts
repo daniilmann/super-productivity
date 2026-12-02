@@ -8,6 +8,10 @@ import {
 import { Section, SectionState } from '../../../features/section/section.model';
 import * as SectionActions from '../../../features/section/store/section.actions';
 import { TaskSharedActions } from '../task-shared.actions';
+import {
+  isAcceptedRestoreAction,
+  requireRestoreApplication,
+} from '../../../features/tasks/weekly-planning/weekly-restore-action';
 import { TASK_FEATURE_NAME } from '../../../features/tasks/store/task.reducer';
 import { TAG_FEATURE_NAME, tagAdapter } from '../../../features/tag/store/tag.reducer';
 import {
@@ -435,6 +439,16 @@ const ACTION_HANDLERS: Record<string, Handler> = {
     return handleMoveToOtherProject(state, task.id, targetProjectId);
   },
   [TaskSharedActions.restoreTask.type]: (state, action) => {
+    if (isAcceptedRestoreAction(action)) {
+      const { byId } = requireRestoreApplication(action);
+      const restoredIds = Object.entries(byId).flatMap(([id, { active }]) =>
+        active.kind === 'set' ? [id] : [],
+      );
+      return withSectionStateUpdate(
+        state,
+        removeTaskIdsFromProjectSections(state[SECTION_FEATURE_NAME], restoredIds),
+      );
+    }
     // Restored tasks come back without a section (mirror of how restore
     // drops missing tagIds) — strip any stale refs left by a pre-fix
     // archive. The guard mirrors the lifecycle reducer's idempotent

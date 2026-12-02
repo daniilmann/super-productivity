@@ -6,8 +6,7 @@ import type { RestoreApplication } from './weekly-restore-plan';
 type RestoreAction = ReturnType<typeof TaskSharedActions.restoreTask>;
 type AcceptedRestoreAction = RestoreAction & { weeklyOutcome: unknown };
 
-// Only the bulk replay pass can supply this field. Persisted action payloads
-// contain string keys and cannot supply a replay result.
+// The local admission and bulk replay paths carry the result outside the payload.
 const restoreApplication = Symbol('restoreApplication');
 type RestoreCarrier = { [restoreApplication]?: RestoreApplication };
 const restoreArchiveReplay = Symbol('restoreArchiveReplay');
@@ -22,6 +21,12 @@ type RestoreFailure =
   | 'weeklyRestoreProjectionUnavailable'
   | 'weeklyRestoreArchiveChanged'
   | 'weeklyRestoreArchiveUnavailable';
+
+export class WeeklyRestoreArchivePending extends Error {
+  constructor() {
+    super('weeklyRestoreArchivePending');
+  }
+}
 
 export class WeeklyRestoreReplayError extends Error {
   constructor(code: RestoreFailure) {

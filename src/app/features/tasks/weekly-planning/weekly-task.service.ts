@@ -8,21 +8,13 @@ import type {
 } from '@super-productivity/plugin-api';
 import { firstValueFrom } from 'rxjs';
 import { ArchiveDbAdapter } from '../../../core/persistence/archive-db-adapter.service';
-import { ClientIdService } from '../../../core/util/client-id.service';
-import { getIsApplyingRemoteOps } from '../../../op-log/capture/operation-capture.meta-reducer';
-import { OperationCaptureService } from '../../../op-log/capture/operation-capture.service';
-import { getPhantomChangeRisk } from '../../../op-log/capture/phantom-change-guard.util';
 import { LockAcquisitionTimeoutError } from '../../../op-log/core/errors/sync-errors';
 import { LOCK_NAMES } from '../../../op-log/core/operation-log.const';
-import { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
-import { WeeklyOpsFreshness } from '../../../op-log/persistence/weekly-ops-freshness.service';
 import { LockService } from '../../../op-log/sync/lock.service';
-import { OperationWriteFlushService } from '../../../op-log/sync/operation-write-flush.service';
 import { ServerClock } from '../../../plugins/save-confirmation/server-clock';
 import type { RootState } from '../../../root-store/root-state';
 import { TaskSharedActions } from '../../../root-store/meta/task-shared.actions';
-import { uuidv7 } from '../../../util/uuid-v7';
-import { archiveTasks, readRestoreArchives } from '../../archive/weekly-restore-archive';
+import { archiveTasks } from '../../archive/weekly-restore-archive';
 import { selectTaskFeatureState } from '../store/task.selectors';
 import type { Task } from '../task.model';
 import { type WeeklyDoneDateOutcome } from './weekly-active-outcome';
@@ -30,8 +22,6 @@ import {
   dispatchObservingAutoClose,
   type ObserveNativeAutoClose,
 } from './native-auto-close-dispatch';
-import { dispatchAndConfirm } from './weekly-batch-capture';
-import type { WeeklyCommandReceipt } from './weekly-command-receipt';
 import { preparePriorityOutcome } from './weekly-priority-outcome';
 import {
   prepareActiveLifecycle,
@@ -56,28 +46,29 @@ import {
   type ActiveWeeklyIntent,
 } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
-import { readWeeklyBarrier } from './weekly-shared-barrier';
 import { createWeeklyOverviewTokenEncoder } from './weekly-overview-token';
+import {
+  prepareArchiveReopen,
+  type ArchiveReopenCommand,
+} from './prepare-weekly-archive-reopen';
+import { resumeLocalArchiveReopen } from '../../../op-log/persistence/local-weekly-restore';
+import { WeeklyRestoreArchivePending } from './weekly-restore-action';
+import {
+  acceptWeeklyTaskWrite,
+  type ActiveCommandAdmission,
+} from './accept-weekly-task-write';
 
-type ActiveLifecycleCommand = ActiveWeeklyIntent & {
+type ActiveLifecycleCommand = (ActiveWeeklyIntent | ArchiveReopenCommand) & {
   taskId: string;
   requestId: string;
   expectedToken: string;
 };
 type PriorityCommand = Extract<WeeklyTaskCommand, { kind: 'setPriority' }>;
 
-interface ActiveCommandAdmission {
-  readonly clientId: string;
-  readonly receipt: WeeklyCommandReceipt;
-  readonly isCurrent: () => boolean;
-}
-
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskService {
-  private readonly _clientIds = inject(ClientIdService);
   private readonly _clock = inject(ServerClock);
   private readonly _locks = inject(LockService);
-  private readonly _flush = inject(OperationWriteFlushService);
   private readonly _injector = inject(Injector);
   private readonly _encodeOverviewToken = createWeeklyOverviewTokenEncoder();
 
@@ -126,7 +117,7 @@ export class WeeklyTaskService {
     readCurrent: () => PrepareWeeklyAction,
     dispatch: (action: Action) => void,
   ): Promise<void> {
-    await this._accept(writeEnabled, readCurrent, dispatch);
+    await acceptWeeklyTaskWrite(this._injector, writeEnabled, readCurrent, dispatch);
   }
 
   executeActiveLifecycle(
@@ -151,6 +142,14 @@ export class WeeklyTaskService {
     if (intent.kind === 'plan' && !isCalendarWeek(intent.week))
       throw new Error('invalidInput');
     const store = this._injector.get<Store<RootState>>(Store);
+    if (command.kind === 'reopen') {
+      const active = store.selectSignal(selectTaskFeatureState);
+      if (!Object.hasOwn(active().entities, taskId)) {
+        return this._reopenFromArchive({ ...command, kind: 'reopen' }, store, admission);
+      }
+      if ('restoreToken' in command && command.restoreToken !== undefined)
+        throw new Error('staleTask');
+    }
     const readTask = this._readActiveTask(store, taskId);
     const shown = readTask();
     // HMAC is asynchronous. Compare its exact input to the live token under the lock.
@@ -161,7 +160,8 @@ export class WeeklyTaskService {
       encodeLifecycle(this._encodeOverviewToken, shownToken),
       shownPriority && this._encodeOverviewToken('priority', ...shownPriority),
     ]);
-    const committed = await this._accept(
+    const committed = await acceptWeeklyTaskWrite(
+      this._injector,
       writeEnabled,
       () => {
         const task = readTask();
@@ -203,6 +203,53 @@ export class WeeklyTaskService {
     );
     if (!committed) throw new Error('staleTask');
     return committed;
+  }
+
+  private async _reopenFromArchive(
+    command: ArchiveReopenCommand,
+    store: Store<RootState>,
+    admission?: ActiveCommandAdmission,
+  ): Promise<{ opId: string }> {
+    const active = store.selectSignal(selectTaskFeatureState);
+    const committed = await acceptWeeklyTaskWrite(
+      this._injector,
+      this._injector.get(WEEKLY_TASK_WRITE_ENABLED),
+      async (archives) => {
+        if (!archives) throw new Error('incompleteSnapshot');
+        const shown = active();
+        const prepare = await prepareArchiveReopen(
+          command,
+          shown,
+          archives,
+          getWeeklyOverviewTime(this._clock.nowInterval()),
+          this._encodeOverviewToken,
+          admission?.receipt,
+        );
+        return (identity, time) => {
+          if (active() !== shown) throw new Error('staleTask');
+          return prepare(identity, time);
+        };
+      },
+      (action) => {
+        store.dispatch(action);
+      },
+      admission,
+      true,
+    );
+    if (!committed) throw new Error('staleTask');
+    return committed;
+  }
+
+  resumeArchiveReopen(
+    opId: string,
+    clientId: string,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    return resumeLocalArchiveReopen(this._injector, opId, clientId, isCurrent).catch(
+      () => {
+        throw new WeeklyRestoreArchivePending();
+      },
+    );
   }
 
   async executeNativeLifecycle(
@@ -273,7 +320,8 @@ export class WeeklyTaskService {
     const store = this._injector.get<Store<RootState>>(Store);
     const readTask = this._readActiveTask(store, shownTask.id);
     const shownToken = getWeeklyToken(shownTask, 'active');
-    await this._accept(
+    await acceptWeeklyTaskWrite(
+      this._injector,
       writeEnabled,
       () => {
         const task = readTask();
@@ -326,71 +374,5 @@ export class WeeklyTaskService {
       if (!task) throw new Error('missingTask');
       return task;
     };
-  }
-
-  private async _accept(
-    writeEnabled: boolean,
-    readCurrent: () => PrepareWeeklyAction | null,
-    dispatch: (action: Action) => void,
-    admission?: ActiveCommandAdmission,
-    requireArchives = false,
-  ): Promise<{ opId: string } | null> {
-    if (!writeEnabled) throw new Error('Weekly task writes are disabled');
-
-    const hasBarrier = await readWeeklyBarrier();
-    const log = this._injector.get(OperationLogStoreService);
-    const freshness = this._injector.get(WeeklyOpsFreshness);
-    const capture = this._injector.get(OperationCaptureService);
-
-    for (let attempt = 0; attempt < 5; attempt++) {
-      if (!hasBarrier()) throw new Error('Weekly task write has no shared barrier');
-      await this._flush.flushPendingWrites();
-      if (!hasBarrier()) throw new Error('Weekly task write has no shared barrier');
-      const acceptCurrent = async (): Promise<{ opId: string } | false | null> => {
-        if (this._flush.hasPendingWrites()) return false;
-        if (requireArchives) {
-          await readRestoreArchives(this._injector.get(ArchiveDbAdapter)).catch(() => {
-            throw new Error('incompleteSnapshot');
-          });
-        }
-        const basis = freshness.installedBasis;
-        const clientId = await this._clientIds.loadCommittedClientId();
-        if (!clientId) throw new Error('Weekly task write has no committed client');
-        const lastSeq = await log.getLastSeq();
-        const prunedThrough = await log.getPrunedThrough();
-        const rebuildIncomplete = await log.isRawRebuildIncomplete();
-
-        if (
-          rebuildIncomplete ||
-          !freshness.isCurrentAt(basis, clientId, lastSeq, prunedThrough)
-        ) {
-          throw new Error('Weekly task write has no current installed projection');
-        }
-        // Release the lock so writes captured during the reads can finish before retrying.
-        if (this._flush.hasPendingWrites()) return false;
-        if (getIsApplyingRemoteOps() || getPhantomChangeRisk(capture)) {
-          throw new Error('Weekly task write has unsettled changes');
-        }
-        const prepare = readCurrent();
-        if (!prepare) return null;
-        const interval = this._clock.nowInterval();
-        if (!interval) throw new Error('Weekly task write needs fresh server time');
-        const acceptedAtUtc = interval.lowerUtc;
-        const identity = { clientId, opId: uuidv7(), acceptedAtUtc };
-        const action = prepare(identity, { nowUtc: acceptedAtUtc, interval });
-        if (admission && (admission.clientId !== clientId || !admission.isCurrent())) {
-          throw new Error('weeklyTaskUnavailable');
-        }
-        await dispatchAndConfirm(action, dispatch);
-        return { opId: identity.opId };
-      };
-      const committed = await this._locks.request(LOCK_NAMES.OPERATION_LOG, () =>
-        requireArchives
-          ? this._locks.request(LOCK_NAMES.TASK_ARCHIVE, acceptCurrent)
-          : acceptCurrent(),
-      );
-      if (committed !== false) return committed;
-    }
-    throw new Error('Could not admit the weekly task write ahead of pending writes');
   }
 }

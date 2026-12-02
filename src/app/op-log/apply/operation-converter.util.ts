@@ -17,6 +17,7 @@ import { isValidDBDateStr } from '../../util/get-db-date-str';
 import { applyClearedFields } from '../../util/cleared-update-fields';
 import { assertWeeklyActiveOperation } from '../../features/tasks/weekly-planning/weekly-active-outcome';
 import { assertWeeklyBatchOperation } from '../../features/tasks/weekly-planning/weekly-batch-outcome';
+import { assertWeeklyRestoreOperation } from '../../features/tasks/weekly-planning/weekly-restore-outcome';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -332,6 +333,7 @@ export const convertOpToAction = (
     actionPayload = addReplaySafeDoneFields(actionType, actionPayload, op);
   }
   if (!weeklyUpdate) assertWeeklyBatchOperation(actionType, checkedPayload, op);
+  assertWeeklyRestoreOperation(actionType, checkedPayload, op);
   actionPayload = stripMalformedConvertToMainTaskParentTagIds(
     actionType,
     actionPayload,

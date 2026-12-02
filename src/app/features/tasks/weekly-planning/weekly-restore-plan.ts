@@ -24,6 +24,7 @@ export interface RestorePlan {
   rootId: string;
   participants: readonly Participant[];
   token: string;
+  requestId?: string;
 }
 
 type Keep = { kind: 'keep' };
@@ -130,6 +131,58 @@ export const archiveMatchesRestoreInput = (
 
 const sameTask = (left: Task | undefined, right: Task | undefined): boolean =>
   deepEqual(left, right) || fingerprint(left) === fingerprint(right);
+
+type Placement = Pick<
+  Task,
+  'parentId' | 'projectId' | 'tagIds' | 'dueDay' | 'dueWithTime'
+>;
+
+const placement = ({
+  parentId,
+  projectId,
+  tagIds,
+  dueDay,
+  dueWithTime,
+}: Task): Placement => ({
+  parentId,
+  projectId,
+  tagIds,
+  dueDay,
+  dueWithTime,
+});
+
+export const matchesRestoreProjection = (
+  plan: RestorePlan,
+  application: RestoreApplication,
+  active: TaskArchive,
+  young: TaskArchive,
+  old: TaskArchive,
+): boolean => {
+  const all = snapshots(active, young, old);
+  return plan.participants.every(({ task }) => {
+    const id = task.id;
+    const result = application.byId[id];
+    const copies = getCopies(all, id);
+    if (
+      !copies?.active ||
+      (result.status !== 'applied' && result.status !== 'alreadyApplied')
+    )
+      return false;
+    const activeMatches =
+      result.active.kind === 'set'
+        ? sameTask(copies.active, result.active.task)
+        : deepEqual(placement(copies.active), placement(task));
+    if (!activeMatches) return false;
+    return (['young', 'old'] as const).every((part) => {
+      const origin = application.archiveInputs[id][part];
+      const { ids, state } = all[part];
+      if (result[part].kind === 'remove' || !origin.listed) {
+        return !ids.has(id) && !Object.hasOwn(state.entities, id);
+      }
+      return ids.has(id) && matches(copies[part], origin.fingerprint);
+    });
+  });
+};
 
 const primary = ({ active, young, old }: Copies): Task | undefined =>
   active ?? young ?? old;

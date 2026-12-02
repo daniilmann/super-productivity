@@ -5,7 +5,7 @@ import {
 } from '../../features/archive/weekly-restore-archive';
 import { WeeklyRestoreReplayError } from '../../features/tasks/weekly-planning/weekly-restore-action';
 import { archiveMatchesRestoreInput } from '../../features/tasks/weekly-planning/weekly-restore-plan';
-import type { Operation } from '../core/operation.types';
+import type { Operation, OperationLogEntry } from '../core/operation.types';
 import {
   OPS_INDEXES,
   SINGLETON_KEY,
@@ -104,6 +104,20 @@ const checkCheckpoint = async (
     )
   )
     throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
+};
+
+export const readLocalRestoreCheckpoint = async (
+  db: OpLogDbAdapter,
+  entry: OperationLogEntry,
+): Promise<RestoreEvidence> => {
+  const identity = await identifyRestore(entry.op);
+  return db.transaction([STORE_NAMES.OPS, STORE_NAMES.META], 'readonly', async (tx) => {
+    const evidence = await readEvidence(tx, entry.op, identity);
+    if (entry.source !== 'local' || evidence.seq !== entry.seq)
+      throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
+    await checkCheckpoint(tx, entry.op, identity, evidence);
+    return evidence;
+  });
 };
 
 const preflightRestore = (

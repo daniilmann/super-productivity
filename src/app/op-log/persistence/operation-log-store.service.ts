@@ -87,7 +87,7 @@ import {
   rebasePendingLocalOpsInTx,
 } from './rebase-pending-local-ops.util';
 import { createAcknowledgementPort } from './operation-acknowledgement';
-import * as weeklyRestore from './weekly-restore-evidence';
+import * as restore from './weekly-restore-evidence';
 import { deletePrunedOps, prunedThroughReader } from './weekly-ops-freshness';
 
 export interface MixedSourceOperationBatch {
@@ -1391,8 +1391,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
               `Reducer checkpoint requires pending remote operation at seq ${seq}.`,
             );
           }
-          const restore = weeklyRestore.persistStagedRestore(tx, ops[index], entry);
-          if (restore) await restore;
+          await restore.persistStagedRestore(tx, ops[index], entry);
           entry.applicationStatus = 'archive_pending';
           await tx.put(STORE_NAMES.OPS, entry);
         }
@@ -1805,7 +1804,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           OPS_INDEXES.BY_ID,
           opId,
         );
-        if (entry && !weeklyRestore.isAppliedWeeklyRestore(entry)) {
+        if (entry && !restore.isAppliedWeeklyRestore(entry)) {
           const newRetryCount = (entry.retryCount ?? 0) + 1;
           entry.applicationStatus = 'failed';
           entry.retryCount = newRetryCount;
@@ -2252,7 +2251,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       [STORE_NAMES.OPS, STORE_NAMES.META],
       'readwrite',
       async (tx) => {
-        await weeklyRestore.clearOperationsAndRestoreEvidence(tx);
+        await restore.clearOperationsAndRestoreEvidence(tx);
         await tx.put(
           STORE_NAMES.META,
           buildFullStateOpsMeta([]),
@@ -2314,7 +2313,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
                 );
               }
             }
-            await weeklyRestore.clearOperationsAndRestoreEvidence(tx);
+            await restore.clearOperationsAndRestoreEvidence(tx);
             await tx.put(
               STORE_NAMES.META,
               buildFullStateOpsMeta([]),
@@ -2743,7 +2742,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
 
     try {
       const storeNames: OpLogStoreName[] = [STORE_NAMES.OPS, STORE_NAMES.VECTOR_CLOCK];
-      if (isFullStateOpType(op.opType)) {
+      if (isFullStateOpType(op.opType) || restore.hasStagedRestore(op)) {
         storeNames.push(STORE_NAMES.META);
       }
       const writtenSeq = await this._adapter.transaction(
@@ -2752,7 +2751,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
         async (tx) => {
           // 1. Append operation to ops store (encoded to compact format)
           const entry = this._buildStoredEntry(op, source, options);
-          const seq = await tx.add(STORE_NAMES.OPS, entry);
+          const seq = await restore.add(tx, op, entry, (e) => tx.add(STORE_NAMES.OPS, e));
           await this._recordFullStateOpInTx(tx, entry.op, seq);
 
           // 2. Update vector clock to match the operation's clock (only for
@@ -2935,7 +2934,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           // "queued -> tx aborts -> client_id unchanged" path. Atomicity itself
           // is order-independent.
           await tx.put(STORE_NAMES.CLIENT_ID, syncImportOp.clientId, SINGLETON_KEY);
-          await weeklyRestore.clearOperationsAndRestoreEvidence(tx);
+          await restore.clearOperationsAndRestoreEvidence(tx);
 
           const seq = await tx.add(
             STORE_NAMES.OPS,

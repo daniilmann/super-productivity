@@ -82,6 +82,12 @@ export class ArchiveDbAdapter {
     return this._archiveStore.applyWeeklyRestore(replay);
   }
 
+  readLocalRestoreCheckpoint(
+    entry: Parameters<ArchiveStoreService['readLocalRestoreCheckpoint']>[0],
+  ): ReturnType<ArchiveStoreService['readLocalRestoreCheckpoint']> {
+    return this._archiveStore.readLocalRestoreCheckpoint(entry);
+  }
+
   /**
    * Atomically saves both archiveYoung and archiveOld in a single transaction.
    *
