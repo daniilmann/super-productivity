@@ -115,9 +115,11 @@ export const archiveMatchesRestoreInput = (
 ): boolean => {
   const layer = index(tasks);
   return Object.entries(application.archiveInputs).every(([id, inputs]) => {
+    const result = application.byId[id];
+    if (result.status === 'unresolved') return true;
     const observed = archiveInput(layer, id);
     const expected = inputs[part];
-    const change = application.byId[id][part];
+    const change = result[part];
     const expectedFingerprint =
       change.kind === 'remove' ? change.expectedFingerprint : expected.fingerprint;
     return (

@@ -88,7 +88,7 @@ import {
 } from './rebase-pending-local-ops.util';
 import { acknowledgeOperations } from './acknowledge-operations.util';
 import { ReceiptStore } from '../../plugins/save-confirmation/receipt-store';
-import { persistStagedRestore } from './weekly-restore-evidence';
+import * as weeklyRestore from './weekly-restore-evidence';
 
 export interface MixedSourceOperationBatch {
   ops: readonly Operation[];
@@ -1339,8 +1339,12 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
     this._invalidateUnsyncedCache();
   }
 
-  // Commit reducer status, restore evidence and clocks together. Updating the
-  // clock cache after commit keeps the next local operation causally ordered.
+  /**
+   * Atomically records reducer completion and merges the corresponding clocks.
+   * A committed reducer must never be durable without its clock: that would let
+   * the next local operation be causally older than state already visible in
+   * NgRx. The in-memory cache is updated only after the transaction commits.
+   */
   async markReducersCommittedAndMergeClocks(
     seqs: number[],
     ops: Operation[],
@@ -1373,7 +1377,6 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           STORE_NAMES.VECTOR_CLOCK,
           SINGLETON_KEY,
         );
-
         for (const [index, seq] of seqs.entries()) {
           const entry = await tx.get<StoredOperationLogEntry>(STORE_NAMES.OPS, seq);
           if (entry?.applicationStatus !== 'pending') {
@@ -1381,7 +1384,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
               `Reducer checkpoint requires pending remote operation at seq ${seq}.`,
             );
           }
-          const restore = persistStagedRestore(tx, ops[index], entry);
+          const restore = weeklyRestore.persistStagedRestore(tx, ops[index], entry);
           if (restore) await restore;
           entry.applicationStatus = 'archive_pending';
           await tx.put(STORE_NAMES.OPS, entry);
@@ -1808,9 +1811,8 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           OPS_INDEXES.BY_ID,
           opId,
         );
-        if (entry) {
+        if (entry && !weeklyRestore.isAppliedWeeklyRestore(entry)) {
           const newRetryCount = (entry.retryCount ?? 0) + 1;
-
           entry.applicationStatus = 'failed';
           entry.retryCount = newRetryCount;
           await tx.put(STORE_NAMES.OPS, entry);
@@ -2267,7 +2269,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       [STORE_NAMES.OPS, STORE_NAMES.META],
       'readwrite',
       async (tx) => {
-        await tx.clear(STORE_NAMES.OPS);
+        await weeklyRestore.clearOperationsAndRestoreEvidence(tx);
         await tx.put(
           STORE_NAMES.META,
           buildFullStateOpsMeta([]),
@@ -2329,7 +2331,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
                 );
               }
             }
-            await tx.clear(STORE_NAMES.OPS);
+            await weeklyRestore.clearOperationsAndRestoreEvidence(tx);
             await tx.put(
               STORE_NAMES.META,
               buildFullStateOpsMeta([]),
@@ -2950,8 +2952,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           // "queued -> tx aborts -> client_id unchanged" path. Atomicity itself
           // is order-independent.
           await tx.put(STORE_NAMES.CLIENT_ID, syncImportOp.clientId, SINGLETON_KEY);
-
-          await tx.clear(STORE_NAMES.OPS);
+          await weeklyRestore.clearOperationsAndRestoreEvidence(tx);
 
           const seq = await tx.add(
             STORE_NAMES.OPS,

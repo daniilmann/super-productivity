@@ -30,7 +30,9 @@ export class WeeklyRestoreReplayError extends Error {
   }
 }
 
-export const hasWeeklyRestoreOutcome = (payload: unknown): boolean =>
+export const hasWeeklyRestoreOutcome = (
+  payload: unknown,
+): payload is { weeklyOutcome: unknown } =>
   typeof payload === 'object' &&
   payload !== null &&
   Object.hasOwn(payload, 'weeklyOutcome');

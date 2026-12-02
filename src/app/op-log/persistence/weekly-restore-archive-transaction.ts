@@ -28,6 +28,9 @@ import {
 const archiveStores = { young: STORE_NAMES.ARCHIVE_YOUNG, old: STORE_NAMES.ARCHIVE_OLD };
 type RestoreIdentity = Awaited<ReturnType<typeof identifyRestore>>;
 
+const hasUnresolvedRestore = ({ application }: RestoreEvidence): boolean =>
+  Object.values(application.byId).some(({ status }) => status === 'unresolved');
+
 const readEvidence = async (
   tx: OpLogTx,
   op: Operation,
@@ -58,14 +61,11 @@ const saveDirectRestore = async (
   { op, application }: Extract<RestoreArchiveReplay, { mode: 'direct' }>,
   identity: RestoreIdentity,
 ): Promise<void> => {
+  const direct = createRestoreEvidence(op, identity, application);
   await db.transaction([STORE_NAMES.META], 'readwrite', async (tx) => {
     const previous = await tx.get<unknown>(STORE_NAMES.META, identity.key);
     if (previous === undefined) {
-      await tx.put(
-        STORE_NAMES.META,
-        createRestoreEvidence(op, identity, application),
-        identity.key,
-      );
+      await tx.put(STORE_NAMES.META, direct, identity.key);
       return;
     }
     const evidence = requireRestoreEvidence(previous, op, identity);
@@ -89,12 +89,21 @@ const checkCheckpoint = async (
   if (
     !row ||
     evidence.seq !== row.seq ||
-    (row.applicationStatus !== 'archive_pending' && row.applicationStatus !== 'failed') ||
     row.rejectedAt !== undefined ||
     row.reducerRejectedAt !== undefined
   )
     throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
   assertRestoreRow(row, identity);
+  if (
+    row.applicationStatus !== 'archive_pending' &&
+    row.applicationStatus !== 'failed' &&
+    !(
+      row.applicationStatus === 'applied' &&
+      evidence.completed.old &&
+      !hasUnresolvedRestore(evidence)
+    )
+  )
+    throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
 };
 
 const preflightRestore = (
@@ -108,13 +117,6 @@ const preflightRestore = (
     async (tx) => {
       const evidence = await readEvidence(tx, op, identity);
       if (mode !== 'direct') await checkCheckpoint(tx, op, identity, evidence);
-      if (
-        Object.values(evidence.application.byId).some(
-          ({ status }) => status === 'unresolved',
-        )
-      ) {
-        throw new WeeklyRestoreReplayError('weeklyRestoreUnresolved');
-      }
       for (const part of RESTORE_PARTS) {
         if (!evidence.completed[part]) await readCheckedArchive(tx, evidence, part);
       }
@@ -127,12 +129,18 @@ const commitRestorePart = (
   op: Operation,
   identity: RestoreIdentity,
   part: RestorePart,
-  checkpointSeq: RestoreEvidence['seq'],
-): Promise<void> =>
-  db.transaction([archiveStores[part], STORE_NAMES.META], 'readwrite', async (tx) => {
+  expected: RestoreEvidence,
+): Promise<void> => {
+  const stores: string[] = [archiveStores[part], STORE_NAMES.META];
+  if (expected.seq !== null) stores.push(STORE_NAMES.OPS);
+  return db.transaction(stores, 'readwrite', async (tx) => {
     const evidence = await readEvidence(tx, op, identity);
-    if (evidence.seq !== checkpointSeq)
+    if (
+      evidence.seq !== expected.seq ||
+      !deepEqual(evidence.application, expected.application)
+    )
       throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
+    if (evidence.seq !== null) await checkCheckpoint(tx, op, identity, evidence);
     if (evidence.completed[part]) return;
 
     const entry = await readCheckedArchive(tx, evidence, part);
@@ -146,6 +154,7 @@ const commitRestorePart = (
     evidence.completed[part] = true;
     await tx.put(STORE_NAMES.META, evidence, identity.key);
   });
+};
 
 // The caller holds TASK_ARCHIVE across preflight and both native transactions.
 export const applyWeeklyRestoreArchives = async (
@@ -158,8 +167,10 @@ export const applyWeeklyRestoreArchives = async (
     const evidence = await preflightRestore(db, replay, identity);
     for (const part of RESTORE_PARTS) {
       if (!evidence.completed[part])
-        await commitRestorePart(db, replay.op, identity, part, evidence.seq);
+        await commitRestorePart(db, replay.op, identity, part, evidence);
     }
+    if (hasUnresolvedRestore(evidence))
+      throw new WeeklyRestoreReplayError('weeklyRestoreUnresolved');
   } catch (error) {
     if (error instanceof WeeklyRestoreReplayError) throw error;
     throw new WeeklyRestoreReplayError('weeklyRestoreArchiveUnavailable');

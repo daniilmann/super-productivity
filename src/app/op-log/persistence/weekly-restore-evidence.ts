@@ -1,6 +1,13 @@
-import { WeeklyRestoreReplayError } from '../../features/tasks/weekly-planning/weekly-restore-action';
+import {
+  hasWeeklyRestoreOutcome,
+  WeeklyRestoreReplayError,
+} from '../../features/tasks/weekly-planning/weekly-restore-action';
 import type { RestoreApplication } from '../../features/tasks/weekly-planning/weekly-restore-plan';
-import type { Operation } from '../core/operation.types';
+import {
+  ActionType,
+  extractActionPayload,
+  type Operation,
+} from '../core/operation.types';
 import { encodeOperation } from './compact/operation-codec.service';
 import { STORE_NAMES } from './db-keys.const';
 import type { OpLogTx } from './op-log-db-adapter';
@@ -11,6 +18,7 @@ import {
 
 export const RESTORE_PARTS = ['young', 'old'] as const;
 export type RestorePart = (typeof RESTORE_PARTS)[number];
+const RESTORE_EVIDENCE_PREFIX = 'weekly_restore:';
 
 export type RestoreArchiveReplay =
   | { op: Operation; mode: 'checkpoint' }
@@ -99,6 +107,38 @@ const validApplication = (value: unknown): value is RestoreApplication => {
   );
 };
 
+const acceptedRestorePayload = (
+  op: Operation,
+): { weeklyOutcome: unknown } | undefined => {
+  if (op.actionType !== ActionType.TASK_SHARED_RESTORE) return undefined;
+  const payload = extractActionPayload(op.payload);
+  return hasWeeklyRestoreOutcome(payload) ? payload : undefined;
+};
+
+const matchesAcceptedParticipants = (
+  op: Operation,
+  application: RestoreApplication,
+): boolean => {
+  const plan = acceptedRestorePayload(op)?.weeklyOutcome;
+  if (
+    !isRecord(plan) ||
+    plan.rootId !== application.rootId ||
+    !Array.isArray(plan.participants)
+  )
+    return false;
+
+  const ids = new Set(Object.keys(application.byId));
+  return (
+    plan.participants.every(
+      (participant: unknown) =>
+        isRecord(participant) &&
+        isRecord(participant.task) &&
+        typeof participant.task.id === 'string' &&
+        ids.delete(participant.task.id),
+    ) && ids.size === 0
+  );
+};
+
 // The compact codec fixes the persisted operation envelope. Sort JSON object keys
 // so the same accepted bytes have the same digest after a cold decode.
 const canonicalOperation = (op: Operation): string =>
@@ -116,7 +156,7 @@ export const identifyRestore = async (op: Operation): Promise<RestoreIdentity> =
   const bytes = canonicalOperation(op);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bytes));
   return {
-    key: `weekly_restore:${op.id}`,
+    key: `${RESTORE_EVIDENCE_PREFIX}${op.id}`,
     bytes,
     fingerprint: Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0'),
@@ -129,7 +169,8 @@ export const createRestoreEvidence = (
   { fingerprint }: RestoreIdentity,
   application: RestoreApplication,
 ): RestoreEvidence => {
-  if (!validApplication(application)) throw invalidRestoreEvidence();
+  if (!validApplication(application) || !matchesAcceptedParticipants(op, application))
+    throw invalidRestoreEvidence();
   return {
     opId: op.id,
     clientId: op.clientId,
@@ -171,6 +212,7 @@ export const requireRestoreEvidence = (
   ) {
     throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
   }
+  if (!matchesAcceptedParticipants(op, value.application)) throw invalidRestoreEvidence();
   return {
     opId: value.opId,
     clientId: value.clientId,
@@ -191,6 +233,20 @@ export const assertRestoreRow = (
   ) {
     throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
   }
+};
+
+export const isAppliedWeeklyRestore = (row: StoredOperationLogEntry): boolean => {
+  if (row.applicationStatus !== 'applied' || row.source !== 'remote') return false;
+  return acceptedRestorePayload(decodeStoredEntry(row).op) !== undefined;
+};
+
+export const clearOperationsAndRestoreEvidence = async (tx: OpLogTx): Promise<void> => {
+  await tx.clear(STORE_NAMES.OPS);
+  await tx.iterate(STORE_NAMES.META, {}, (_value, key) =>
+    typeof key === 'string' && key.startsWith(RESTORE_EVIDENCE_PREFIX)
+      ? 'delete'
+      : 'continue',
+  );
 };
 
 interface StagedRestore {
