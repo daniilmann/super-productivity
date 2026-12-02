@@ -18,6 +18,8 @@ import { createKrSession } from './kr-session';
 import type { AssistantRuntime } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
 import { readAssistantPluginAssets } from './plugin-assets';
+import { installAssistantArchiveOffer } from './plugin-archive-ipc';
+import type { AssistantPluginArchiveStore } from './plugin-archive-store';
 import {
   createAssistantPluginDocument,
   ASSISTANT_PLUGIN_SCHEME,
@@ -52,7 +54,8 @@ export interface AssistantPluginPorts {
   profile: AssistantProfilePort;
   ownerProfile?: KrOwnerProfile;
   stockPage?: string;
-  readArchive: () => Promise<Uint8Array>;
+  archive?: AssistantPluginArchiveStore;
+  readArchive: () => Promise<Uint8Array | undefined>;
   verifyArchive: (candidate: unknown) => Buffer | undefined;
   exchange: AssistantExchange;
   kr?: {
@@ -71,6 +74,8 @@ export const installAssistantPluginEntry = (
     return;
   }
   const open = ports && createAssistantPluginLoader(parent, ports);
+  if (ports?.archive && ports.stockPage)
+    installAssistantArchiveOffer(contents, ports.stockPage, ports.archive);
   contents.ipc.handle(
     'assistant-plugin:request-open',
     (event, krRef: unknown, ...extra: unknown[]) => {
@@ -100,6 +105,7 @@ const createAssistantPluginLoader = (
   {
     profile,
     ownerProfile,
+    archive,
     readArchive,
     verifyArchive,
     exchange,
@@ -137,7 +143,9 @@ const createAssistantPluginLoader = (
       createKrProfileSetup(
         ownerProfile,
         async (authority, signal) =>
-          !!verifyArchive(await readArchive()) && (await checkStock(authority, signal)),
+          !!verifyArchive(await readArchive().catch(() => undefined)) &&
+          (await checkStock(authority, signal)),
+        archive,
       );
     const windowLifetime = {
       signal: lifetime.signal,

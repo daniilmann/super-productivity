@@ -14,7 +14,7 @@ export const checkKrPairing = async (
 ): Promise<boolean> => {
   const isLive = (): boolean => Date.now() < deadline;
   const { authority: port } = bindKrSessionAuthority(authority.scope, authority, isLive);
-  const admitted = await reader.admit(authority.scope, isLive, port);
+  const admitted = await reader.admit(authority.scope, isLive, port, deadline);
   return admitted?.() === true;
 };
 

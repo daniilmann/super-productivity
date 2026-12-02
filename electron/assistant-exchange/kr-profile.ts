@@ -33,7 +33,8 @@ const KEYCHAIN_ITEM_LIMIT = 12 * 1024;
 const PROFILE_ACCOUNT = sha256('planner-kr-owner-public-registry-v1');
 
 interface StoredProfile {
-  readonly admitted: KrPublicProfile | null;
+  readonly registryWitness: KrPublicProfile | null;
+  readonly admissionActive: boolean;
   readonly retired: readonly string[];
 }
 
@@ -44,7 +45,7 @@ const canAdmit = (candidate: KrPublicProfile, previous: StoredProfile): boolean 
     ({ trust }) => trust.state === 'active',
   );
   if (active.some((signer) => previous.retired.includes(scopeId(signer)))) return false;
-  const old = previous.admitted?.registry;
+  const old = previous.registryWitness?.registry;
   const known = new Set(old?.signers.map(scopeId));
   if (
     candidate.registry.signers.some(
@@ -55,7 +56,7 @@ const canAdmit = (candidate: KrPublicProfile, previous: StoredProfile): boolean 
     return false;
   if (!old) return true;
   if (old.revision === candidate.registry.revision)
-    return jcs(previous.admitted) === jcs(candidate);
+    return previous.admissionActive && jcs(previous.registryWitness) === jcs(candidate);
   const sameLine = jcs(old.line) === jcs(candidate.registry.line);
   if (!sameLine) return old.line.lineId !== candidate.registry.line.lineId;
   if (jcs(old.initial) !== jcs(candidate.registry.initial)) return false;
@@ -97,31 +98,51 @@ const nextRecord = (
       .map(scopeId),
   );
   const retired = new Set(previous.retired);
-  for (const signer of previous.admitted?.registry.signers ?? []) {
+  for (const signer of previous.registryWitness?.registry.signers ?? []) {
     const id = scopeId(signer);
     if (!active.has(id)) retired.add(id);
   }
   for (const signer of admitted?.registry.signers ?? []) {
     if (signer.trust.state === 'closed') retired.add(scopeId(signer));
   }
-  return { admitted, retired: [...retired].sort() };
+  return {
+    registryWitness: admitted ?? previous.registryWitness,
+    admissionActive: admitted !== null,
+    retired: [...retired].sort(),
+  };
 };
 
 const readStoredProfile = (bytes?: Buffer): StoredProfile | undefined => {
-  if (!bytes) return { admitted: null, retired: [] };
+  if (!bytes) return { registryWitness: null, admissionActive: false, retired: [] };
   try {
     const value: unknown = JSON.parse(bytes.toString('utf8'));
+    const record = hasOnlyFields(value, ['admitted', 'retired'])
+      ? {
+          registryWitness: value.admitted,
+          admissionActive: value.admitted !== null,
+          retired: value.retired,
+        }
+      : value;
     if (
-      !hasOnlyFields(value, ['admitted', 'retired']) ||
-      !Array.isArray(value.retired) ||
-      !value.retired.every(
+      !hasOnlyFields(record, ['registryWitness', 'admissionActive', 'retired']) ||
+      typeof record.admissionActive !== 'boolean' ||
+      !Array.isArray(record.retired) ||
+      !record.retired.every(
         (item: unknown) => typeof item === 'string' && /^[0-9a-f]{64}$/.test(item),
       )
     )
       return undefined;
-    const admitted =
-      value.admitted === null ? null : readKrPublicProfile(jcs(value.admitted));
-    return admitted === undefined ? undefined : { admitted, retired: value.retired };
+    const registryWitness =
+      record.registryWitness === null
+        ? null
+        : readKrPublicProfile(jcs(record.registryWitness));
+    if (registryWitness === undefined || (record.admissionActive && !registryWitness))
+      return undefined;
+    return {
+      registryWitness,
+      admissionActive: record.admissionActive,
+      retired: record.retired,
+    };
   } catch {
     return undefined;
   } finally {
@@ -163,8 +184,12 @@ export const createKrOwnerProfile = (presence: KrProfilePresencePort): KrOwnerPr
     }
   };
 
-  const current = (): KrReadAuthorityCapture | undefined =>
-    stored?.admitted ? captureKrPublicProfile(stored.admitted) : undefined;
+  const admitted = (): KrPublicProfile | undefined =>
+    stored?.admissionActive ? (stored.registryWitness ?? undefined) : undefined;
+  const current = (): KrReadAuthorityCapture | undefined => {
+    const profile = admitted();
+    return profile && captureKrPublicProfile(profile);
+  };
   const save = async (
     record: StoredProfile,
     signal: AbortSignal,
@@ -195,12 +220,12 @@ export const createKrOwnerProfile = (presence: KrProfilePresencePort): KrOwnerPr
     getActiveScope: () => current()?.scope,
     getKrReadAuthority: current,
     getKrRegistry: () => {
-      const registry = current() && stored?.admitted?.registry;
+      const registry = current() && admitted()?.registry;
       return registry && structuredClone(registry);
     },
     getKrBinding: () => {
       const authority = current();
-      const signer = stored?.admitted?.registry.signers.find(
+      const signer = admitted()?.registry.signers.find(
         ({ scope, trust }) =>
           trust.state === 'active' && scope.profileId === authority?.scope.profileId,
       );
@@ -216,7 +241,7 @@ export const createKrOwnerProfile = (presence: KrProfilePresencePort): KrOwnerPr
       listeners.add(invalidate);
       return () => listeners.delete(invalidate);
     },
-    hasAdmission: () => !!stored?.admitted,
+    hasAdmission: () => !!admitted(),
     canAccept: (candidate) =>
       !!stored && !!captureKrPublicProfile(candidate) && canAdmit(candidate, stored),
     accept: async (candidate, signal, checkStock) => {
@@ -230,7 +255,7 @@ export const createKrOwnerProfile = (presence: KrProfilePresencePort): KrOwnerPr
       );
     },
     revoke: (signal) =>
-      stored?.admitted
+      stored?.admissionActive
         ? save(nextRecord(null, stored), signal, () => Promise.resolve(true))
         : Promise.resolve(false),
     createKey: async (signal) => {

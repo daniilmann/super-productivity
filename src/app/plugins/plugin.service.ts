@@ -45,6 +45,7 @@ import {
   readPluginTranslationsFromZip,
 } from './util/read-plugin-translations-from-zip.util';
 import { BUNDLED_PLUGIN_IDS, BUNDLED_PLUGIN_PATHS } from './bundled-plugins.const';
+import { offerAssistantPluginArchive } from './util/request-assistant.util';
 
 /**
  * Thrown by `_fireOnReady` when the user explicitly DENIES a nodeExecution consent
@@ -1021,8 +1022,7 @@ export class PluginService implements OnDestroy {
       }
 
       // Convert File to Uint8Array
-      const arrayBuffer = await file.arrayBuffer();
-      const zipData = new Uint8Array(arrayBuffer);
+      const zipData = new Uint8Array(await file.arrayBuffer());
 
       // Extract ZIP contents
       const extractedFiles = await new Promise<Record<string, Uint8Array>>(
@@ -1237,6 +1237,7 @@ export class PluginService implements OnDestroy {
         translations,
         configSchema,
       );
+      await offerAssistantPluginArchive(manifest.id, zipData);
 
       // An upload always fully replaces this id's translations. The teardown above
       // only runs when a prior state exists, and a failed upload leaves none (its
@@ -1245,9 +1246,7 @@ export class PluginService implements OnDestroy {
       this._pluginI18nService.unloadPluginTranslations(manifest.id);
 
       // Store index.html content if it exists
-      if (indexHtml) {
-        this._pluginIndexHtml.set(manifest.id, indexHtml);
-      }
+      if (indexHtml) this._pluginIndexHtml.set(manifest.id, indexHtml);
 
       // Store icon content if it exists
       if (iconContent) {

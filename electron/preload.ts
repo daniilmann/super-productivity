@@ -326,6 +326,11 @@ const ea: ElectronAPI = {
 // Expose ea to window for ipc-event.ts using contextBridge for context isolation
 contextBridge.exposeInMainWorld('ea', ea);
 exposeKrHost();
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('offerAssistantPluginArchive', (bytes: Uint8Array) =>
+    ipcRenderer.invoke('assistant-plugin:offer-archive', bytes).then(() => undefined),
+  );
+}
 contextBridge.exposeInMainWorld(
   'requestAssistantPlugin',
   (krRef?: string) =>

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import packagedPin from './plugin-archive-pin.json';
 
-const MAX_ZIP_BYTES = 10 * 1024 * 1024;
+export const MAX_ASSISTANT_ZIP_BYTES = 10 * 1024 * 1024;
 
 interface AssistantPluginArchivePin {
   readonly zipSha256?: string;
@@ -19,7 +19,7 @@ export const createAssistantPluginArchiveVerifier = (pin: AssistantPluginArchive
       !/^[a-f0-9]{64}$/.test(expected) ||
       !(candidate instanceof Uint8Array) ||
       !candidate.byteLength ||
-      candidate.byteLength > MAX_ZIP_BYTES
+      candidate.byteLength > MAX_ASSISTANT_ZIP_BYTES
     ) {
       return undefined;
     }

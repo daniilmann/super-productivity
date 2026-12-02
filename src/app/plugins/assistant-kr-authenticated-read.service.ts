@@ -1,7 +1,14 @@
 import { inject, Injectable } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
-import { distinctUntilChanged, map } from 'rxjs';
+import {
+  combineLatest,
+  distinctUntilChanged,
+  filter,
+  firstValueFrom,
+  map,
+  timeout,
+} from 'rxjs';
 import { SUPER_SYNC_DEFAULT_BASE_URL } from '@sp/sync-providers/super-sync';
 import type { KrLine } from '../../../electron/assistant-exchange/kr-host-protocol';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
@@ -74,12 +81,8 @@ export class AssistantKrAuthenticatedReadService {
   private readonly _crypto = inject(OperationEncryptionService);
   private readonly _capture = inject(OperationCaptureService);
   private readonly _hydration = inject(HydrationStateService);
-  private readonly _ready = toSignal(
-    inject(DataInitStateService).isAllDataLoadedInitially$,
-    {
-      initialValue: false,
-    },
-  );
+  private readonly _initialData = inject(DataInitStateService).isAllDataLoadedInitially$;
+  private readonly _ready = toSignal(this._initialData, { initialValue: false });
   private readonly _stock = toSignal(
     inject(Store)
       .select(selectPluginUserDataFeatureState)
@@ -128,9 +131,10 @@ export class AssistantKrAuthenticatedReadService {
     scope: KrLine,
     isLive: () => boolean,
     authorityPort: KrReadAuthorityPort,
+    pairingDeadline?: number,
   ): Promise<(() => boolean) | undefined> {
     try {
-      const capture = await this._access(scope, isLive, authorityPort);
+      const capture = await this._access(scope, isLive, authorityPort, pairingDeadline);
       if (!capture) return undefined;
       const { provider, authority, decrypt, isCurrent } = capture;
       return (await readKrGenesis(provider, scope, authority.initial, decrypt, isCurrent))
@@ -236,6 +240,7 @@ export class AssistantKrAuthenticatedReadService {
     scope: KrLine,
     isLive: () => boolean,
     authorityPort: KrReadAuthorityPort,
+    pairingDeadline?: number,
   ): Promise<KrReadAccess | undefined> {
     const active = this._providers.getActiveProvider();
     const bound = await this.bind(scope);
@@ -243,12 +248,21 @@ export class AssistantKrAuthenticatedReadService {
       return undefined;
     const authority = await authorityPort.open(scope);
     if (!authority || !matchesAuthority(scope, authority)) return undefined;
+    if (pairingDeadline !== undefined && !this._stockReady()) {
+      if (!isLive() || this._capture.hasUnrecoveredPersistFailure()) return undefined;
+      // Wait for this read's first stable stock state before arming its one-way fence.
+      await firstValueFrom(
+        combineLatest([this._initialData, this._hydration.isInSyncWindow$]).pipe(
+          filter(([ready, syncing]) => ready && !syncing),
+          timeout({ first: Math.max(1, pairingDeadline - Date.now()) }),
+        ),
+      );
+    }
     let revoked = false;
     const isCurrent = (): boolean => {
       revoked ||=
         !isLive() ||
-        !this._ready() ||
-        this._hydration.isInSyncWindow() ||
+        !this._stockReady() ||
         this._capture.hasUnrecoveredPersistFailure() ||
         !bound() ||
         Date.now() >= authority.until ||
@@ -270,5 +284,9 @@ export class AssistantKrAuthenticatedReadService {
       isCurrent,
       decrypt: (page) => this._crypto.decryptOperations(page, key),
     };
+  }
+
+  private _stockReady(): boolean {
+    return this._ready() && !this._hydration.isInSyncWindow();
   }
 }

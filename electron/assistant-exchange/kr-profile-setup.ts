@@ -12,6 +12,8 @@ import {
   readKrPublicProfile,
 } from './kr-public-registry';
 import type { KrPublicProfile } from './kr-public-registry';
+import { verifyAssistantPluginArchive } from './plugin-archive';
+import type { AssistantPluginArchiveStore } from './plugin-archive-store';
 
 export interface KrProfileSetup {
   hasAdmission(): boolean;
@@ -46,10 +48,26 @@ export const createKrProfileSetup = (
     authority: KrReadAuthorityCapture,
     signal: AbortSignal,
   ) => Promise<boolean>,
+  archive?: AssistantPluginArchiveStore,
 ): KrProfileSetup => ({
   hasAdmission: () => profile.hasAdmission(),
   choose: async (window, signal) => {
     const isLive = (): boolean => !signal.aborted;
+    if (archive && !verifyAssistantPluginArchive(await archive.read())) {
+      if (!isLive()) return false;
+      const zip = await dialog.showOpenDialog(window, {
+        title: 'Выбрать исходный ZIP SP Telos',
+        filters: [{ name: 'Архив SP Telos', extensions: ['zip'] }],
+        properties: ['openFile'],
+      });
+      if (zip.canceled || !isLive() || zip.filePaths.length !== 1) return false;
+      if (!(await archive.importFile(zip.filePaths[0], isLive)) || !isLive())
+        return false;
+      if (profile.getActiveScope()) {
+        window.close();
+        return true;
+      }
+    }
     const selection = await dialog.showOpenDialog(window, {
       title: 'Выбрать публичный реестр SP Telos',
       filters: [{ name: 'Публичный реестр JSON', extensions: ['json'] }],

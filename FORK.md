@@ -78,6 +78,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 15 | Connect the protected KR host to the ordinary desktop main frame | `electron/start-app.ts`; `electron/preload.ts`; `src/app/app.component.ts` | permanent | `npm run checkFile`; Electron and Angular type checks |
 | 16 | Reject bare imports matching base exclusions, with a single exception for `require('uuidv7')` when both the resolved and canonical paths match the fork FileSet entry `node_modules/uuidv7/dist/index.cjs` in the extracted ASAR | `tools/verify-electron-requires.js` | permanent | signed macOS ASAR and fixture ASARs covering missing, host-only, alternate and symlinked entries, a resolvable `uuidv7` subpath, another resolvable excluded package, and relative imports |
 | 17 | Observe the applied cursor in the Angular SuperSync storage binding for protected KR readback | `src/app/op-log/sync-providers/super-sync/super-sync.ts` | permanent | cursor reset and advance during the host's local recheck |
+| 18 | Offer the original SP Telos ZIP from the ordinary desktop upload to the pin verifier in Main | `src/app/plugins/plugin.service.ts`; `electron/preload.ts` | permanent | exact ZIP, cancelled selection and invalid replacement through desktop IPC |
 
 ## Upstream change budget
 
@@ -160,9 +161,12 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `electron/assistant-exchange/plugin-archive.ts`, `electron/assistant-exchange/plugin-archive-pin.json`,
   and `electron/assistant-plugin-archive.fork.test.cjs` — verify the complete ZIP against the
   packaged pin and provide the verified byte snapshot to a trusted loader.
+- `electron/assistant-exchange/plugin-archive-{ipc,store}.ts` — accept the original bytes
+  from the stock desktop document or the C1 file picker. Main stores the verified ZIP in
+  the local desktop profile and rereads it for each protected opening.
 - `electron/assistant-exchange/plugin-{assets,document,entry,loader,preload}.ts`,
   `electron/assistant-plugin-assets.fork.test.cjs`, and `e2e/electron/assistant-plugin-loader.cjs`
-  — load `assistant.html` and its assets from `plugin-archive.zip` in a hidden
+  — load `assistant.html` and its assets from the pinned ZIP in a hidden
   WebContentsView with a persistent partition per verified profile and a fixed origin.
   Main binds each opening to its own document URL and frame, opens C1 as the only
   child window, and revokes both documents when either loses its binding. The production
@@ -171,7 +175,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   accept a separately selected public file in C1. The stock host authenticates the
   configured account and reads the declared clean position before confirmation
   and before persisting the admission. The bounded Keychain record stores the
-  accepted public registry and prevents reactivation of retired generations.
+  public registry as a witness after revocation and prevents reactivation of retired generations.
   C1 accepts the registry for readback even if the original signing key is absent.
 - `electron/assistant-exchange/kr-evidence-protocol.ts` defines the closed wire for
   the verified Telos document. The stock host reports a bounded-lifetime

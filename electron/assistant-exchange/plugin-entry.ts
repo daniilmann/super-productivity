@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app } from 'electron';
@@ -13,6 +12,7 @@ import {
 import { createKrOwnerProfile } from './kr-profile';
 import type { KrProfilePresencePort } from './kr-profile';
 import { verifyAssistantPluginArchive } from './plugin-archive';
+import { createAssistantPluginArchiveStore } from './plugin-archive-store';
 import {
   installAssistantPluginEntry,
   registerAssistantPluginScheme,
@@ -32,6 +32,7 @@ export const createPackagedAssistantPluginEntry = (
   if (source) {
     registerAssistantPluginScheme();
     const runtime = transport && createMacAssistantRuntime(transport);
+    const archive = createAssistantPluginArchiveStore(stockUserData);
     ports = {
       profile: source,
       ownerProfile,
@@ -40,7 +41,8 @@ export const createPackagedAssistantPluginEntry = (
           ? pathToFileURL(join(__dirname, '../../.tmp/angular-dist/browser/index.html'))
               .href
           : undefined,
-      readArchive: () => readFile(join(__dirname, 'plugin-archive.zip')),
+      archive,
+      readArchive: () => archive.read(),
       verifyArchive: verifyAssistantPluginArchive,
       exchange: assistantExchange,
       kr: runtime && {
