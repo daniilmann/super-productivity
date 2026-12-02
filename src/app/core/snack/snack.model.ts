@@ -1,3 +1,4 @@
+import type { Signal } from '@angular/core';
 import { MatSnackBarConfig } from '@angular/material/snack-bar';
 import { Observable } from 'rxjs';
 
@@ -5,6 +6,7 @@ export type SnackType = 'ERROR' | 'SUCCESS' | 'WARNING' | 'CUSTOM' | 'JIRA_UNBLO
 
 export interface SnackParams {
   msg: string;
+  detail?: Signal<string>;
   isSkipTranslate?: boolean;
   translateParams?: { [key: string]: string | number };
   type?: SnackType;

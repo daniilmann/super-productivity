@@ -29,6 +29,10 @@ import {
   activeLifecycleChanges,
   type WeeklyActiveOutcome,
 } from './weekly-active-outcome';
+import {
+  dispatchObservingAutoClose,
+  type ObserveNativeAutoClose,
+} from './native-auto-close-dispatch';
 import { dispatchAndConfirm } from './weekly-batch-capture';
 import type { WeeklyBatchIdentity } from './weekly-batch-outcome';
 import type { WeeklyCommandReceipt } from './weekly-command-receipt';
@@ -163,7 +167,14 @@ export class WeeklyTaskService {
     return committed;
   }
 
-  async executeNativeLifecycle(shownTask: Task, isDone: boolean): Promise<void> {
+  async executeNativeLifecycle(
+    shownTask: Task,
+    isDone: boolean,
+    options?: {
+      observeAutoClose?: ObserveNativeAutoClose;
+      autoChildren?: readonly Task[];
+    },
+  ): Promise<void> {
     const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
     if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
@@ -178,15 +189,52 @@ export class WeeklyTaskService {
         if (!deepEqual(getWeeklyToken(task, 'active'), shownToken)) {
           throw new Error('staleTask');
         }
+        const autoChildren = options?.autoChildren;
+        if (autoChildren && !this._sameAutoCloseChildren(store, task, autoChildren)) {
+          throw new Error('staleTask');
+        }
         // A duplicate on this exact branch settles without a new write.
         if (task.isDone === isDone) return null;
-        return this._prepareActiveLifecycle(task, { kind: isDone ? 'close' : 'reopen' });
+        return this._prepareActiveLifecycle(
+          task,
+          { kind: isDone ? 'close' : 'reopen' },
+          undefined,
+          undefined,
+          autoChildren ? 'auto' : 'manual',
+        );
       },
       (action) => {
-        store.dispatch(action);
+        dispatchObservingAutoClose(
+          action,
+          (value) => {
+            store.dispatch(value);
+          },
+          options?.observeAutoClose,
+        );
       },
       undefined,
       true,
+    );
+  }
+
+  private _sameAutoCloseChildren(
+    store: Store<RootState>,
+    parent: Task,
+    expected: readonly Task[],
+  ): boolean {
+    const { entities } = store.selectSignal(selectTaskFeatureState)();
+    return (
+      deepEqual(
+        parent.subTaskIds,
+        expected.map(({ id }) => id),
+      ) &&
+      expected.every((shown) => {
+        const child = entities[shown.id];
+        return (
+          child?.parentId === parent.id &&
+          deepEqual(getWeeklyToken(child, 'active'), getWeeklyToken(shown, 'active'))
+        );
+      })
     );
   }
 
@@ -206,6 +254,7 @@ export class WeeklyTaskService {
     intent: ActiveWeeklyIntent,
     requestId?: string,
     admission?: ActiveCommandAdmission,
+    origin: WeeklyActiveOutcome['origin'] = 'manual',
   ): PrepareWeeklyAction {
     const expectedToken = getWeeklyToken(task, 'active');
     return ({ clientId, opId }, time) => {
@@ -216,7 +265,7 @@ export class WeeklyTaskService {
         throw new Error('staleWeek');
       }
       const result = prepareWeeklyTransition(task, intent, {
-        kind: 'manual',
+        kind: origin,
         operation: { clientId, opId },
         requestId: requestId ?? opId,
         expectedToken,
@@ -228,7 +277,7 @@ export class WeeklyTaskService {
       const weeklyOutcome: WeeklyActiveOutcome = {
         ...result.value,
         kind: intent.kind,
-        origin: 'manual',
+        origin,
         fields: { ...fields, weeklyPlanning: fields.weeklyPlanning },
         ...(fields.isDone && {
           reminderCleanup: {

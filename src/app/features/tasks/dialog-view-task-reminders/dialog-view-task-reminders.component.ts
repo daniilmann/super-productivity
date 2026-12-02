@@ -1,6 +1,5 @@
 import {
   ChangeDetectionStrategy,
-  ChangeDetectorRef,
   Component,
   ElementRef,
   HostListener,
@@ -19,10 +18,10 @@ import {
 } from '@angular/material/dialog';
 import { Task, TaskWithReminderData } from '../task.model';
 import { TaskService } from '../task.service';
-import { ReminderCompletion } from '../weekly-planning/reminder-completion';
-import { BehaviorSubject, combineLatest, Observable, of, Subscription } from 'rxjs';
+import * as reminder from '../weekly-planning/reminder-completion';
+import { BehaviorSubject, combineLatest, Observable, Subscription } from 'rxjs';
 import { ReminderService } from '../../reminder/reminder.service';
-import { distinctUntilChanged, first, map, switchMap, takeWhile } from 'rxjs/operators';
+import { first, map, switchMap, takeWhile } from 'rxjs/operators';
 import { T } from '../../../t.const';
 import { standardListAnimation } from '../../../ui/animations/standard-list.ani';
 import { getTomorrow } from '../../../util/get-tomorrow';
@@ -110,7 +109,6 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   private _globalConfigService = inject(GlobalConfigService);
   private readonly _issueSyncState = inject(IssueSyncStateService);
   private _elementRef = inject(ElementRef);
-  private readonly _changeDetector = inject(ChangeDetectorRef);
   private _dateTimeFormatService = inject(DateTimeFormatService);
   data = inject<{
     reminders: TaskWithReminderData[];
@@ -172,10 +170,9 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   private _subs: Subscription = new Subscription();
   // Latches once a delete has been confirmed so a second trigger is a no-op.
   private _isDeleteTriggered = false;
-  private readonly _completion = new ReminderCompletion(this.taskIds$, {
-    complete: (task) => this._taskService.setDone(task.id),
+  private readonly _completion = reminder.injectReminderCompletion(this.taskIds$, {
     clearDeadline: (task) => this._clearDeadlineReminder(task),
-    remove: (id) => this._removeTaskFromList(id),
+    close: () => this._close(),
   });
   // Track dismissed reminder IDs to prevent stale data from worker re-triggering them
   private readonly _dismissedReminderIds = this._completion.dismissedIds;
@@ -232,32 +229,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
     // are removed from the list and the dialog is closed once nothing is left.
     // The worker only ever signals reminders that ARE active, never that one is
     // gone, so without this a synced-away reminder would keep the dialog open.
-    this._storeReconcileSub = this.taskIds$
-      .pipe(
-        switchMap((taskIds) =>
-          taskIds.length ? this._taskService.getByIdsLive$(taskIds) : of([] as Task[]),
-        ),
-        // getByIdsLive$ emits a fresh array on every task mutation app-wide; only
-        // reconcile when something we care about on the watched tasks changes.
-        distinctUntilChanged((prev, curr) => {
-          if (prev.length !== curr.length) {
-            return false;
-          }
-          return prev.every((p, i) => {
-            const c = curr[i];
-            if (!p || !c) {
-              return p === c;
-            }
-            return (
-              p.id === c.id &&
-              p.isDone === c.isDone &&
-              p.remindAt === c.remindAt &&
-              p.deadlineRemindAt === c.deadlineRemindAt
-            );
-          });
-        }),
-      )
-      .subscribe((tasks) => this._reconcileWithStore(tasks));
+    this._storeReconcileSub = this._completion.watch(this._reconcileWithStore.bind(this));
     this._subs.add(this._storeReconcileSub);
 
     this._subs.add(
@@ -578,8 +550,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
     this._prepareForBulkAction();
     const tasks = await this._getTasksFromList();
     this.isDisableControls = await this._completion.markAllDone(tasks);
-    if (this.isDisableControls) this._finalizeBulkAction();
-    else this._changeDetector.markForCheck();
+    this._completion.markForCheck();
   }
 
   private _reconcileWithStore(tasks: Task[]): void {
@@ -733,10 +704,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   }
 
   private _getFocusableButtons(container: HTMLElement): HTMLButtonElement[] {
-    if (!container) return [];
-    return (
-      Array.from(container.querySelectorAll('button')) as HTMLButtonElement[]
-    ).filter((btn) => !btn.disabled && btn.offsetWidth > 0);
+    return reminder.getReminderButtons(container);
   }
 
   // Scope DOM lookups to this dialog's host. `.task` / `.wrap-buttons` are not
@@ -757,56 +725,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   }
 
   private _removeTaskFromList(taskId: string): void {
-    const activeEl = document.activeElement as HTMLElement;
-    let rowIndex = -1;
-    let btnIndex = -1;
-
-    if (activeEl?.closest('.task')) {
-      const taskRow = activeEl.closest('.task') as HTMLElement;
-      rowIndex = this._getTaskRows().indexOf(taskRow);
-      btnIndex = this._getFocusableButtons(taskRow).indexOf(
-        activeEl as HTMLButtonElement,
-      );
-    } else {
-      // Menu action: focus is in the menu overlay, not the row. Fall back to the
-      // row's snooze button (the menu trigger) so the next-row focus lands on the
-      // equivalent control, regardless of which actions are hidden/disabled.
-      const taskRow = (this._elementRef.nativeElement as HTMLElement).querySelector(
-        `.task[data-id="${taskId}"]`,
-      ) as HTMLElement | null;
-      if (taskRow) {
-        rowIndex = this._getTaskRows().indexOf(taskRow);
-        const rowButtons = this._getFocusableButtons(taskRow);
-        const snoozeBtn = taskRow.querySelector(
-          'button[aria-haspopup="menu"]',
-        ) as HTMLButtonElement | null;
-        btnIndex = snoozeBtn ? rowButtons.indexOf(snoozeBtn) : 0;
-      }
-    }
-
-    // Track dismissed ID to prevent stale data from worker re-adding it
-    this._dismissedReminderIds.add(taskId);
-    const newTaskIds = this.taskIds$.getValue().filter((id) => id !== taskId);
-    if (newTaskIds.length <= 0) {
-      this._close();
-    } else {
-      this.taskIds$.next(newTaskIds);
-
-      if (rowIndex !== -1) {
-        // Wait for DOM update
-        setTimeout(() => {
-          const remainingRows = this._getTaskRows();
-          const nextRow = remainingRows[rowIndex] || remainingRows[rowIndex - 1];
-          if (nextRow) {
-            const buttons = this._getFocusableButtons(nextRow);
-            (buttons[btnIndex] || buttons[0])?.focus();
-          } else {
-            // Focus first footer button if no rows left
-            this._getFooterButtons()[0]?.focus();
-          }
-        });
-      }
-    }
+    this._completion.remove(taskId);
   }
 
   private async _getTasksFromList(): Promise<TaskWithReminderData[]> {

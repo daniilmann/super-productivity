@@ -16,7 +16,6 @@ type Transition = Extract<
 
 export type WeeklyActiveOutcome = Transition & {
   kind: ActiveWeeklyIntent['kind'];
-  origin: 'manual';
   fields: Transition['fields'] & { weeklyPlanning: WeeklyPlanning };
   reminderCleanup?: { remindAt: boolean; deadlineRemindAt: boolean };
 };
@@ -58,6 +57,33 @@ const validTransition = (outcome: WeeklyActiveOutcome): boolean => {
   );
 };
 
+const validRevision = ({
+  kind,
+  origin,
+  operation,
+  expectedToken,
+  fields,
+}: WeeklyActiveOutcome): boolean => {
+  const { rank } = fields.weeklyPlanning.revision;
+  const before = expectedToken.revision?.rank;
+  if (!Number.isSafeInteger(rank.m) || !Number.isSafeInteger(rank.a)) return false;
+  if (origin === 'auto') {
+    return (
+      kind === 'close' &&
+      rank.m === (before?.m ?? 0) &&
+      deepEqual(rank.idM, before?.idM ?? null) &&
+      rank.a === (before?.a ?? 0) + 1 &&
+      deepEqual(rank.idA, operation)
+    );
+  }
+  return (
+    deepEqual(rank.idM, operation) &&
+    rank.m === (before?.m ?? 0) + 1 &&
+    rank.a === 0 &&
+    rank.idA === null
+  );
+};
+
 export const readWeeklyActiveOutcome = (value: unknown): WeeklyActiveOutcome => {
   if (!isWeeklyActiveOutcome(value)) throw new Error('Invalid weekly task outcome');
   const {
@@ -81,11 +107,7 @@ export const readWeeklyActiveOutcome = (value: unknown): WeeklyActiveOutcome => 
     !Number.isSafeInteger(acceptedAtUtc) ||
     revision.acceptedAtUtc !== acceptedAtUtc ||
     !deepEqual(revision.origin, operation) ||
-    !deepEqual(revision.rank.idM, operation) ||
-    !Number.isSafeInteger(revision.rank.m) ||
-    revision.rank.m !== (expectedToken.revision?.rank.m ?? 0) + 1 ||
-    revision.rank.a !== 0 ||
-    revision.rank.idA !== null ||
+    !validRevision(value) ||
     !validTransition(value)
   ) {
     throw new Error('Invalid weekly task outcome');

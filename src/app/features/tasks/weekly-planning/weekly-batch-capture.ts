@@ -15,9 +15,11 @@ import {
   type WeeklyBatchIdentity,
 } from './weekly-batch-outcome';
 
+export class WeeklyCaptureRejected extends Error {}
+
 type Capture = {
   claimed: boolean;
-  options: { callerHoldsOperationLogLock: true };
+  options?: { callerHoldsOperationLogLock: true };
   finish: (committed: boolean) => void;
 };
 
@@ -32,28 +34,39 @@ export const claimCapture = (action: Action): void => {
   if (capture) capture.claimed = true;
 };
 
-export const dispatchAndConfirm = async (
+const trackCapture = (
   action: Action,
-  dispatch: (action: Action) => void,
-): Promise<void> => {
+  options?: Capture['options'],
+): { capture: Capture; committed: Promise<boolean> } => {
   let finish!: Capture['finish'];
   const committed = new Promise<boolean>((resolve) => {
     finish = resolve;
   });
-  const capture: Capture = {
-    claimed: false,
-    options: { callerHoldsOperationLogLock: true },
-    finish,
-  };
+  const capture: Capture = { claimed: false, options, finish };
   captures.set(action, capture);
+  return { capture, committed };
+};
+
+export const observeAutoCloseCapture = (action: Action): (() => Promise<boolean>) => {
+  const { capture, committed } = trackCapture(action);
+  return () => (capture.claimed ? committed : Promise.resolve(false));
+};
+
+export const dispatchAndConfirm = async (
+  action: Action,
+  dispatch: (action: Action) => void,
+): Promise<void> => {
+  const { capture, committed } = trackCapture(action, {
+    callerHoldsOperationLogLock: true,
+  });
   try {
     dispatch(action);
     if (!capture.claimed || !(await committed)) {
-      throw new Error(
+      const message =
         action.type === WEEKLY_ACTIVE_TASK_UPDATE_ACTION
           ? 'Weekly task update was not committed'
-          : 'Weekly batch was not committed',
-      );
+          : 'Weekly batch was not committed';
+      throw capture.claimed ? new WeeklyCaptureRejected(message) : new Error(message);
     }
   } finally {
     captures.delete(action);

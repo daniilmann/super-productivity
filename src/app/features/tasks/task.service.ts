@@ -512,22 +512,13 @@ export class TaskService {
     this._store.dispatch(TaskSharedActions.deleteTasks({ taskIds, tasks }));
   }
 
-  update(
-    id: string,
-    changedFields: Partial<Task>,
-    isIgnoreShortSyntax = false,
-    nativeDone?: boolean,
-  ): Promise<boolean> | undefined {
+  update(id: string, changedFields: Partial<Task>, isIgnoreShortSyntax = false): void {
     if (Object.prototype.hasOwnProperty.call(changedFields, 'timeSpentOnDay')) {
       this._taskTimeSync.flushOne(id);
     }
 
     const entities = this._taskEntities();
     const task = entities[id];
-    if (nativeDone !== undefined) {
-      const weekly = this._nativeLifecycle(task, nativeDone);
-      if (weekly) return weekly;
-    }
     const projectMoveSubTaskIds =
       Object.prototype.hasOwnProperty.call(changedFields, 'projectId') &&
       task &&
@@ -550,7 +541,6 @@ export class TaskService {
         ...(isIgnoreShortSyntax && { isIgnoreShortSyntax }),
       }),
     );
-    return undefined;
   }
 
   updateTags(task: Task, newTagIds: string[]): void {
@@ -1231,8 +1221,14 @@ export class TaskService {
     return this._store.pipe(select(selectTasksByTag, { tagId }));
   }
 
-  setDone(id: string): Promise<boolean> | undefined {
-    return this.update(id, { isDone: true }, false, true);
+  setDone(
+    id: string,
+    observe?: nativeLifecycle.ObserveNativeAutoClose,
+  ): Promise<boolean> | undefined {
+    return (
+      this._nativeLifecycle(this._taskEntities()[id], true, observe) ??
+      nativeLifecycle.dispatchNativeTaskDone(this._store, id, true, observe)
+    );
   }
 
   markIssueUpdatesAsRead(id: string): void {
@@ -1240,7 +1236,10 @@ export class TaskService {
   }
 
   setUnDone(id: string): Promise<boolean> | undefined {
-    return this.update(id, { isDone: false }, false, false);
+    return (
+      this._nativeLifecycle(this._taskEntities()[id], false) ??
+      nativeLifecycle.dispatchNativeTaskDone(this._store, id, false)
+    );
   }
 
   readonly toggleDoneWithAnimation = nativeLifecycle.createDoneAnimation((id, isDone) =>

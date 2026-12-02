@@ -1,5 +1,13 @@
 import { inject, Injector } from '@angular/core';
 import { deepEqual } from '@sp/sync-core';
+import type { Store } from '@ngrx/store';
+import { TaskSharedActions } from '../../../root-store/meta/task-shared.actions';
+import {
+  dispatchObservingAutoClose,
+  type NativeAutoClose,
+  type ObserveNativeAutoClose,
+} from './native-auto-close-dispatch';
+import { WeeklyCaptureRejected } from './weekly-batch-capture';
 import { SnackService } from '../../../core/snack/snack.service';
 import { T } from '../../../t.const';
 import type { Task } from '../task.model';
@@ -9,29 +17,42 @@ import { WeeklyTaskService } from './weekly-task.service';
 
 // Legacy actions dispatch synchronously. A weekly result settles after admission and capture.
 type NativeTaskResult = Promise<boolean> | undefined;
+export type { ObserveNativeAutoClose } from './native-auto-close-dispatch';
+
+const rejectedCaptures = new WeakSet<Promise<boolean>>();
+
+export const wasNativeCaptureRejected = (result: Promise<boolean>): boolean =>
+  rejectedCaptures.has(result);
 
 const injectWeeklyTaskLifecycle = (): ((
   task: Task | undefined,
   isDone: boolean,
+  observeAutoClose?: ObserveNativeAutoClose,
 ) => Promise<void> | undefined) => {
   const injector = inject(Injector);
   const enabled = inject(WEEKLY_TASK_WRITE_ENABLED);
-  return (task, isDone) =>
+  return (task, isDone, observeAutoClose) =>
     enabled && task?.weeklyPlanning !== undefined
-      ? injector.get(WeeklyTaskService).executeNativeLifecycle(task, isDone)
+      ? injector
+          .get(WeeklyTaskService)
+          .executeNativeLifecycle(task, isDone, { observeAutoClose })
       : undefined;
 };
 
 export const injectNativeTaskLifecycle = (): ((
   task: Task | undefined,
   isDone: boolean,
+  observeAutoClose?: ObserveNativeAutoClose,
 ) => NativeTaskResult) => {
   const injector = inject(Injector);
   const apply = injectWeeklyTaskLifecycle();
-  return (task, isDone) =>
-    apply(task, isDone)?.then(
+  return (task, isDone, observeAutoClose) => {
+    const pending = apply(task, isDone, observeAutoClose);
+    const result = pending?.then(
       () => true,
-      () => {
+      (error: unknown) => {
+        if (result && error instanceof WeeklyCaptureRejected)
+          rejectedCaptures.add(result);
         injector.get(SnackService).open({
           type: 'ERROR',
           msg: T.GLOBAL_SNACK.ACTION_REJECTED,
@@ -39,11 +60,38 @@ export const injectNativeTaskLifecycle = (): ((
         return false;
       },
     );
+    return result;
+  };
 };
+
+export const dispatchNativeTaskDone = (
+  store: Pick<Store, 'dispatch'>,
+  id: string,
+  isDone: boolean,
+  observeAutoClose?: ObserveNativeAutoClose,
+): undefined => {
+  const action = TaskSharedActions.updateTask({ task: { id, changes: { isDone } } });
+  dispatchObservingAutoClose(
+    action,
+    (value) => {
+      store.dispatch(value);
+    },
+    observeAutoClose,
+  );
+  return undefined;
+};
+
+const sameLifecycle = (current: Task, shown: Task): boolean =>
+  deepEqual(getWeeklyToken(current, 'active'), getWeeklyToken(shown, 'active')) &&
+  (current.weeklyPlanning === undefined) === (shown.weeklyPlanning === undefined);
 
 export const injectSelectedTaskLifecycle = (
   readTask: (id: string) => Task | undefined,
-  applyLegacy: (id: string, isDone: boolean) => NativeTaskResult,
+  applyLegacy: (
+    id: string,
+    isDone: boolean,
+    observe?: ObserveNativeAutoClose,
+  ) => NativeTaskResult,
 ) => {
   const applyWeekly = injectWeeklyTaskLifecycle();
   const snack = inject(SnackService);
@@ -53,37 +101,57 @@ export const injectSelectedTaskLifecycle = (
   ): Promise<{ accepted: number; rejected: number }> => {
     let accepted = 0;
     let rejected = 0;
+    let captureRejected = false;
+    const remaining = new Set(tasks.map(({ id }) => id));
+    const autoCloses = new Map<string, NativeAutoClose>();
+    const observe: ObserveNativeAutoClose = (close) => {
+      autoCloses.set(close.parent.id, close);
+    };
+
     for (const shownTask of tasks) {
+      remaining.delete(shownTask.id);
       if (shownTask.isDone === isDone) continue;
-      const weekly = applyWeekly(shownTask, isDone);
-      if (weekly) {
-        try {
+      const observeAutoClose =
+        isDone && shownTask.parentId && remaining.has(shownTask.parentId)
+          ? observe
+          : undefined;
+      try {
+        const auto = autoCloses.get(shownTask.id);
+        if (auto && sameLifecycle(auto.parent, shownTask)) {
+          if (await auto.confirm()) accepted++;
+          else rejected++;
+          continue;
+        }
+        const weekly = applyWeekly(shownTask, isDone, observeAutoClose);
+        if (weekly) {
           await weekly;
           accepted++;
-        } catch {
-          rejected++;
+          continue;
         }
-        continue;
-      }
-      const task = readTask(shownTask.id);
-      if (
-        !task ||
-        !deepEqual(getWeeklyToken(task, 'active'), getWeeklyToken(shownTask, 'active')) ||
-        (task.weeklyPlanning === undefined) !== (shownTask.weeklyPlanning === undefined)
-      ) {
+        const task = readTask(shownTask.id);
+        if (!task || !sameLifecycle(task, shownTask)) {
+          rejected++;
+          continue;
+        }
+        const legacy = applyLegacy(task.id, isDone, observeAutoClose);
+        if (!legacy || (await legacy)) accepted++;
+        else rejected++;
+      } catch (error) {
+        captureRejected ||= error instanceof WeeklyCaptureRejected;
         rejected++;
-        continue;
       }
-      const legacy = applyLegacy(task.id, isDone);
-      if (!legacy || (await legacy)) accepted++;
-      else rejected++;
     }
     if (rejected) {
-      snack.open({
-        type: 'ERROR',
+      const detail = {
         msg: T.F.TASK.MULTI_SELECT.S.LIFECYCLE_PARTIAL,
         translateParams: { count: accepted },
-      });
+      };
+      if (
+        !captureRejected ||
+        !snack.appendToPersistentAction(T.F.SYNC.S.PERSIST_FAILED, detail)
+      ) {
+        snack.open({ type: 'ERROR', ...detail });
+      }
     }
     return { accepted, rejected };
   };

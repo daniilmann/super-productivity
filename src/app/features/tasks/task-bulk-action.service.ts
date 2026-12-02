@@ -93,8 +93,10 @@ export class TaskBulkActionService {
   private readonly _taskEntities = this._store.selectSignal(selectTaskEntities);
   private readonly _applySelectedLifecycle = injectSelectedTaskLifecycle(
     (id) => this._taskEntities()[id],
-    (id, done) =>
-      done ? this._taskService.setDone(id) : this._taskService.setUnDone(id),
+    (id, done, observe) => {
+      if (observe) return this._taskService.setDone(id, observe);
+      return done ? this._taskService.setDone(id) : this._taskService.setUnDone(id);
+    },
   );
 
   /** See TaskMultiSelectService.isBulkFeedbackSuppressed. */

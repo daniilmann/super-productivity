@@ -10,9 +10,11 @@ export const injectMoveCompletionTask = (
 ) => {
   const weeklyEnabled = inject(WEEKLY_TASK_WRITE_ENABLED);
   return async (task: TaskWithSubTasks): Promise<boolean> => {
-    if (task.isDone && weeklyEnabled && task.weeklyPlanning !== undefined) {
+    if (weeklyEnabled && task.weeklyPlanning !== undefined) {
+      // Even an open task must pass admission before an irreversible follow-up:
+      // the live Store can still contain an uncommitted reopen.
       const reopened = tasks.setUnDone(task.id);
-      if (reopened && !(await reopened)) return false;
+      if (!reopened || !(await reopened)) return false;
       const current = await firstValueFrom(tasks.getByIdWithSubTaskData$(task.id));
       if (current && !current.parentId && current.projectId === task.projectId) {
         if (current.isDone) return false;

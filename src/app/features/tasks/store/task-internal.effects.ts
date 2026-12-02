@@ -27,6 +27,7 @@ import {
 import { DateService } from '../../../core/date/date.service';
 import { filterOutTodayTag } from '../../../root-store/meta/task-shared-meta-reducers/task-shared-helpers';
 import { fastArrayCompare } from '../../../util/fast-array-compare';
+import { injectAutoCloseParent } from '../weekly-planning/native-auto-close';
 
 @Injectable()
 export class TaskInternalEffects {
@@ -34,6 +35,7 @@ export class TaskInternalEffects {
   private _store$ = inject(Store);
   private _workContextSession = inject(WorkContextService);
   private _dateService = inject(DateService);
+  private readonly _closeParent = injectAutoCloseParent();
 
   onAllSubTasksDone$ = createEffect(() =>
     this._actions$.pipe(
@@ -64,14 +66,7 @@ export class TaskInternalEffects {
         // A parent whose subtasks were all finished as won't do wasn't completed.
         return subTasks.every((t) => t.isDone) && subTasks.some(isCompletedTask);
       }),
-      map(([action, miscCfg, state]) =>
-        TaskSharedActions.updateTask({
-          task: {
-            id: (state.entities[action.task.id] as Task).parentId as string,
-            changes: { isDone: true },
-          },
-        }),
-      ),
+      mergeMap(([action, , state]) => this._closeParent(action, state)),
     ),
   );
 

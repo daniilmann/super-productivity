@@ -26,10 +26,15 @@
     ></mat-icon>
   }
 
-  <span
-    [innerHtml]="data.msg"
-    class="message"
-  ></span>
+  <span class="message">
+    <span [innerHtml]="data.msg"></span>
+    <span aria-live="polite">
+      @if (data.detail?.(); as detail) {
+        <br />
+        {{ detail }}
+      }
+    </span>
+  </span>
 
   <div class="button-wrapper">
     <div class="button-wrapper-inner">

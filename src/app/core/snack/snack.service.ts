@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal, type WritableSignal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
 import { SnackParams } from './snack.model';
@@ -25,6 +25,7 @@ export class SnackService {
 
   private _ref?: MatSnackBarRef<SnackCustomComponent | SimpleSnackBar>;
   private _hasPendingPersistentAction = false;
+  private _persistentDetail?: { key: string; text: WritableSignal<string> };
 
   constructor() {
     const _onWorkContextChange$: Observable<unknown> = this._actions$.pipe(
@@ -53,7 +54,24 @@ export class SnackService {
     // value matches the snack it will actually render — including the case
     // where a non-persistent snack supersedes a persistent one.
     this._hasPendingPersistentAction = isPersistentAction;
-    this._openSnack(params);
+    this._persistentDetail = isPersistentAction
+      ? { key: params.msg, text: signal('') }
+      : undefined;
+    this._openSnack(
+      this._persistentDetail
+        ? { ...params, detail: this._persistentDetail.text }
+        : params,
+    );
+  }
+
+  appendToPersistentAction(
+    key: string,
+    detail: Required<Pick<SnackParams, 'msg' | 'translateParams'>>,
+  ): boolean {
+    const current = this._persistentDetail;
+    if (!this._hasPendingPersistentAction || current?.key !== key) return false;
+    current.text.set(this._translateService.instant(detail.msg, detail.translateParams));
+    return true;
   }
 
   hasPendingPersistentAction(): boolean {
