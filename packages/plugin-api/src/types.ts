@@ -696,7 +696,22 @@ export interface PluginAPI {
    *  Use the manual path when this method is absent or resolves to false.
    */
   openAssistant?(krRef?: string): Promise<boolean>;
-  watchAssistantKrProjection?: import('./assistant-kr-display').WatchAssistantKrProjection;
+  /** Reserve space for desktop-rendered protected KR rows in the live Telos view. */
+  watchAssistantKrBlocks?(
+    list: {
+      krKey: string;
+      kind: 'card' | 'quarter';
+      manual: readonly { key: string; at: number }[];
+    },
+    receive: (layout: {
+      state: 'checking' | 'incomplete' | 'ready';
+      rows: readonly { id: string; before: number; height: number }[];
+      journal?: { id: string; height: number };
+    }) => void,
+  ): {
+    update: (manual: readonly { key: string; at: number }[]) => void;
+    close: () => void;
+  };
 
   /**
    * Start tracking time on a task. Rejects for an unknown or done task (the play

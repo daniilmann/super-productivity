@@ -1,7 +1,6 @@
 import { inject, Injectable } from '@angular/core';
 import type { KrHostEnvelope } from '../../../electron/assistant-exchange/kr-host-protocol';
 import type { KrProjectionPreload } from '../../../electron/assistant-exchange/kr-projection-protocol';
-import { revokeAssistantKrDisplay } from './util/watch-assistant-kr-projection';
 import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
 import { createKrEvidenceHost } from './assistant-kr-evidence-host';
 import { bindKrSessionAuthority } from './assistant-kr-session-authority';
@@ -49,7 +48,6 @@ export class AssistantKrDisplayHost {
       };
       const invalidate = (): void => {
         close();
-        revokeAssistantKrDisplay(revision);
         const { plannerAssistantKrProjection } = window as Window & {
           plannerAssistantKrProjection?: KrProjectionPreload;
         };
@@ -74,7 +72,9 @@ export class AssistantKrDisplayHost {
         ),
         close,
       };
-      const stopWatching = source.close;
+      const stopWatching = (): void => {
+        source.close();
+      };
       this._read = read;
       return read.isCurrent();
     }

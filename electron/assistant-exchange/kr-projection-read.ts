@@ -1,20 +1,20 @@
 import type { BrowserWindow, WebFrameMain } from 'electron';
-import type { AssistantKrDisplay } from '@super-productivity/plugin-api';
 import { getIsLocked, getIsQuiting } from '../shared-state';
 import { isSameAssistantScope } from './assistant-binding';
 import { createKrHostChannel } from './kr-host-channel';
 import { captureKrReadAuthority, readKrBinding } from './kr-read-authority';
 import { FACT, jcs, sha256 } from './kr-format';
-import { narrowKrDisplay } from './kr-display-result';
+import { incompleteKrDisplay, narrowKrDisplay } from './kr-display-result';
+import type { AssistantKrDisplay } from './kr-display-result';
 import type { KrM7Observation } from './kr-evidence-protocol';
 import { readAssistantPluginAssets } from './plugin-assets';
 import { createAssistantPluginDocument } from './plugin-document';
 import type { AssistantPluginPorts } from './plugin-loader';
-import { incompleteKrDisplay } from './kr-projection-protocol';
 
 export interface KrProjectionRead {
   read(): Promise<AssistantKrDisplay>;
   check(): Promise<boolean>;
+  isCurrent(): boolean;
 }
 
 export const openKrProjectionRead = async (
@@ -37,6 +37,27 @@ export const openKrProjectionRead = async (
   if (!registry || registry.revision !== authority.registryRevision) return undefined;
   const registryBytes = jcs(registry);
   const deadline = performance.now() + Math.max(0, authority.until - Date.now());
+  const armExpiry = (): void => {
+    const remaining = Math.min(
+      deadline - performance.now(),
+      authority.until - Date.now(),
+    );
+    if (remaining <= 0) {
+      revoke();
+      return;
+    }
+    timer = setTimeout(armExpiry, Math.min(remaining, 2_147_483_647));
+  };
+  let timer: ReturnType<typeof setTimeout>;
+  lifetime.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(timer);
+    },
+    { once: true },
+  );
+  armExpiry();
+
   const getScope = (): typeof scope | undefined => {
     if (
       lifetime.aborted ||
@@ -69,6 +90,7 @@ export const openKrProjectionRead = async (
   };
   const readPinned = async (): Promise<Buffer | undefined> =>
     verifyArchive(await readArchive().catch(() => undefined));
+  if (!registryIsCurrent()) return undefined;
   const zip = await readPinned();
   if (!zip || !registryIsCurrent()) return undefined;
   const archiveDigest = sha256(zip);
@@ -82,14 +104,26 @@ export const openKrProjectionRead = async (
     undefined,
     true,
   );
-  lifetime.addEventListener('abort', document.close, { once: true });
+  lifetime.addEventListener(
+    'abort',
+    () => {
+      document.close();
+    },
+    { once: true },
+  );
   const isLive = (): boolean => document.isLive() && !!getScope();
   if (!(await document.verify()) || !isLive()) return undefined;
   const channel = createKrHostChannel(contents, frame, binding.line, isLive, undefined, {
     authority,
     changed: revoke,
   });
-  lifetime.addEventListener('abort', channel.close, { once: true });
+  lifetime.addEventListener(
+    'abort',
+    () => {
+      channel.close();
+    },
+    { once: true },
+  );
   const revision = await channel.request({ operation: 'readRevision' });
   if (!revision || !isLive()) return undefined;
   let observation: KrM7Observation | undefined;
@@ -130,7 +164,8 @@ export const openKrProjectionRead = async (
   };
   return {
     check,
-    async read() {
+    isCurrent: () => isLive() && registryIsCurrent(),
+    read: async () => {
       const result = await document.requestKr({ operation: 'kr-read-history' });
       const observed = observation;
       observation = undefined;
@@ -154,7 +189,7 @@ export const openKrProjectionRead = async (
         )
           saved.add(fact.proposalId);
       }
-      if (!(await check())) return incompleteKrDisplay;
+      if (!(await check()) || !registryIsCurrent()) return incompleteKrDisplay;
       return {
         ...display,
         history: display.history.map((row) =>

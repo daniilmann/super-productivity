@@ -1,10 +1,52 @@
-import type {
-  AssistantKrDisplay,
-  AssistantKrDisplayMeasurement,
-  AssistantKrDisplayRow,
-} from '@super-productivity/plugin-api';
 import { FACT, fitsRecord, isKrRef, isRecord, isUuid } from './kr-format';
-import { incompleteKrDisplay } from './kr-projection-protocol';
+
+/** A display snapshot from the desktop host. It cannot authorize an assistant action. */
+export interface AssistantKrDisplay {
+  /** Each admitted snapshot has a new revision. Null withdraws the previous snapshot. */
+  readonly revision: string | null;
+  readonly incomplete: boolean;
+  readonly history: readonly AssistantKrDisplayRow[];
+  readonly measurements: readonly AssistantKrDisplayMeasurement[];
+}
+
+export interface AssistantKrDisplayRow {
+  readonly proposalId: string;
+  readonly status:
+    | 'offered'
+    | 'deferred'
+    | 'rejected'
+    | 'applied'
+    | 'saved'
+    | 'deleted'
+    | 'incomplete';
+  readonly offered: {
+    readonly krRef: string;
+    readonly value: number;
+    readonly at: number;
+    readonly quoteRef: { readonly start: number; readonly end: number };
+    readonly agent: { readonly providerId: string; readonly model: string };
+  };
+  readonly decision?:
+    | { readonly status: 'approved'; readonly approvedValue: string }
+    | { readonly status: 'rejected' | 'deferred' };
+}
+
+/** A currently applicable displayed measurement. */
+export interface AssistantKrDisplayMeasurement {
+  readonly key: string;
+  readonly krKey: string;
+  readonly proposalId: string;
+  readonly value: string;
+  readonly at: number;
+  readonly confirmation: 'applied' | 'saved';
+}
+
+export const incompleteKrDisplay: AssistantKrDisplay = {
+  revision: null,
+  incomplete: true,
+  history: [],
+  measurements: [],
+};
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0 && fitsRecord(value);
@@ -106,11 +148,7 @@ export const narrowKrDisplay = (reply: unknown, revision: string): AssistantKrDi
   if (!isRecord(reply) || reply.revision !== revision || !isRecord(reply.projection))
     return incompleteKrDisplay;
   const { incomplete, history, measurements } = reply.projection;
-  if (
-    typeof incomplete !== 'boolean' ||
-    !Array.isArray(history) ||
-    !Array.isArray(measurements)
-  )
+  if (incomplete !== false || !Array.isArray(history) || !Array.isArray(measurements))
     return incompleteKrDisplay;
   const rows = new Map<string, AssistantKrDisplayRow>();
   const facts = new Map<string, AssistantKrDisplayMeasurement>();

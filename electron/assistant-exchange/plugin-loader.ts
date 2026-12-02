@@ -1,4 +1,4 @@
-import { app, powerMonitor, protocol } from 'electron';
+import { app, powerMonitor } from 'electron';
 import type { BrowserWindow, WebContents } from 'electron';
 import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
 import { getIsLocked, getIsQuiting } from '../shared-state';
@@ -15,24 +15,18 @@ import type { KrPublicRegistry } from './kr-public-registry';
 import { jcs, sha256 } from './kr-format';
 import type { KrAttestation } from './kr-pair';
 import { installKrProjectionWatch } from './kr-projection-watch';
+import type { OpenKrJournal } from './kr-projection-watch';
 import { createKrSession } from './kr-session';
 import type { AssistantRuntime } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
 import { readAssistantPluginAssets } from './plugin-assets';
 import { installAssistantArchiveOffer } from './plugin-archive-ipc';
 import type { AssistantPluginArchiveStore } from './plugin-archive-store';
-import {
-  createAssistantPluginDocument,
-  ASSISTANT_PLUGIN_SCHEME,
-} from './plugin-document';
+import { createAssistantPluginDocument } from './plugin-document';
+
+export { registerAssistantPluginScheme } from './plugin-document';
 
 const installedEntries = new WeakSet<WebContents>();
-
-export const registerAssistantPluginScheme = (): void => {
-  protocol.registerSchemesAsPrivileged([
-    { scheme: ASSISTANT_PLUGIN_SCHEME, privileges: { standard: true, secure: true } },
-  ]);
-};
 
 export interface AssistantKrBinding {
   readonly line: KrLine;
@@ -74,7 +68,9 @@ export const installAssistantPluginEntry = (
   if (installedEntries.has(contents)) {
     return;
   }
-  const open = ports && createAssistantPluginLoader(parent, ports);
+  const journal =
+    ports?.stockPage && installKrProjectionWatch(parent, ports, ports.stockPage);
+  const open = ports && createAssistantPluginLoader(parent, ports, journal || undefined);
   if (ports?.archive && ports.stockPage)
     installAssistantArchiveOffer(contents, ports.stockPage, ports.archive);
   contents.ipc.handle(
@@ -98,7 +94,6 @@ export const installAssistantPluginEntry = (
         : false;
     },
   );
-  if (ports?.stockPage) installKrProjectionWatch(parent, ports, ports.stockPage);
   installedEntries.add(contents);
 };
 
@@ -113,6 +108,7 @@ const createAssistantPluginLoader = (
     exchange,
     kr,
   }: AssistantPluginPorts,
+  openJournal?: OpenKrJournal,
 ): ((krRef?: string) => Promise<boolean>) => {
   const parentContents = parent.webContents;
   let active: Promise<boolean> | undefined;
@@ -373,6 +369,7 @@ const createAssistantPluginLoader = (
               runtime,
               getTrustBinding: runtime && getTrustBinding,
               recover,
+              openJournal: authority && openJournal,
               readSource,
               transferRef,
               revokeKr: closeKr,

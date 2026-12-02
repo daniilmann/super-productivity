@@ -1,28 +1,33 @@
 import { contextBridge, ipcRenderer } from 'electron';
-
 import {
+  KR_BLOCK_LAYOUT,
+  KR_BLOCK_PLACE,
+  KR_BLOCK_REQUEST,
   KR_PROJECTION_SOURCE_CHANGED,
-  KR_PROJECTION_UPDATE,
-  KR_PROJECTION_WATCH,
 } from './kr-projection-protocol';
-import type { KrProjectionPreload, KrProjectionUpdate } from './kr-projection-protocol';
+import type { KrBlockLayout, KrProjectionPreload } from './kr-projection-protocol';
 
 export const exposeKrProjection = (): void => {
   const port: KrProjectionPreload = {
-    watch(receive) {
-      const watchId = crypto.randomUUID();
+    watch: (id, receive) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
-        update: KrProjectionUpdate,
+        listId: string,
+        version: number,
+        layout: KrBlockLayout,
       ): void => {
-        if (update.watchId === watchId) receive(update);
+        if (listId === id) receive(version, layout);
       };
-      ipcRenderer.on(KR_PROJECTION_UPDATE, listener);
-      ipcRenderer.send(KR_PROJECTION_WATCH, watchId, true);
+      ipcRenderer.on(KR_BLOCK_LAYOUT, listener);
       return () => {
-        ipcRenderer.off(KR_PROJECTION_UPDATE, listener);
-        ipcRenderer.send(KR_PROJECTION_WATCH, watchId, false);
+        ipcRenderer.off(KR_BLOCK_LAYOUT, listener);
       };
+    },
+    set: (id, version, list) => {
+      ipcRenderer.send(KR_BLOCK_REQUEST, id, version, list);
+    },
+    place: (id, placements) => {
+      ipcRenderer.send(KR_BLOCK_PLACE, id, placements);
     },
     sourceChanged: (documentId) => {
       ipcRenderer.send(KR_PROJECTION_SOURCE_CHANGED, documentId);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { session, WebContentsView } from 'electron';
+import { protocol, session, WebContentsView } from 'electron';
 import type { BrowserWindow, Session, WebFrameMain, WebPreferences } from 'electron';
 import { assertSecureWebPreferences } from '../web-preferences-guard';
 import type { AssistantScope } from './consent-broker';
@@ -18,6 +18,11 @@ import { ASSISTANT_PLUGIN_PAGE } from './plugin-assets';
 import type { readAssistantPluginAssets } from './plugin-assets';
 
 export const ASSISTANT_PLUGIN_SCHEME = 'planner-assistant';
+export const registerAssistantPluginScheme = (): void => {
+  protocol.registerSchemesAsPrivileged([
+    { scheme: ASSISTANT_PLUGIN_SCHEME, privileges: { standard: true, secure: true } },
+  ]);
+};
 const ORIGIN = `${ASSISTANT_PLUGIN_SCHEME}://sp-telos`;
 const CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; " +

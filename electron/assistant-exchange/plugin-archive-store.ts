@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { constants, renameSync } from 'node:fs';
+import { constants, renameSync, watch } from 'node:fs';
 import { open, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MAX_ASSISTANT_ZIP_BYTES, verifyAssistantPluginArchive } from './plugin-archive';
 
 export const OFFER_ASSISTANT_ARCHIVE = 'assistant-plugin:offer-archive';
+
+const ARCHIVE_NAME = 'assistant-plugin-archive.zip';
 
 const readZip = async (path: string): Promise<Buffer | undefined> => {
   try {
@@ -34,6 +36,7 @@ const readZip = async (path: string): Promise<Buffer | undefined> => {
 
 export interface AssistantPluginArchiveStore {
   read(): Promise<Buffer | undefined>;
+  onChanged?(invalidate: () => void): () => void;
   offer(candidate: unknown, isCurrent: () => boolean): Promise<boolean>;
   importFile(path: string, isCurrent: () => boolean): Promise<boolean>;
 }
@@ -41,7 +44,7 @@ export interface AssistantPluginArchiveStore {
 export const createAssistantPluginArchiveStore = (
   profilePath: string,
 ): AssistantPluginArchiveStore => {
-  const path = join(profilePath, 'assistant-plugin-archive.zip');
+  const path = join(profilePath, ARCHIVE_NAME);
   const read = (): Promise<Buffer | undefined> => readZip(path);
   const offer = async (
     candidate: unknown,
@@ -67,6 +70,18 @@ export const createAssistantPluginArchiveStore = (
   };
   return {
     read,
+    onChanged: (invalidate) => {
+      const watcher = watch(profilePath, { persistent: false }, (_event, name) => {
+        if (!name || name === ARCHIVE_NAME) invalidate();
+      });
+      watcher.on('error', () => {
+        invalidate();
+        watcher.close();
+      });
+      return () => {
+        watcher.close();
+      };
+    },
     offer,
     importFile: async (source, isCurrent) => offer(await readZip(source), isCurrent),
   };

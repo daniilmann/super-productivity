@@ -18,6 +18,7 @@ interface C1MeasurementControl {
   value: HTMLInputElement;
   outcome: HTMLElement;
   check: HTMLButtonElement;
+  journal: HTMLButtonElement;
   receipt?: C1MeasurementReceipt;
   submitted?: 'pending' | 'unknown';
 }
@@ -176,6 +177,22 @@ class C1MeasurementList {
         void this.checkStatus(proposalId);
       }
     });
+    const journal = document.createElement('button');
+    journal.type = 'button';
+    journal.textContent = 'Открыть журнал';
+    journal.hidden = true;
+    journal.addEventListener('click', (event) => {
+      if (!event.isTrusted) return;
+      void this.api
+        .openJournal(proposalId)
+        .then((opened) => {
+          if (!opened)
+            this.elements.message.textContent = `Журнал недоступен. ${this.manual}`;
+        })
+        .catch(() => {
+          this.elements.message.textContent = `Журнал недоступен. ${this.manual}`;
+        });
+    });
     include.addEventListener('change', () => {
       this.prepare();
     });
@@ -183,9 +200,16 @@ class C1MeasurementList {
       this.prepare();
     });
 
-    item.append(original, source, includeLabel, valueLabel, outcome, check);
+    item.append(original, source, includeLabel, valueLabel, outcome, check, journal);
     this.elements.list.append(item);
-    this.rows.set(proposalId, { item, include, value: approved, outcome, check });
+    this.rows.set(proposalId, {
+      item,
+      include,
+      value: approved,
+      outcome,
+      check,
+      journal,
+    });
   }
 
   private updateRows(): void {
@@ -196,6 +220,7 @@ class C1MeasurementList {
       row.include.disabled = !unlocked;
       row.value.disabled = !unlocked;
       row.check.hidden = !awaitsStatus(status) && status !== 'unknown';
+      row.journal.hidden = !status;
       if (status === 'pending') {
         row.outcome.textContent = 'Внесение ожидает подтверждения.';
       } else if (status === 'committed') {

@@ -42,6 +42,7 @@ export interface AssistantC1Api {
   retryDraftRead: () => Promise<AssistantC1Draft | undefined>;
   acceptDraftReplacement: () => Promise<void>;
   removeKeyResult: () => Promise<void>;
+  openJournal: (proposalId: string) => Promise<boolean | undefined>;
   dialogue: () => Promise<AssistantDialogueView | undefined>;
   availability: () => Promise<AssistantC1Availability | undefined>;
   preview: (

@@ -18,6 +18,10 @@ const api: AssistantC1Api = {
     ipcRenderer.invoke('assistant-exchange:c1', 'remove-key-result') as ReturnType<
       AssistantC1Api['removeKeyResult']
     >,
+  openJournal: (proposalId) =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'open-journal', proposalId) as ReturnType<
+      AssistantC1Api['openJournal']
+    >,
   dialogue: () =>
     ipcRenderer.invoke('assistant-exchange:c1', 'dialogue') as ReturnType<
       AssistantC1Api['dialogue']

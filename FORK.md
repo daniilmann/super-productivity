@@ -79,7 +79,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 16 | Reject bare imports matching base exclusions, with a single exception for `require('uuidv7')` when both the resolved and canonical paths match the fork FileSet entry `node_modules/uuidv7/dist/index.cjs` in the extracted ASAR | `tools/verify-electron-requires.js` | permanent | signed macOS ASAR and fixture ASARs covering missing, host-only, alternate and symlinked entries, a resolvable `uuidv7` subpath, another resolvable excluded package, and relative imports |
 | 17 | Observe the applied cursor in the Angular SuperSync storage binding for protected KR readback | `src/app/op-log/sync-providers/super-sync/super-sync.ts` | permanent | cursor reset and advance during the host's local recheck |
 | 18 | Offer the original SP Telos ZIP from the ordinary desktop upload to the pin verifier in Main | `src/app/plugins/plugin.service.ts`; `electron/preload.ts` | permanent | exact ZIP, cancelled selection and invalid replacement through desktop IPC |
-| 19 | Deliver the verified KR display to the mounted Telos document and revoke it on stock epoch or client changes | `packages/plugin-api/src/index.ts`; `packages/plugin-api/src/types.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/plugin-data-reader.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts`; `src/app/core/util/client-id.service.ts` | permanent | desktop display, local source revocation and strict type checks |
+| 19 | Mount isolated KR blocks alongside Telos manual rows and revoke them on source or admission changes | `packages/plugin-api/src/types.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/plugin-data-reader.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts`; `src/app/core/util/client-id.service.ts` | permanent | desktop display, local source revocation and strict type checks |
 
 ## Upstream change budget
 
@@ -185,18 +185,17 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `src/app/plugins/assistant-kr-evidence-host.ts` binds those reads to the
   existing authenticated stock reader inside the desktop session.
 - `electron/assistant-exchange/kr-projection-*.ts` and `kr-display-result.ts` —
-  read the pinned ZIP in an in-memory verified document and publish only the
-  display projection to the stock renderer. The read document exposes
-  `plannerAssistantKrReadDocument.connect` and the verified evidence port.
-  It accepts `kr-read-history` only. The stock read session uses the existing
-  authenticated observation and exact own-receipt check independently of C1.
-- `packages/plugin-api/src/assistant-kr-display.ts`,
-  `src/app/plugins/assistant-kr-display-host.ts`, and
-  `src/app/plugins/util/watch-assistant-kr-projection.ts` —
-  `watchAssistantKrProjection` delivers ordered display updates for the live
-  Telos iframe. A null revision clears the display. The optional proposal ID
-  filters by its original identifier. Ordinary Plugin API reads omit protected
-  assistant records. The manual editor keeps its document.
+  read the pinned ZIP in an in-memory verified document. It exposes
+  `plannerAssistantKrReadDocument.connect` with the evidence port and accepts
+  `kr-read-history` only. Main uses the existing authenticated observation and
+  exact own-receipt check independently of C1. Incomplete results contain no
+  protected rows. Source, archive and admission expiry invalidate the generation.
+- `electron/assistant-exchange/kr-block-*`, `kr-block.html` and
+  `src/app/plugins/util/watch-assistant-kr-projection.ts` — display protected
+  rows and the proposal journal in local sandboxed WebContentsViews attached to
+  the existing stock window. The stock and Telos documents receive layout only.
+  C1 selects the journal entry by the original proposal ID in Main.
+  See [the Telos placement contract](#telos-protected-block-placement).
 - `electron/assistant-exchange/draft-channel.ts`, `c1-drafts.ts`, `host.ts`, `surface-api.ts`,
   `preload.ts`, `renderer.ts`, `surface-view.ts`, and `index.html` in the same directory connect C1 to the
   verified Telos DraftStore. The private channel carries only admitted owner input and
@@ -306,3 +305,29 @@ save-confirmation scenario against SuperSync, and Android instrumentation on fre
 the run's commit. Ordinary tag pushes require the Full gate before building release assets.
 When the upstream SuperSync suite applies, run `CI=true npm run e2e:supersync` on the exact
 candidate commit before tagging and record a passing result for that commit.
+
+## Telos protected block placement
+
+Feature-detect the optional `PluginAPI.watchAssistantKrBlocks(list, receive)`
+in the normal `sp-telos` iframe. The method is installed only with the desktop
+placement port. If absent or unavailable, use manual rows and the existing
+manual editor. The pinned hidden reader uses its existing API.
+
+- Create one watcher per mounted KR list. Pass `{ krKey, kind, manual }` with
+  `kind: 'card' | 'quarter'` and the current manual rows as `{ key, at }`,
+  in ascending order by millisecond timestamp and then `key.localeCompare`.
+  Include an empty list when there are no manual rows.
+- The callback receives `{ state, rows, journal? }`. Each row slot has
+  `{ id, before, height }`: insert a keyed empty list item immediately before
+  manual row index `before` (zero-based), or append at `manual.length`.
+  Set `data-planner-kr-block={id}` and the supplied CSS pixel height on the slot.
+  For the card, mount the optional `{ id, height }` journal slot after the list
+  with the same attribute. Clear slots when the callback sends an empty layout.
+  `checking` and `incomplete` carry zero protected rows; `ready` can also be empty.
+- Call the returned `update(manual)` after a manual save, deletion or refresh.
+  Apply the returned positions to that manual snapshot. Keep the existing editor
+  mounted and render the manual list even before the first callback or on
+  `incomplete`. Close the watcher on unmount or KR/period change with `close()`.
+- C1's trusted “Открыть журнал” action selects the single original `proposalId`
+  in Main. Only the protected view receives the selected row. Closing the
+  journal returns to the still-live C1 window.

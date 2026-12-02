@@ -18,7 +18,7 @@ import type {
 } from './consent-broker';
 import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createC1Drafts } from './c1-drafts';
-import { createC1Commands, createC1ProfileCommands } from './c1-ipc';
+import { bindC1Journal, createC1Commands, createC1ProfileCommands } from './c1-ipc';
 import {
   bindAssistantCredentialRead,
   createAssistantCredentialSetup,
@@ -27,6 +27,7 @@ import type { AssistantCredentialSetup } from './credential-setup';
 import type { AssistantDraftStore } from './draft-channel';
 import type { ReadAssistantSource } from './dialogue-provenance';
 import type { KrProfileSetup } from './kr-profile-setup';
+import type { OpenKrJournal } from './kr-projection-watch';
 import type { AssistantMeasurementSnapshot } from './measurement-model';
 import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
 
@@ -41,6 +42,7 @@ interface AssistantDialogueContext {
     drafts?: AssistantDraftStore;
     runtime?: AssistantRuntime;
     getTrustBinding?: () => string | undefined;
+    openJournal?: OpenKrJournal;
     recover?: (krRef: string) => ReturnType<AssistantC1Api['recoverMeasurements']>;
     readSource?: ReadAssistantSource;
     transferRef?: (
@@ -308,6 +310,7 @@ export const createAssistantExchange = (
       canSetCredential: credentials?.available() ?? false,
     });
 
+    const openJournal = verifiedDocument?.openJournal;
     const runCommand = createC1Commands({
       dialogue,
       broker,
@@ -323,6 +326,7 @@ export const createAssistantExchange = (
           ? result
           : undefined;
       },
+      openJournal: bindC1Journal(window, openJournal, getAvailableSurface, dialogue),
       getAvailability,
       setCredential: (credential) =>
         credentials?.set(credential) ?? Promise.resolve(false),

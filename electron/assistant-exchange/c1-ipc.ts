@@ -1,8 +1,9 @@
 import type { BrowserWindow, WebFrameMain } from 'electron';
 import type { AssistantDialogue } from './assistant-dialogue';
 import type { C1Drafts } from './c1-drafts';
-import type { AssistantConsentBroker } from './consent-broker';
+import type { AssistantConsentBroker, AssistantSurface } from './consent-broker';
 import type { KrProfileSetup } from './kr-profile-setup';
+import type { OpenKrJournal } from './kr-projection-watch';
 import { isUuid } from './kr-format';
 import { hasOnlyFields } from './dialogue-response';
 import type {
@@ -20,6 +21,7 @@ interface C1CommandPorts {
     sender: WebFrameMain,
     attemptId?: string,
   ) => ReturnType<AssistantC1Api['recoverMeasurements']>;
+  openJournal?: (sender: WebFrameMain, proposalId: string) => boolean;
   getAvailability: () => Promise<AssistantC1Availability>;
   setCredential: (credential: string) => Promise<boolean>;
 }
@@ -37,6 +39,7 @@ export const createC1Commands = ({
   drafts,
   profile,
   recoverMeasurements,
+  openJournal,
   getAvailability,
   setCredential,
 }: C1CommandPorts): C1CommandHandler => {
@@ -80,6 +83,11 @@ export const createC1Commands = ({
         if (value === undefined) return recoverMeasurements(sender);
         return isUuid(value) ? recoverMeasurements(sender, value) : undefined;
       },
+    ],
+    [
+      'open-journal',
+      (sender, value, hasNoExtra) =>
+        hasNoExtra && isUuid(value) ? openJournal?.(sender, value) : false,
     ],
     ['dialogue', (sender) => dialogue?.getDialogue(sender)],
     [
@@ -157,6 +165,32 @@ type C1CommandHandler = (
   value: unknown,
   hasNoExtra: boolean,
 ) => unknown;
+
+export const bindC1Journal =
+  (
+    window: BrowserWindow,
+    open: OpenKrJournal | undefined,
+    getSurface: () => AssistantSurface | undefined,
+    dialogue: AssistantDialogue | undefined,
+  ): C1CommandPorts['openJournal'] =>
+  (sender, proposalId) => {
+    const current = (): boolean => getSurface()?.senderFrame === sender;
+    if (
+      !current() ||
+      !dialogue
+        ?.getDialogue(sender)
+        ?.measurements.some((offer) => offer.proposalId === proposalId)
+    )
+      return false;
+    const opened = open?.(proposalId, current, () => {
+      if (current()) window.show();
+    });
+    if (opened) {
+      window.hide();
+      window.getParentWindow()?.focus();
+    }
+    return opened ?? false;
+  };
 
 export const createC1ProfileCommands = (
   setup: KrProfileSetup | undefined,

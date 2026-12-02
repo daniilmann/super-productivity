@@ -1,8 +1,8 @@
 import { PluginIframeMessageType } from '@super-productivity/plugin-api';
 import type { PluginBridgeService } from '../plugin-bridge.service';
 import {
-  assistantKrWatchScript,
-  replyToAssistantKrWatch,
+  assistantKrBlocksScript,
+  replyToAssistantKrBlocks,
 } from './watch-assistant-kr-projection';
 import { getAssistantPluginOpener } from './request-assistant.util';
 
@@ -13,7 +13,7 @@ type SaveStatePort = Pick<
 type DocumentBoundMethod =
   | 'getSyncedDataSaveState'
   | 'openAssistant'
-  | 'watchAssistantKrProjection';
+  | 'watchAssistantKrBlocks';
 
 const replyToDocumentBoundCall = async (
   event: MessageEvent<{
@@ -26,8 +26,8 @@ const replyToDocumentBoundCall = async (
 ): Promise<void> => {
   if (!isCurrent()) return;
   const { callId, method, args = [] } = event.data;
-  if (method === 'watchAssistantKrProjection') {
-    if (config.pluginId === 'sp-telos') replyToAssistantKrWatch(event, isCurrent);
+  if (method === 'watchAssistantKrBlocks') {
+    if (config.pluginId === 'sp-telos') replyToAssistantKrBlocks(event, isCurrent);
     return;
   }
   const argument = args[0];
@@ -56,13 +56,13 @@ export const documentBoundPluginCall = {
     return (
       method === 'getSyncedDataSaveState' ||
       method === 'openAssistant' ||
-      method === 'watchAssistantKrProjection'
+      method === 'watchAssistantKrBlocks'
     );
   },
   script: (pluginId: string): string => {
     const opener = getAssistantPluginOpener()
       ? "(krRef) => callApi('openAssistant', [krRef])"
       : 'undefined';
-    return `openAssistant: ${opener}, ${assistantKrWatchScript(pluginId)}`;
+    return `openAssistant: ${opener}, ${assistantKrBlocksScript(pluginId)}`;
   },
 };

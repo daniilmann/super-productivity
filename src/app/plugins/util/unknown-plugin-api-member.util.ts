@@ -18,7 +18,7 @@ const PLUGIN_API_MEMBERS: Record<keyof PluginAPIInterface, true> = {
   getActiveWorkContext: true,
   getDayContext: true,
   openAssistant: true,
-  watchAssistantKrProjection: true,
+  watchAssistantKrBlocks: true,
   startTracking: true,
   stopTracking: true,
   showInWorkContext: true,
