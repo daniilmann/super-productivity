@@ -75,8 +75,8 @@ describe('weekly planning in a new profile', () => {
             const anchor = TestBed.inject(WeeklyOpsFreshness).installedBasis?.anchorSeq;
             const frontier = TestBed.inject(TabSeqFrontierService).frontierSeq;
             throw new Error(
-              `First plan after TASK add at seq ${added[0]?.seq}: ${String(error)} ` +
-                `(hydration anchor ${anchor}, live frontier ${frontier})`,
+              `First plan after TASK add at seq ${String(added[0]?.seq)}: ${String(error)} ` +
+                `(hydration anchor ${String(anchor)}, live frontier ${String(frontier)})`,
               { cause: error },
             );
           });
