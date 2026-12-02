@@ -30,7 +30,7 @@ import { truncate } from '../../util/truncate';
 import { remindOptionToMilliseconds } from './util/remind-option-to-milliseconds';
 import { getDeadlineAutoPlanFields } from './util/get-deadline-auto-plan-fields';
 import { playDoneSound } from './util/play-done-sound';
-import { applyTaskLifecyclesInOrder } from './weekly-planning/native-task-lifecycle';
+import { injectSelectedTaskLifecycle } from './weekly-planning/native-task-lifecycle';
 import {
   getTaskDeleteConfirmData,
   isTaskDeleteConfirmRequired,
@@ -91,6 +91,11 @@ export class TaskBulkActionService {
   private readonly _datePipe = inject(LocaleDatePipe);
 
   private readonly _taskEntities = this._store.selectSignal(selectTaskEntities);
+  private readonly _applySelectedLifecycle = injectSelectedTaskLifecycle(
+    (id) => this._taskEntities()[id],
+    (id, done) =>
+      done ? this._taskService.setDone(id) : this._taskService.setUnDone(id),
+  );
 
   /** See TaskMultiSelectService.isBulkFeedbackSuppressed. */
   readonly isFeedbackSuppressed = this._multiSelect.isBulkFeedbackSuppressed;
@@ -139,12 +144,12 @@ export class TaskBulkActionService {
       return;
     }
     const focusTargetId = this._getFocusTargetAfterRemoval();
-    const count = await this._runSuppressed(() =>
-      applyTaskLifecyclesInOrder(tasks, (t) => this._taskService.setDone(t.id)),
+    const { accepted, rejected } = await this._runSuppressed(() =>
+      this._applySelectedLifecycle(tasks, true),
     );
-    if (!count) return;
+    if (!accepted) return;
     await this._playDoneSoundOnce();
-    this._snack('DONE', count, {}, 'check');
+    if (!rejected) this._snack('DONE', accepted, {}, 'check');
     this._finish(focusTargetId);
   }
 
@@ -155,11 +160,11 @@ export class TaskBulkActionService {
       return;
     }
     const focusTargetId = this._getFocusTargetAfterRemoval();
-    const count = await this._runSuppressed(() =>
-      applyTaskLifecyclesInOrder(tasks, (t) => this._taskService.setUnDone(t.id)),
+    const { accepted, rejected } = await this._runSuppressed(() =>
+      this._applySelectedLifecycle(tasks, false),
     );
-    if (!count) return;
-    this._snack('UNDONE', count);
+    if (!accepted) return;
+    if (!rejected) this._snack('UNDONE', accepted);
     this._finish(focusTargetId);
   }
 

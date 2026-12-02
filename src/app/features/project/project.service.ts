@@ -16,6 +16,7 @@ import {
 import { MatDialog } from '@angular/material/dialog';
 import { TaskService } from '../tasks/task.service';
 import { applyTaskLifecyclesInOrder } from '../tasks/weekly-planning/native-task-lifecycle';
+import { injectMoveCompletionTask } from './move-completion-task-to-inbox';
 import { addSubTask } from '../tasks/store/task.actions';
 import { Task, TaskState } from '../tasks/task.model';
 import { WorkContextService } from '../work-context/work-context.service';
@@ -31,7 +32,7 @@ import {
   updateProject,
 } from './store/project.actions';
 import { TaskSharedActions } from '../../root-store/meta/task-shared.actions';
-import { DEFAULT_PROJECT, INBOX_PROJECT } from './project.const';
+import { DEFAULT_PROJECT } from './project.const';
 import {
   selectArchivedProjects,
   selectProjectById,
@@ -115,6 +116,7 @@ export class ProjectService {
   private readonly _actions$ = inject(LOCAL_ACTIONS);
   private readonly _timeTrackingService = inject(TimeTrackingService);
   private readonly _taskService = inject(TaskService);
+  private readonly _moveCompletionTask = injectMoveCompletionTask(this._taskService);
   private readonly _taskTimeSync = inject(TaskTimeSyncService);
   private readonly _translate = inject(TranslateService);
   private readonly _matDialog = inject(MatDialog);
@@ -252,11 +254,7 @@ export class ProjectService {
       if (!withSubTasks) {
         continue;
       }
-      this._taskService.moveToProject(withSubTasks, INBOX_PROJECT.id);
-      if (task.isDone) {
-        const pending = this._taskService.setUnDone(task.id);
-        if (pending && !(await pending)) return false;
-      }
+      if (!(await this._moveCompletionTask(withSubTasks))) return false;
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
   }

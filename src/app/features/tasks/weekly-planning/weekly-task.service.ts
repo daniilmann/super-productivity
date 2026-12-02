@@ -175,11 +175,11 @@ export class WeeklyTaskService {
       () => {
         const task = readTask();
         if (task.weeklyPlanning === undefined) throw new Error('staleTask');
-        // A duplicate settles only after pending writes have been flushed.
-        if (task.isDone === isDone) return null;
         if (!deepEqual(getWeeklyToken(task, 'active'), shownToken)) {
           throw new Error('staleTask');
         }
+        // A duplicate on this exact branch settles without a new write.
+        if (task.isDone === isDone) return null;
         return this._prepareActiveLifecycle(task, { kind: isDone ? 'close' : 'reopen' });
       },
       (action) => {

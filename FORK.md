@@ -93,6 +93,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 29 | Select the profile before the native singleton and expose read-only barrier evidence to the packaged main document | `electron/{main,start-app,main-window,preload,user-data-dir,protocol-handler}.ts`; `electron/electronAPI.d.ts` | permanent | Electron build, app and Electron typechecks, fork lint and upstream line budget |
 | 30 | Record an installed weekly basis after a validated full SuperSync replay establishes the applied frontier and durably clears the rebuild marker | `src/app/op-log/sync/{operation-log-sync,remote-ops-processing}.service.ts` | permanent | `weekly-first-plan-after-remote-download.fork.spec.ts`; `weekly-first-plan.fork.spec.ts` |
 | 31 | Admit native weekly close and reopen through the existing task update and wait for accepted results before dependent feedback or changes | `src/app/features/tasks/{task.service,task-bulk-action.service,task-bulk-action.service.spec,dialog-view-task-reminders/dialog-view-task-reminders.component}.ts`; `src/app/features/reminder/reminder.module.ts`; `src/app/features/project/project.service.ts`; `src/app/core-ui/work-context-menu/work-context-menu.component.ts`; `src/app/features/android/{android-notification-action.service,store/android-foreground-tracking.effects,store/android-widget.effects}.ts` | permanent | `weekly-native-lifecycle.fork.spec.ts`; `weekly-manual-lifecycle.fork.spec.ts`; bulk action, task, project, reminder and Android regression specs |
+| 32 | Bind weekly bulk edits to their selected branch, keep reminders until acceptance, and reopen before moving a weekly task tree | `src/app/features/tasks/{task-bulk-action.service,dialog-view-task-reminders/dialog-view-task-reminders.component}.ts`; `src/app/features/project/project.service.ts`; `src/assets/i18n/en.json`; `src/app/t.const.ts` | permanent | `weekly-native-sources.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -162,6 +163,9 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/weekly-manual-lifecycle.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-close-reminders.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/native-task-lifecycle.ts` — native task admission bridge, retryable checkmark feedback, and ordered completion for bulk callers.
+- `src/app/features/tasks/weekly-planning/reminder-completion.ts` — retains pending reminders and completes the initial bulk selection against the live dialog list.
+- `src/app/features/project/move-completion-task-to-inbox.ts` — moves a weekly project tree after the parent reopens.
+- `src/app/features/tasks/weekly-planning/weekly-native-sources.fork.spec.ts` — bulk selection, reminder and project behavior on the app store and operation log.
 - `src/app/features/tasks/weekly-planning/weekly-manual-planning.fork.spec.ts`
 - `src/app/features/tasks/weekly-planning/weekly-first-plan.fork.spec.ts` — first local task add and weekly plan after empty-profile hydration in the same session.
 - `src/app/features/tasks/weekly-planning/weekly-first-plan-after-remote-download.fork.spec.ts` — first local task plan after a full SuperSync download, in the same session and after startup hydration.

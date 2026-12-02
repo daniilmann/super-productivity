@@ -19,7 +19,7 @@ import {
 } from '@angular/material/dialog';
 import { Task, TaskWithReminderData } from '../task.model';
 import { TaskService } from '../task.service';
-import { afterTaskLifecycle } from '../weekly-planning/native-task-lifecycle';
+import { ReminderCompletion } from '../weekly-planning/reminder-completion';
 import { BehaviorSubject, combineLatest, Observable, of, Subscription } from 'rxjs';
 import { ReminderService } from '../../reminder/reminder.service';
 import { distinctUntilChanged, first, map, switchMap, takeWhile } from 'rxjs/operators';
@@ -172,8 +172,13 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   private _subs: Subscription = new Subscription();
   // Latches once a delete has been confirmed so a second trigger is a no-op.
   private _isDeleteTriggered = false;
+  private readonly _completion = new ReminderCompletion(this.taskIds$, {
+    complete: (task) => this._taskService.setDone(task.id),
+    clearDeadline: (task) => this._clearDeadlineReminder(task),
+    remove: (id) => this._removeTaskFromList(id),
+  });
   // Track dismissed reminder IDs to prevent stale data from worker re-triggering them
-  private _dismissedReminderIds = new Set<string>();
+  private readonly _dismissedReminderIds = this._completion.dismissedIds;
   // Reminders we have observed as still-valid in the store at least once. We only
   // auto-dismiss a reminder that was confirmed present and then disappeared (e.g.
   // cleared/completed/deleted on another device and synced in). A reminder that is
@@ -200,7 +205,8 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
       (reminders) => {
         // Filter out reminders that were already dismissed in this dialog session
         const filtered = reminders.filter((r) => !this._dismissedReminderIds.has(r.id));
-        if (filtered.length > 0) {
+        const ids = this._completion.keepPending(filtered.map((r) => r.id));
+        if (ids.length > 0) {
           // Update deadline tracking for newly arriving reminders (W2)
           filtered
             .filter((r) => r.isDeadlineReminder)
@@ -212,8 +218,8 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
             }
           });
           // Update isAllDeadline dynamically (W7)
-          this.isAllDeadline = filtered.every((r) => r.isDeadlineReminder);
-          this.taskIds$.next(filtered.map((r) => r.id));
+          this.isAllDeadline = this._completion.allDeadlines(filtered);
+          this.taskIds$.next(ids);
         } else {
           this._close();
         }
@@ -561,13 +567,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   }
 
   markTaskAsDone(task: TaskWithReminderData): void {
-    afterTaskLifecycle(this._setDone(task), () => this._removeTaskFromList(task.id));
-  }
-
-  private _setDone(task: TaskWithReminderData): Promise<boolean> | undefined {
-    const pending = this._taskService.setDone(task.id);
-    if (!pending && task.isDeadlineReminder) this._clearDeadlineReminder(task);
-    return pending;
+    void this._completion.markDone(task);
   }
 
   async markAllAsDone(): Promise<void> {
@@ -577,11 +577,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
   async markAllTasksAsDone(): Promise<void> {
     this._prepareForBulkAction();
     const tasks = await this._getTasksFromList();
-    for (const task of tasks) {
-      const pending = this._setDone(task);
-      if (!pending || (await pending)) this._dismissedReminderIds.add(task.id);
-    }
-    this.isDisableControls = tasks.every(({ id }) => this._dismissedReminderIds.has(id));
+    this.isDisableControls = await this._completion.markAllDone(tasks);
     if (this.isDisableControls) this._finalizeBulkAction();
     else this._changeDetector.markForCheck();
   }
@@ -593,6 +589,7 @@ export class DialogViewTaskRemindersComponent implements OnDestroy {
     const currentIds = this.taskIds$.getValue();
 
     const isReminderStillValid = (id: string): boolean => {
+      if (this._completion.has(id)) return true;
       const task = taskById.get(id);
       if (!task || task.isDone) {
         return false;

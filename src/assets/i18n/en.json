@@ -2104,6 +2104,7 @@
             "ONE": "Estimated {{count}} task at {{estimate}}",
             "OTHER": "Estimated {{count}} tasks at {{estimate}}"
           },
+          "LIFECYCLE_PARTIAL": "Some changes could not be applied. {{count}} updated successfully.",
           "MOVED_TO_BACKLOG": {
             "ONE": "Moved {{count}} task to the backlog",
             "OTHER": "Moved {{count}} tasks to the backlog",
