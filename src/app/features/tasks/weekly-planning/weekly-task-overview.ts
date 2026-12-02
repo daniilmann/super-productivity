@@ -29,6 +29,7 @@ export interface WeeklyOverviewSources {
   active: Pick<TaskState, 'ids' | 'entities' | 'isDataLoaded'>;
   young: TaskArchive | undefined;
   old: TaskArchive | undefined;
+  archiveReadUnderLock: boolean;
   time: WeeklyTime;
 }
 
@@ -194,10 +195,10 @@ const projectRow = async (
 
 const previewRestore = async (
   rootId: string,
-  { active, young, old, time }: WeeklyOverviewSources,
+  { active, young, old, archiveReadUnderLock, time }: WeeklyOverviewSources,
   encode: WeeklyOverviewTokenEncoder,
 ): Promise<WeeklyTaskRestorePreview> => {
-  if (!active.isDataLoaded || !young || !old)
+  if (!archiveReadUnderLock || !active.isDataLoaded || !young || !old)
     return { ok: false, error: 'incompleteSnapshot' };
   const result = planRestore(rootId, active, young, old, time);
   if (!result.ok) return result;

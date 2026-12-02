@@ -147,6 +147,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/{weekly-task-overview,weekly-overview-token}.ts` and
   `packages/plugin-api/src/weekly-task-types.ts` — internal overview of active tasks and both
   archive parts, restore preview, and versioned types with opaque tokens.
+  After a preview lock timeout, the overview keeps independently readable archive parts
+  and the preview reports an incomplete snapshot.
 - `src/app/features/tasks/weekly-planning/project-batch-task-ids.ts` — shared deletion projection, temporary ID resolution and project membership checks for project batches.
 - `src/app/plugins/batch-dispatcher.ts` — public batch validation, create IDs and dispatch with the caller's write admission.
 - `src/app/plugins/legacy-task-projection.ts` — shared task, patch and state projection for plugin reads and lifecycle hooks.

@@ -41,26 +41,14 @@ export class WeeklyTaskService {
 
   async readOverview(query: WeeklyTaskOverviewQuery = {}): Promise<WeeklyTaskOverview> {
     const { restoreTaskId } = query;
-    const readSources = async (): Promise<WeeklyOverviewSources> => {
-      const archive = this._injector.get(ArchiveDbAdapter);
-      const [young, old] = await Promise.allSettled([
-        archive.loadArchiveYoung(),
-        archive.loadArchiveOld(),
-      ]);
-      return this._readOverviewSources(
-        young.status === 'fulfilled' ? archiveTasks(young.value) : undefined,
-        old.status === 'fulfilled' ? archiveTasks(old.value) : undefined,
-      );
-    };
-
     const sources =
       restoreTaskId === undefined
-        ? await readSources()
+        ? await this._readOverviewSources()
         : await this._locks
-            .request(LOCK_NAMES.TASK_ARCHIVE, readSources)
+            .request(LOCK_NAMES.TASK_ARCHIVE, () => this._readOverviewSources(true))
             .catch((error: unknown) => {
               if (!(error instanceof LockAcquisitionTimeoutError)) throw error;
-              return this._readOverviewSources(undefined, undefined);
+              return this._readOverviewSources();
             });
     return projectWeeklyOverview(
       sources,
@@ -71,17 +59,22 @@ export class WeeklyTaskService {
   }
 
   private async _readOverviewSources(
-    young: WeeklyOverviewSources['young'],
-    old: WeeklyOverviewSources['old'],
+    archiveReadUnderLock = false,
   ): Promise<WeeklyOverviewSources> {
+    const archive = this._injector.get(ArchiveDbAdapter);
+    const [young, old] = await Promise.allSettled([
+      archive.loadArchiveYoung(),
+      archive.loadArchiveOld(),
+    ]);
     const store = this._injector.get(Store);
     const { ids, entities, isDataLoaded } = await firstValueFrom(
       store.select(selectTaskFeatureState),
     );
     return {
       active: { ids, entities, isDataLoaded },
-      young,
-      old,
+      young: young.status === 'fulfilled' ? archiveTasks(young.value) : undefined,
+      old: old.status === 'fulfilled' ? archiveTasks(old.value) : undefined,
+      archiveReadUnderLock,
       time: getWeeklyOverviewTime(this._clock.nowInterval()),
     };
   }
