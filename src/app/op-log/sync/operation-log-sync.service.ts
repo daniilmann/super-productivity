@@ -506,7 +506,6 @@ export class OperationLogSyncService {
 
     const pendingAcknowledgementSeqs = result.pendingAcknowledgementSeqs ?? [];
     if (pendingAcknowledgementSeqs.length > 0) {
-      // #9074: never acknowledge ops against a changed sync target.
       this.providerManager.assertSyncEpochUnchanged(
         options?.fenceEpoch,
         'deferred acknowledgement',
@@ -514,6 +513,7 @@ export class OperationLogSyncService {
       await this.opLogStore.markSynced(
         pendingAcknowledgementSeqs,
         result.pendingAcknowledgementOriginals,
+        ...(result.pendingWeeklyUploads ? ([result.pendingWeeklyUploads] as const) : []),
       );
     }
 

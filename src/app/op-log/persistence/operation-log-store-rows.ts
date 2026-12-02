@@ -7,6 +7,7 @@ import { CompactOperation } from './compact/compact-operation.types';
 import type { FullStateOpsMetaEntry } from './full-state-ops-meta';
 import type { ImportBackupRef } from './import-backup-ring.util';
 import { decodeOperation, isCompactOperation } from './compact/operation-codec.service';
+import type { WeeklyExactUpload } from './weekly-exact-upload';
 
 /**
  * Stored operation log entry that can hold either compact or full operation format.
@@ -18,6 +19,7 @@ export interface StoredOperationLogEntry {
   appliedAt: number;
   source: 'local' | 'remote';
   syncedAt?: number;
+  weeklyExactUpload?: WeeklyExactUpload;
   rejectedAt?: number;
   reducerRejectedAt?: number;
   applicationStatus?: 'pending' | 'archive_pending' | 'applied' | 'failed';

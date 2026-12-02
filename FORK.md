@@ -85,6 +85,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 21 | Persist the highest pruned sequence in the deletion transaction and check it against the replay anchor during hydration | `src/app/op-log/persistence/operation-log-store.service.ts`; `src/app/op-log/persistence/operation-log-hydrator.service.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts`; `src/app/op-log/persistence/operation-log-hydrator.service.spec.ts`; `src/app/op-log/testing/integration/hydration-compaction-race.integration.spec.ts` | permanent | `hydration-compaction-race.integration.spec.ts` |
 | 22 | Track the weekly baseline installed by hydration or backup import and pause state-derived cache writes while import installation is unresolved | `src/app/op-log/persistence/operation-log-hydrator.service.ts`; `src/app/op-log/persistence/tab-seq-frontier.service.ts`; `src/app/op-log/backup/backup.service.ts`; `src/app/op-log/apply/load-all-data-failure-guard.meta-reducer.ts`; `src/app/op-log/persistence/operation-log-snapshot.service.ts`; `src/app/op-log/persistence/operation-log-compaction.service.ts`; `src/app/op-log/backup/backup.service.spec.ts`; `src/app/op-log/persistence/operation-log-hydrator.service.spec.ts`; `src/app/op-log/persistence/operation-log-snapshot.service.spec.ts`; `src/app/op-log/persistence/operation-log-compaction.service.spec.ts` | permanent | Backup, hydration, frontier, snapshot and compaction service specs |
 | 23 | Require a current installed baseline and a shared barrier before dispatching a weekly command | `electron/electronAPI.d.ts` (optional profile-evidence contract); `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts` (per-device weekly state registration) | permanent | `weekly-manual-lifecycle.fork.spec.ts`; `weekly-manual-planning.fork.spec.ts`; `weekly-close-reminders.fork.spec.ts` |
+| 24 | Record proof of a weekly task outcome from a fresh SuperSync upload response in the row's acknowledgement transaction | `src/app/op-log/core/types/sync-results.types.ts`; `src/app/op-log/persistence/{acknowledge-operations.util,operation-log-store-rows,operation-log-store.service}.ts`; `src/app/op-log/sync/{operation-log-sync,operation-log-upload}.service.ts` | permanent | `weekly-exact-upload.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -187,6 +188,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   cache, committed client and value checks, server clock correction and UTC intervals.
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
+- `src/app/op-log/persistence/{operation-acknowledgement,weekly-exact-upload}.ts` — transaction delegation, weekly outcome fingerprint and internal proof lookup.
+- `src/app/op-log/persistence/weekly-exact-upload.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 

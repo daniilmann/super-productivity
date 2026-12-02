@@ -10,6 +10,10 @@ import {
 } from './operation-log-store-rows';
 import { getOpEntityIds } from '../util/get-op-entity-ids.util';
 import { encodeOperation } from './compact/operation-codec.service';
+import {
+  attachWeeklyExactUpload,
+  type WeeklyUploadAcknowledgements,
+} from './weekly-exact-upload';
 
 const sameAuthoredTimeDelta = (local: Operation, original: Operation): boolean => {
   const canonical = (op: Operation): unknown => ({
@@ -37,6 +41,7 @@ export const acknowledgeOperations = async (
   seqs: number[],
   originals?: ReadonlyMap<string, Operation>,
   onAcknowledged?: (entry: StoredOperationLogEntry) => void,
+  weeklyUploads?: WeeklyUploadAcknowledgements,
 ): Promise<void> => {
   const now = Date.now();
   for (const seq of seqs) {
@@ -65,6 +70,7 @@ export const acknowledgeOperations = async (
       entry.op = encodeOperation({ ...local, vectorClock: original.vectorClock });
     }
     entry.syncedAt = now;
+    attachWeeklyExactUpload(entry, weeklyUploads?.get(seq));
     await tx.put(STORE_NAMES.OPS, entry);
     onAcknowledged?.(entry);
   }

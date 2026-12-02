@@ -86,8 +86,7 @@ import {
   rebaseKeptOpsInTx,
   rebasePendingLocalOpsInTx,
 } from './rebase-pending-local-ops.util';
-import { acknowledgeOperations } from './acknowledge-operations.util';
-import { ReceiptStore } from '../../plugins/save-confirmation/receipt-store';
+import { createAcknowledgementPort } from './operation-acknowledgement';
 import * as weeklyRestore from './weekly-restore-evidence';
 import { deletePrunedOps, prunedThroughReader } from './weekly-ops-freshness';
 
@@ -289,7 +288,6 @@ const boundRebasedClock = (
 export class OperationLogStoreService implements RemoteOperationApplyStorePort<Operation> {
   private clientIdProvider: ClientIdProvider = inject(CLIENT_ID_PROVIDER);
   private readonly _lockService = inject(LockService);
-  private readonly _receiptStore = inject(ReceiptStore);
   // #9438 INVARIANT: every method that adds rows to STORE_NAMES.OPS must
   // report the committed seqs after its transaction commits — observeOwnWrite
   // for plain appends, establishFrontier only when the method also installs
@@ -305,6 +303,13 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
   // always IndexedDB (the SQLite backend is parked, see OP_LOG_DB_ADAPTER_FACTORY).
   private readonly _adapter: OpLogDbAdapter = inject(OP_LOG_DB_ADAPTER_FACTORY)();
   getPrunedThrough = prunedThroughReader(this._adapter, this._ensureInit.bind(this));
+  private readonly _acknowledgement = createAcknowledgementPort(
+    this._adapter,
+    this._ensureInit.bind(this),
+    this._invalidateUnsyncedCache.bind(this),
+  );
+  markSynced = this._acknowledgement.markSynced;
+  readWeeklyExactUpload = this._acknowledgement.readWeeklyExactUpload;
 
   // Cache for getAppliedOpIds() to avoid full table scans on every download
   private _appliedOpIdsCache: Set<string> | null = null;
@@ -1765,19 +1770,6 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
     this._appliedOpIdsCache = new Set(entries.map((e) => getOpId(e.op)));
     this._cacheLastSeq = currentLastSeq;
     return new Set(this._appliedOpIdsCache);
-  }
-
-  async markSynced(
-    seqs: number[],
-    originals?: ReadonlyMap<string, Operation>,
-  ): Promise<void> {
-    await this._receiptStore.recordAcknowledgement(async (collect) => {
-      await this._ensureInit();
-      await this._adapter.transaction([STORE_NAMES.OPS], 'readwrite', (tx) =>
-        acknowledgeOperations(tx, seqs, originals, collect),
-      );
-      this._invalidateUnsyncedCache();
-    });
   }
 
   async markRejected(opIds: string[]): Promise<void> {

@@ -58,6 +58,7 @@ import { isRebasedTimeDeltaReceipt } from '../persistence/acknowledge-operations
 import { isSyncTimeSpentOp } from './fold-sync-time-spent.util';
 import { RepairOperationService } from '../validation/repair-operation.service';
 import { getRepairSummary } from '../validation/repair-summary.util';
+import * as weeklyUpload from '../persistence/weekly-exact-upload';
 
 // Re-export for consumers that import from this service
 export type {
@@ -111,8 +112,12 @@ export class OperationLogUploadService {
     let selectedPendingOps: OperationLogEntry[] = [];
     const pendingAcknowledgementSeqs: number[] = [];
     const pendingAcknowledgementOriginals = new Map<string, Operation>();
+    const pendingWeeklyUploads = new Map<number, weeklyUpload.Acknowledgement>();
     const pendingAcknowledgementSeqSet = new Set<number>();
-    const acknowledge = async (seqs: number[]): Promise<void> => {
+    const acknowledge = async (
+      seqs: number[],
+      exact?: weeklyUpload.WeeklyUploadAcknowledgements,
+    ): Promise<void> => {
       if (seqs.length === 0) {
         return;
       }
@@ -124,9 +129,11 @@ export class OperationLogUploadService {
           options?.fenceEpoch,
           'upload acknowledgement',
         );
-        await this.opLogStore.markSynced(seqs);
+        if (exact?.size) await this.opLogStore.markSynced(seqs, undefined, exact);
+        else await this.opLogStore.markSynced(seqs);
         return;
       }
+      exact?.forEach((upload, seq) => pendingWeeklyUploads.set(seq, upload));
       for (const seq of seqs) {
         if (!pendingAcknowledgementSeqSet.has(seq)) {
           pendingAcknowledgementSeqSet.add(seq);
@@ -486,6 +493,10 @@ export class OperationLogUploadService {
         return;
       }
 
+      const sentWeekly =
+        syncProvider.providerMode === 'superSyncOps'
+          ? weeklyUpload.captureWeeklyUploadOutcomes(syncOps, uploadEntries, clientId)
+          : undefined;
       // Encrypt payloads if E2E encryption is enabled
       if (isEncryptionEnabled && encryptKey) {
         OpLog.normal('OperationLogUploadService: Encrypting operation payloads...');
@@ -528,6 +539,9 @@ export class OperationLogUploadService {
           throw err; // Re-throw to propagate the error
         }
 
+        const exact = sentWeekly?.size
+          ? await weeklyUpload.acceptWeeklyUploadOutcomes(sentWeekly, chunk, response)
+          : undefined;
         const ambiguousDeltas = entries.filter(
           ({ op }) =>
             syncProvider.providerMode === 'superSyncOps' &&
@@ -599,7 +613,7 @@ export class OperationLogUploadService {
           .filter((seq): seq is number => seq !== undefined);
 
         if (acceptedSeqs.length > 0) {
-          await acknowledge(acceptedSeqs);
+          await acknowledge(acceptedSeqs, exact);
           uploadedCount += acceptedSeqs.length;
         }
 
@@ -748,6 +762,7 @@ export class OperationLogUploadService {
         ? {
             selectedPendingOps,
             pendingAcknowledgementSeqs,
+            ...(pendingWeeklyUploads.size > 0 ? { pendingWeeklyUploads } : {}),
             ...(pendingAcknowledgementOriginals.size > 0
               ? { pendingAcknowledgementOriginals }
               : {}),

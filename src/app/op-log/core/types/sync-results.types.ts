@@ -1,5 +1,6 @@
 import { Operation, OperationLogEntry, VectorClock } from '../operation.types';
 import { OperationSyncProviderMode } from '../../sync-providers/provider.interface';
+import type { WeeklyUploadAcknowledgements } from '../../persistence/weekly-exact-upload';
 
 /**
  * Information about an operation rejected by the server during upload.
@@ -137,6 +138,8 @@ export interface UploadResult {
   pendingAcknowledgementSeqs?: number[];
   /** Verified server originals to restore atomically with deferred acknowledgement. */
   pendingAcknowledgementOriginals?: ReadonlyMap<string, Operation>;
+  /** Accepted weekly uploads carried to the same deferred write. */
+  pendingWeeklyUploads?: WeeklyUploadAcknowledgements;
   /**
    * Number of local-win update ops created during LWW conflict resolution.
    * These ops need to be uploaded to propagate local state to other clients.
