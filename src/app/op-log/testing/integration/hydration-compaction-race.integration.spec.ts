@@ -267,6 +267,7 @@ describe('Hydration-replay vs compaction race (integration, real store, #9084)',
     );
     const snapshotSeq = await seedSnapshotAndTailOps(client);
     nowSpy.and.callThrough();
+    const lastTailSeq = await storeService.getLastSeq();
 
     // Trip the threshold without seeding 5000 real rows: only the trigger
     // METRIC is stubbed — everything it fires (hasSyncedOps gate, compact(),
@@ -290,6 +291,7 @@ describe('Hydration-replay vs compaction race (integration, real store, #9084)',
     // the cache anchor advanced past the pruned range.
     const survivingSeqs = (await storeService.getOpsAfterSeq(0)).map((e) => e.seq);
     expect(survivingSeqs).toEqual([snapshotSeq]);
+    expect(await storeService.getPrunedThrough()).toBe(lastTailSeq);
     const cacheAfter = await storeService.loadStateCache();
     expect(cacheAfter!.lastAppliedOpSeq).toBeGreaterThan(snapshotSeq);
   });

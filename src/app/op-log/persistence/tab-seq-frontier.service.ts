@@ -61,7 +61,8 @@ export class TabSeqFrontierService {
   private _frontier: number | null = null;
   private _hasForeignWrites = false;
 
-  establishFrontier(seq: number): void {
+  /** Hydration can establish a frontier with an already incomplete replay. */
+  establishFrontier(seq: number, hasPrunedGap = false): void {
     if (seq === 0) {
       // Empty ops store: wipes keep the seq generator, so the next append's
       // seq is unknowable — see the class doc. Default-open until a real
@@ -70,7 +71,7 @@ export class TabSeqFrontierService {
       return;
     }
     this._frontier = seq;
-    this._hasForeignWrites = false;
+    this._hasForeignWrites = hasPrunedGap;
   }
 
   observeOwnWrite(seq: number): void {

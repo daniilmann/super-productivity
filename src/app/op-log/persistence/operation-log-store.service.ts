@@ -89,6 +89,7 @@ import {
 import { acknowledgeOperations } from './acknowledge-operations.util';
 import { ReceiptStore } from '../../plugins/save-confirmation/receipt-store';
 import * as weeklyRestore from './weekly-restore-evidence';
+import { deletePrunedOps, prunedThroughReader } from './weekly-ops-freshness';
 
 export interface MixedSourceOperationBatch {
   ops: readonly Operation[];
@@ -303,6 +304,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
   // connection this service opens and adopts in init(). It comes from DI and is
   // always IndexedDB (the SQLite backend is parked, see OP_LOG_DB_ADAPTER_FACTORY).
   private readonly _adapter: OpLogDbAdapter = inject(OP_LOG_DB_ADAPTER_FACTORY)();
+  getPrunedThrough = prunedThroughReader(this._adapter, this._ensureInit.bind(this));
 
   // Cache for getAppliedOpIds() to avoid full table scans on every download
   private _appliedOpIdsCache: Set<string> | null = null;
@@ -1746,7 +1748,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       return new Set(this._appliedOpIdsCache);
     }
 
-    // Extend a stale cache with new IDs in either stored format.
+    // If cache exists but is stale, incrementally add new IDs
     if (this._appliedOpIdsCache && this._cacheLastSeq > 0) {
       const newEntries = await this._adapter.getAll<StoredOperationLogEntry>(
         STORE_NAMES.OPS,
@@ -1758,7 +1760,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       this._cacheLastSeq = currentLastSeq;
       return new Set(this._appliedOpIdsCache);
     }
-    // Initial build scans all rows in either stored format.
+    // Initial cache build - full scan required
     const entries = await this._adapter.getAll<StoredOperationLogEntry>(STORE_NAMES.OPS);
     this._appliedOpIdsCache = new Set(entries.map((e) => getOpId(e.op)));
     this._cacheLastSeq = currentLastSeq;
@@ -1921,18 +1923,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       [STORE_NAMES.OPS, STORE_NAMES.META],
       'readwrite',
       async (tx) => {
-        await tx.iterate<StoredOperationLogEntry>(STORE_NAMES.OPS, {}, (value) => {
-          // Decode stored entry before applying predicate
-          const decoded = decodeStoredEntry(value);
-          if (predicate(decoded)) {
-            deletedCount++;
-            if (isFullStateOpType(decoded.op.opType)) {
-              deletedFullStateOpIds.add(decoded.op.id);
-            }
-            return 'delete';
-          }
-          return 'continue';
-        });
+        deletedCount = await deletePrunedOps(tx, predicate, deletedFullStateOpIds);
 
         if (deletedFullStateOpIds.size > 0) {
           const meta = await this._getFullStateOpsMetaInTxOrRebuild(tx);

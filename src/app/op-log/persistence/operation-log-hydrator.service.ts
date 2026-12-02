@@ -516,11 +516,10 @@ export class OperationLogHydratorService {
     pendingRemoteOps: OperationLogEntry[],
   ): Promise<boolean> {
     const allTailEntries = await this.opLogStore.getOpsAfterSeq(lastAppliedOpSeq);
-    // #9438: every entry read here is covered by this hydration pass —
-    // including reducer-rejected ones, which replay deliberately skips
-    // forever. Ops a concurrent tab appends AFTER this read lie beyond this
-    // frontier, which is what arms the snapshot/compaction guard against
-    // anchoring past them.
+    const prunedThrough = await this.opLogStore.getPrunedThrough();
+    const hasPrunedGap = prunedThrough === null || prunedThrough > lastAppliedOpSeq;
+    // #9438: include reducer-rejected rows in the frontier. Concurrent appends
+    // after the read must stay outside the snapshot/compaction anchor.
     const coveredSeq =
       allTailEntries.length > 0
         ? allTailEntries[allTailEntries.length - 1].seq
@@ -530,7 +529,9 @@ export class OperationLogHydratorService {
     );
 
     if (tailOps.length === 0) {
-      this.tabSeqFrontier.establishFrontier(coveredSeq);
+      const isEmpty =
+        allTailEntries.length === 0 && (await this.opLogStore.getLastSeq()) === 0;
+      this.tabSeqFrontier.establishFrontier(isEmpty ? 0 : coveredSeq, hasPrunedGap);
       return false;
     }
 
@@ -571,7 +572,7 @@ export class OperationLogHydratorService {
           appDataComplete: appData as unknown as AppDataComplete,
         }),
       );
-      this.tabSeqFrontier.establishFrontier(coveredSeq);
+      this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
       // No snapshot save needed - full state ops already contain complete state
       // Snapshot will be saved after next batch of regular operations
       return false;
@@ -604,7 +605,7 @@ export class OperationLogHydratorService {
 
     // #9438: establish BEFORE the async validation below so a concurrent
     // tab's append during it cannot end up inside the save's anchor.
-    this.tabSeqFrontier.establishFrontier(coveredSeq);
+    this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
 
     // CHECKPOINT C: validate the replayed state. If invalid, keep the data on
     // screen but skip the snapshot save so we don't cache corrupted state. With
@@ -655,11 +656,11 @@ export class OperationLogHydratorService {
     OpLog.warn(
       'OperationLogHydratorService: Replaying all operations from the start of the op-log.',
     );
-    // We might be in a fresh install state or post-migration-check with no
-    // legacy data. Replay ALL operations from the beginning of the log.
-    // Status-blind except for durable reducer rejections — see the replay
-    // policy note on _replayTailOps.
+    // Replay from zero, skipping only durable reducer rejections as in tail replay.
     const allEntries = await this.opLogStore.getOpsAfterSeq(0);
+    const prunedThrough =
+      fallbackCause === undefined ? await this.opLogStore.getPrunedThrough() : 0;
+    const hasPrunedGap = prunedThrough === null || prunedThrough > 0;
     // #9438: see _replayTailOps — the frontier covers everything read here,
     // reducer-rejected entries included. Not established in fallback mode
     // (partial state; the #9140 guards keep every save path skipped there).
@@ -677,7 +678,7 @@ export class OperationLogHydratorService {
       OpLog.normal(
         'OperationLogHydratorService: Fresh install detected. No data to load.',
       );
-      this.tabSeqFrontier.establishFrontier(coveredSeq);
+      this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
       return false;
     }
 
@@ -709,7 +710,7 @@ export class OperationLogHydratorService {
         }),
       );
       if (fallbackCause === undefined) {
-        this.tabSeqFrontier.establishFrontier(coveredSeq);
+        this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
       }
       // No snapshot save needed - full state ops already contain complete state
       OpLog.normal('OperationLogHydratorService: Full replay complete.');
@@ -753,7 +754,7 @@ export class OperationLogHydratorService {
 
     // #9438: establish BEFORE the async validation below so a concurrent
     // tab's append during it cannot end up inside the save's anchor.
-    this.tabSeqFrontier.establishFrontier(coveredSeq);
+    this.tabSeqFrontier.establishFrontier(coveredSeq, hasPrunedGap);
 
     // CHECKPOINT C: Validate state after replaying all operations.
     // If invalid, we still proceed but skip the snapshot save so we don't

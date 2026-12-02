@@ -109,6 +109,7 @@ describe('OperationLogHydratorService', () => {
       'loadStateCache',
       'saveStateCache',
       'getOpsAfterSeq',
+      'getPrunedThrough',
       'getLastSeq',
       'hasStateCacheBackup',
       'restoreStateCacheFromBackup',
@@ -188,6 +189,7 @@ describe('OperationLogHydratorService', () => {
     mockOpLogStore.setVectorClock.and.returnValue(Promise.resolve());
     mockOpLogStore.loadStateCache.and.returnValue(Promise.resolve(null));
     mockOpLogStore.getOpsAfterSeq.and.returnValue(Promise.resolve([]));
+    mockOpLogStore.getPrunedThrough.and.resolveTo(0);
     mockOpLogStore.getLastSeq.and.returnValue(Promise.resolve(0));
     mockOpLogStore.hasStateCacheBackup.and.returnValue(Promise.resolve(false));
     mockOpLogStore.saveStateCacheBackup.and.returnValue(Promise.resolve());
