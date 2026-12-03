@@ -85,6 +85,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 22 | Resume the saved SuperSync connection from Sync Settings after the owner has checked the backup and local data, then wait for the first confirmed sync before accepting journal entries | `src/app/imex/sync/dialog-sync-cfg/dialog-sync-cfg.component.{ts,html}`; `src/app/imex/sync/sync-config.service.ts`; `src/assets/i18n/en.json`; generated `src/app/t.const.ts` | permanent | `journal-profile-review.fork.spec.ts`; `dialog-sync-cfg.component.spec.ts` |
 | 23 | Share initialization between startup and the plugin route in `PluginService`, which owns discovery and activation, so a second discovery cannot replace the instance held by an open journal iframe | `src/app/plugins/plugin.service.ts` | permanent | `plugin-initialization.fork.spec.ts` |
 | 24 | Restore journal service state for each simulated device; verify ordinary WebDAV sync after saving settings in an unbound profile without reading the SuperSync cursor; supply dialog state for WebDAV and LocalFile fixtures | `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts` | permanent | `journal-device-state.fork.spec.ts`; `web-journal-settings.service.fork.spec.ts`; `web-journal-ordinary-exchange.fork.spec.ts` |
+| 25 | Wait for web startup before enabling the advanced controls in the idle-time browser fixture | `e2e/tests/settings/idle-min-time-9349.spec.ts` | permanent test | Chromium validation of the minimum value and persistence after reload |
 
 ## Upstream change budget
 
