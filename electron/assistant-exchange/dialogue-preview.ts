@@ -22,7 +22,7 @@ type Account = ReturnType<AssistantOAuthPort['getAccount']>;
 interface PreparedPreview {
   draft: AssistantDraftInput;
   sources: Map<string, AssistantSource>;
-  binding: PendingPreview;
+  binding: PendingPreview | undefined;
   account: Account;
 }
 
@@ -88,6 +88,5 @@ export const prepareDialoguePreview = async (
   });
   const account = getAccount();
   const binding = createAssistantBinding(prepareTurn?.(payload) ?? payload, recipient);
-  if (!binding) return undefined;
   return { draft, sources, binding, account };
 };

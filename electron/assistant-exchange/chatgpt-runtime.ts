@@ -3,7 +3,12 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { safeStorage, shell } from 'electron';
 import type { AssistantOAuthPort, AssistantProviderTransport } from './dialogue-api';
-import { refreshChatGpt, signInChatGpt, type ChatGptCredential } from './chatgpt-oauth';
+import {
+  ChatGptGrantRejected,
+  refreshChatGpt,
+  signInChatGpt,
+  type ChatGptCredential,
+} from './chatgpt-oauth';
 import {
   CHATGPT_RECIPIENT,
   postChatGptTurn,
@@ -132,9 +137,13 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
       if (activeAccount(key)?.binding !== account.binding) return undefined;
       write(key, { ...rotated, binding: account.binding });
       return rotated.accessToken;
-    } catch {
-      if (read(key)?.binding === account.binding) reauthorize.set(key, account.binding);
-      return undefined;
+    } catch (error) {
+      if (activeAccount(key)?.binding !== account.binding) return undefined;
+      if (error instanceof ChatGptGrantRejected) {
+        reauthorize.set(key, account.binding);
+        return undefined;
+      }
+      return account.expiresAt > Date.now() ? account.accessToken : undefined;
     }
   };
 

@@ -127,7 +127,7 @@ export const createAssistantDialogue = (
     return active?.surface.senderFrame === senderFrame ? active : undefined;
   };
 
-  const updateDraft: AssistantDialogue['updateDraft'] = async (senderFrame, input) => {
+  const prepareDraft: AssistantDialogue['prepareDraft'] = async (senderFrame, input) => {
     const active = sessionFor(senderFrame);
     if (!active) {
       return undefined;
@@ -145,6 +145,7 @@ export const createAssistantDialogue = (
     if (!prepared || !isCurrent()) return undefined;
     const { draft, sources, binding, account } = prepared;
     active.draft = draft.text;
+    if (!binding) return {};
     active.current = {
       draft,
       binding,
@@ -153,9 +154,11 @@ export const createAssistantDialogue = (
       accountBinding: account?.binding,
     };
     return {
-      ...binding.shown,
-      recipient: { ...binding.shown.recipient },
-      ...(account && { accountLabel: account.label }),
+      preview: {
+        ...binding.shown,
+        recipient: { ...binding.shown.recipient },
+        ...(account && { accountLabel: account.label }),
+      },
     };
   };
 
@@ -329,7 +332,8 @@ export const createAssistantDialogue = (
   };
 
   return {
-    updateDraft,
+    prepareDraft,
+    updateDraft: async (sender, input) => (await prepareDraft(sender, input))?.preview,
     send,
     getAvailability: async () =>
       ports.oauth

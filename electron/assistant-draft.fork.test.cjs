@@ -412,3 +412,23 @@ test('an earlier successful save cannot clear the failure of the latest cancelle
   assert.equal(view.element('draft-warning').textContent, warning);
   assert.equal(view.element('draft-action').hidden, false);
 });
+
+test('a permitted local draft can be saved and restored when its full preview is too large', async () => {
+  const text = 'x'.repeat(256 * 1024);
+  const input = { text, krRef: KR_B };
+  const written = [];
+  const first = openMain({
+    save: async (draft) => {
+      written.push(draft);
+      return true;
+    },
+  });
+  await first.drafts.initialize(first.sender);
+  assert.equal((await first.drafts.preview(first.sender, text)).preview, undefined);
+  assert.deepEqual(written, [input]);
+  const reopened = openMain({ read: async () => ({ status: 'found', input }) });
+  const restored = await reopened.drafts.initialize(reopened.sender);
+  assert.deepEqual(restored.restored, { text, preview: undefined });
+  assert.equal(restored.warning, undefined);
+  assert.deepEqual(reopened.posts, []);
+});

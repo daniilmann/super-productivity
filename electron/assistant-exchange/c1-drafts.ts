@@ -106,11 +106,11 @@ export const createC1Drafts = ({
     if (text === undefined || !dialogue || !canRestore()) {
       return { warning: getWarning() };
     }
-    const preview = await dialogue.updateDraft(sender, { text, krRef: initialKrRef });
+    const prepared = await dialogue.prepareDraft(sender, { text, krRef: initialKrRef });
     if (canRestore()) {
-      if (preview) {
+      if (prepared) {
         replacementPending = false;
-        return { restored: { text, preview }, warning };
+        return { restored: { text, preview: prepared.preview }, warning };
       }
       if (store) {
         warning = 'read-failed';
@@ -202,13 +202,13 @@ export const createC1Drafts = ({
       ?.turns.flatMap(({ response, turnId }) =>
         response && !excludedHistory.has(turnId) ? [turnId] : [],
       );
-    const result = await dialogue?.updateDraft(sender, {
+    const prepared = await dialogue?.prepareDraft(sender, {
       text,
       krRef,
       historyTurnIds,
       transferRef: source,
     });
-    if (result && isPreviewCurrent() && source === undefined) {
+    if (prepared && isPreviewCurrent() && source === undefined) {
       const input = krRef === undefined ? { text } : { text, krRef };
       const draft = { input, version };
       admitted = draft;
@@ -220,7 +220,10 @@ export const createC1Drafts = ({
       await persist(sender, draft);
     }
     return isCurrent()
-      ? { preview: isPreviewCurrent() ? result : undefined, warning: getWarning() }
+      ? {
+          preview: isPreviewCurrent() ? prepared?.preview : undefined,
+          warning: getWarning(),
+        }
       : undefined;
   };
 

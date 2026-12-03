@@ -75,6 +75,7 @@ const C1_POLL_INTERVAL_MS = 250;
 let c1Version = 0;
 let c1InputVersion = 0;
 let c1Available = false;
+let c1AvailabilityVersion = 0;
 let c1SelectionReady = true;
 let c1RemovingSelection = false;
 let c1Binding: string | undefined;
@@ -89,9 +90,9 @@ const showC1Error = (): void => {
 };
 
 const refreshC1Availability = async (): Promise<void> => {
-  const version = c1Version;
+  const version = ++c1AvailabilityVersion;
   const availability = await c1Api.availability();
-  if (version !== c1Version) return;
+  if (version !== c1AvailabilityVersion) return;
   c1Available = availability?.status === 'available';
   c1Setup.hidden = !availability?.canSetCredential;
   c1StatusView?.renderChatGptAccount(c1ChatGpt, availability?.oauth);
@@ -134,7 +135,8 @@ const showC1Preview = (preview: C1Preview): void => {
   c1Body.textContent = preview.body;
   c1Preview.hidden = false;
   c1Cancel.disabled = false;
-  c1Send.disabled = !c1Available || !c1SelectionReady;
+  c1Send.disabled =
+    !c1Available || !c1SelectionReady || (!c1ChatGpt.hidden && !preview.accountLabel);
 };
 
 const prepareC1Preview = async (transferRef?: string | null): Promise<void> => {
@@ -170,7 +172,7 @@ const applyC1Restore = (result: C1Draft, version: number): void => {
   showC1DraftWarning(result.warning);
   if (result.restored && version === c1Version) {
     c1Draft.value = result.restored.text;
-    showC1Preview(result.restored.preview);
+    if (result.restored.preview) showC1Preview(result.restored.preview);
   }
 };
 

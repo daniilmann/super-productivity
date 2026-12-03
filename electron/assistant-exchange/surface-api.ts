@@ -26,7 +26,7 @@ export type AssistantC1DraftWarning =
   | 'replace-required';
 
 export interface AssistantC1Draft {
-  restored?: { text: string; preview: AssistantPreview };
+  restored?: { text: string; preview?: AssistantPreview };
   warning?: AssistantC1DraftWarning;
 }
 

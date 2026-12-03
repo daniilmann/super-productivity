@@ -2,6 +2,7 @@ import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const AUTH_ORIGIN = 'https://auth.openai.com';
+const TOKEN_ENDPOINT = `${AUTH_ORIGIN}/api/accounts/oauth/token`;
 export const CHATGPT_RESOURCE = 'https://api.openai.com/v1';
 const DIRECT_SCOPE = 'chatgpt.tokens.use.direct';
 const SCOPES = [
@@ -41,9 +42,15 @@ const nonempty = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
 const random = (): string => randomBytes(32).toString('base64url');
 
+export class ChatGptGrantRejected extends Error {}
+
 const readJson = async (url: string, init: RequestInit): Promise<JsonObject> => {
   const response = await fetch(url, { ...init, redirect: 'error' });
-  if (!response.ok) throw new Error('ChatGPT request failed');
+  if (!response.ok) {
+    if (url === TOKEN_ENDPOINT && [400, 401, 403].includes(response.status))
+      throw new ChatGptGrantRejected('ChatGPT authorization declined');
+    throw new Error('ChatGPT request failed');
+  }
   return readChatGptObject(await response.json());
 };
 
@@ -56,7 +63,7 @@ const grant = async (
   parameters: Record<string, string>,
   signal: AbortSignal,
 ): Promise<Grant> => {
-  const reply = await readJson(`${AUTH_ORIGIN}/api/accounts/oauth/token`, {
+  const reply = await readJson(TOKEN_ENDPOINT, {
     method: 'POST',
     body: new URLSearchParams({ ...parameters, resource: CHATGPT_RESOURCE }),
     signal,

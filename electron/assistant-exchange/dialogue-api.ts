@@ -108,6 +108,10 @@ export interface AssistantDialogue {
     senderFrame: object,
     draft: AssistantDraftInput,
   ) => Promise<AssistantPreview | undefined>;
+  prepareDraft: (
+    senderFrame: object,
+    draft: AssistantDraftInput,
+  ) => Promise<{ preview?: AssistantPreview } | undefined>;
   getDialogue: (senderFrame: object) => AssistantDialogueView | undefined;
   getAvailability: () => Promise<AssistantAvailability>;
   getStatus: (senderFrame: object, bindingId: string) => AssistantDialogueStatus;
