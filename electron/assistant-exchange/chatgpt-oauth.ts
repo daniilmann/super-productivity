@@ -23,6 +23,7 @@ export interface ChatGptCredential {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
+  idToken?: string;
 }
 
 interface Grant {
@@ -253,16 +254,17 @@ const listen = async (
 };
 
 export const signInChatGpt = async ({
-  clientId,
+  registration,
   hostId,
   open,
   signal,
 }: {
-  clientId?: string;
+  registration?: Pick<ChatGptCredential, 'clientId' | 'subject' | 'idToken'>;
   hostId: string;
   open: (url: string) => Promise<void>;
   signal: AbortSignal;
 }): Promise<ChatGptCredential> => {
+  const clientId = registration?.clientId;
   const state = random();
   const nonce = random();
   const verifier = random();
@@ -272,6 +274,7 @@ export const signInChatGpt = async ({
     authorize.search = new URLSearchParams({
       client_id: clientId ?? DYNAMIC_CLIENT,
       ...(!clientId && { agent_name_hint: 'SP Telos' }),
+      ...(registration?.idToken && { id_token_hint: registration.idToken }),
       response_type: 'code',
       redirect_uri: callback.redirect,
       scope: SCOPES.join(' '),
@@ -295,10 +298,14 @@ export const signInChatGpt = async ({
       signal,
     );
     if (!idToken) throw new Error('ChatGPT identity unavailable');
+    const confirmed = await identity(idToken, authorized.clientId, signal, nonce);
+    if (registration && confirmed.subject !== registration.subject)
+      throw new ChatGptGrantRejected('ChatGPT account changed');
     return {
       clientId: authorized.clientId,
       ...tokens,
-      ...(await identity(idToken, authorized.clientId, signal, nonce)),
+      ...confirmed,
+      idToken,
     };
   } finally {
     callback.close();
@@ -322,5 +329,5 @@ export const refreshChatGpt = async (
     (await identity(idToken, current.clientId, signal)).subject !== current.subject
   )
     throw new ChatGptGrantRejected('ChatGPT account changed');
-  return { ...current, ...tokens };
+  return { ...current, ...tokens, idToken: idToken ?? current.idToken };
 };

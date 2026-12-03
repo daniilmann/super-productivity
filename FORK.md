@@ -164,8 +164,10 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `electron/assistant-post-revocation.fork.test.cjs` covers revocation around POST.
 - `electron/assistant-exchange/chatgpt-{oauth,responses,runtime}.ts` — macOS
   ChatGPT account sign-in, encrypted grant storage and the direct Responses transport.
-  `electron/assistant-chatgpt.fork.test.cjs` covers account-bound preview bytes and an
-  interrupted streamed reply.
+  Account switching uses dynamic registration on the same host. Reauthorization of a
+  rejected grant uses its saved registration and verified subject.
+  `electron/assistant-chatgpt.fork.test.cjs` covers both paths, account-bound preview bytes
+  and an interrupted streamed reply.
 - `fork/after-pack.mjs` runs the upstream hook on every platform and builds the
   macOS N-API 8 module for arm64 and x86_64 with a macOS 13.0 deployment target.
   It adds `Contents/Resources/assistant-keychain.node` before app signing. The build

@@ -17,6 +17,7 @@ import {
 
 interface SavedAccount extends ChatGptCredential {
   binding: string;
+  requiresSignIn?: boolean;
 }
 
 const writeAtomically = (path: string, data: Buffer | string): void => {
@@ -32,7 +33,7 @@ const writeAtomically = (path: string, data: Buffer | string): void => {
 export const createChatGptRuntime = (userData: string): AssistantProviderTransport => {
   const directory = join(userData, 'assistant-chatgpt');
   const inProgress = new Set<string>();
-  const reauthorize = new Map<string, string>();
+  const rejectedBindings = new Map<string, string>();
   const renewal = new Map<
     string,
     { binding: string; request: Promise<string | undefined> }
@@ -62,7 +63,9 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
           data.accessToken,
           data.refreshToken,
         ].every((value) => typeof value === 'string' && value.length > 0) &&
-        Number.isFinite(data.expiresAt)
+        Number.isFinite(data.expiresAt) &&
+        (data.idToken === undefined || typeof data.idToken === 'string') &&
+        (data.requiresSignIn === undefined || typeof data.requiresSignIn === 'boolean')
       )
         return data;
     } catch {
@@ -90,10 +93,13 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
     }
   };
 
+  const requiresSignIn = (key: string, account: SavedAccount): boolean =>
+    account.requiresSignIn === true || rejectedBindings.get(key) === account.binding;
+
   const activeAccount = (key: string): SavedAccount | undefined => {
     if (inProgress.has(key)) return undefined;
     const account = read(key);
-    return account && account.binding !== reauthorize.get(key) ? account : undefined;
+    return account && !requiresSignIn(key, account) ? account : undefined;
   };
 
   const oauth: AssistantOAuthPort = {
@@ -110,15 +116,19 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
       try {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
         const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180_000)]);
+        const saved = read(key);
+        // C1 offers sign-in for a rejected grant and account switching for an active grant.
+        const registration = saved && requiresSignIn(key, saved) ? saved : undefined;
         const account = await signInChatGpt({
-          clientId: read(key)?.clientId,
+          registration,
           hostId: getHostId(),
           open: (url) => shell.openExternal(url),
           signal,
         });
         if (signal.aborted || key !== bindingFor(getTrust())) return false;
+        if (!registration && account.clientId === saved?.clientId) return false;
         write(key, { ...account, binding: randomUUID() });
-        reauthorize.delete(key);
+        rejectedBindings.delete(key);
         return true;
       } catch {
         return false;
@@ -134,16 +144,23 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
   ): Promise<string | undefined> => {
     try {
       const rotated = await refreshChatGpt(account, AbortSignal.timeout(15_000));
-      if (activeAccount(key)?.binding !== account.binding) return undefined;
+      if (read(key)?.binding !== account.binding) return undefined;
       write(key, { ...rotated, binding: account.binding });
-      return rotated.accessToken;
+      return inProgress.has(key) ? undefined : rotated.accessToken;
     } catch (error) {
-      if (activeAccount(key)?.binding !== account.binding) return undefined;
+      if (read(key)?.binding !== account.binding) return undefined;
       if (error instanceof ChatGptGrantRejected) {
-        reauthorize.set(key, account.binding);
+        rejectedBindings.set(key, account.binding);
+        try {
+          write(key, { ...account, requiresSignIn: true });
+        } catch {
+          // Keep the grant blocked in this process even when storage is unavailable.
+        }
         return undefined;
       }
-      return account.expiresAt > Date.now() ? account.accessToken : undefined;
+      return !inProgress.has(key) && account.expiresAt > Date.now()
+        ? account.accessToken
+        : undefined;
     }
   };
 
