@@ -25,8 +25,7 @@ import {
   runWithBulkReplayFailureCollector,
 } from './bulk-replay-failure-collector';
 import { REMOTE_APPLY_LISTENER } from './remote-apply-listener.token';
-import { TaskArchiveService } from '../../features/archive/task-archive.service';
-import { hasAcceptedRestoreOps, prepareWeeklyRestoreReplay } from './bulk-weekly-restore';
+import { hasArchiveReplayOps, prepareWeeklyRestoreReplay } from './bulk-weekly-restore';
 
 // Re-export for consumers that import from this service
 export type {
@@ -130,12 +129,11 @@ export class OperationApplierService implements OperationApplyPort<Operation> {
       ? CALLER_MANAGED_REMOTE_APPLY_WINDOW
       : this.hydrationState;
     const weeklyRestore =
-      !isLocalHydration && hasAcceptedRestoreOps(ops)
-        ? await prepareWeeklyRestoreReplay(
-            remoteApplyWindow,
-            () => this.injector.get(TaskArchiveService).readRestoreArchives(),
-            { options, affectsArchive: isArchiveAffectingAction },
-          )
+      !isLocalHydration && hasArchiveReplayOps(ops)
+        ? await prepareWeeklyRestoreReplay(remoteApplyWindow, this.injector, ops, {
+            options,
+            affectsArchive: isArchiveAffectingAction,
+          })
         : undefined;
     const result = await replayOperationBatch({
       ops,

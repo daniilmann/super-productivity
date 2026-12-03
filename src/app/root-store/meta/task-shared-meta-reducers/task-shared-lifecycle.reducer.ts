@@ -1,3 +1,4 @@
+import { archiveMoveTargetIds } from '../../../op-log/apply/archive-move-reparent';
 import { Action, ActionReducer, MetaReducer } from '@ngrx/store';
 import { Update } from '@ngrx/entity';
 import { RootState } from '../../root-state';
@@ -33,15 +34,10 @@ import {
 // ACTION HANDLERS
 // =============================================================================
 
-const handleMoveToArchive = (state: RootState, tasks: TaskWithSubTasks[]): RootState => {
-  const taskIdsToArchive = collectTaskAndSubTaskIds(
-    state,
-    tasks.map((task) => task.id),
-    tasks.flatMap((task) => [
-      ...(task.subTaskIds ?? []),
-      ...task.subTasks.map((subTask) => subTask.id),
-    ]),
-  );
+type ArchiveMove = Action & { tasks: TaskWithSubTasks[] };
+
+const handleMoveToArchive = (state: RootState, action: ArchiveMove): RootState => {
+  const taskIdsToArchive = archiveMoveTargetIds(state, action);
 
   // Scan every project instead of trusting task.projectId. Older partial updates
   // could leave a task referenced by a different project than the task claims.
@@ -235,8 +231,7 @@ const indexRestoredTasks = (
 
 const createActionHandlers = (state: RootState, action: Action): ActionHandlerMap => ({
   [TaskSharedActions.moveToArchive.type]: () => {
-    const { tasks } = action as ReturnType<typeof TaskSharedActions.moveToArchive>;
-    return handleMoveToArchive(state, tasks);
+    return handleMoveToArchive(state, action as ArchiveMove);
   },
   [TaskSharedActions.restoreTask.type]: () => {
     const weekly = applyWeeklyRestoreActive(state, action, indexRestoredTasks);

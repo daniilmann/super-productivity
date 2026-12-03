@@ -19,6 +19,7 @@ import {
   type Operation,
   type OperationLogEntry,
 } from '../core/operation.types';
+import type { ArchiveApplication } from './weekly-restore-evidence';
 import { LockService } from '../sync/lock.service';
 import { ArchiveStoreService } from './archive-store.service';
 import { OperationLogStoreService } from './operation-log-store.service';
@@ -44,17 +45,19 @@ export const readHydrationRestoreApplications = async (
   injector: Injector,
   operations: readonly Operation[],
   entries: ReadonlyMap<string, OperationLogEntry>,
-): Promise<ReadonlyMap<string, RestoreApplication>> => {
-  const applications = new Map<string, RestoreApplication>();
+): Promise<ReadonlyMap<string, ArchiveApplication>> => {
+  const applications = new Map<string, ArchiveApplication>();
   for (const op of operations) {
-    if (!isAcceptedRestore(op)) continue;
+    const isMove = op.actionType === ActionType.TASK_SHARED_MOVE_TO_ARCHIVE;
+    if (!isMove && !isAcceptedRestore(op)) continue;
     const entry = entries.get(op.id);
     if (!entry || !deepEqual(op, entry.op)) continue;
     try {
-      const { application } = await injector
-        .get(ArchiveStoreService)
-        .readRestoreCheckpoint(entry);
-      applications.set(op.id, application);
+      const archive = injector.get(ArchiveStoreService);
+      const result = isMove
+        ? await archive.archiveMove().read(op)
+        : await archive.readRestoreCheckpoint(entry);
+      if (result) applications.set(op.id, result.application);
     } catch {
       // Without a verified checkpoint, retain the reducer's original rejection.
     }

@@ -120,7 +120,7 @@ const checkCheckpoint = async (
     throw new WeeklyRestoreReplayError('weeklyRestoreResultMissing');
 };
 
-export const readRestoreCheckpoint = async (
+const readRestoreCheckpoint = async (
   db: OpLogDbAdapter,
   entry: OperationLogEntry,
   source: OperationLogEntry['source'],
@@ -138,6 +138,13 @@ export const readRestoreCheckpoint = async (
     return { ...evidence, application: evidence.application };
   });
 };
+
+export const bindReadRestoreCheckpoint =
+  (db: OpLogDbAdapter, ensureInit: () => Promise<void>) =>
+  async (entry: OperationLogEntry, source = entry.source): Promise<RestoreEvidence> => {
+    await ensureInit();
+    return readRestoreCheckpoint(db, entry, source);
+  };
 
 // Cold recovery can finish a remote reason's reducers before it restores archive
 // progress. Its immutable note patch is enough to reconstruct that checkpoint.

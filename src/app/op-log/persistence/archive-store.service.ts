@@ -25,7 +25,8 @@ import {
 import { IndexedDBOpenError } from '../core/errors/indexed-db-open.error';
 import { WeeklyRestoreReplayError } from '../../features/tasks/weekly-planning/weekly-restore-action';
 import * as weeklyRestore from './weekly-restore-archive-transaction';
-import type { RestoreArchiveReplay, RestoreEvidence } from './weekly-restore-evidence';
+import type { RestoreArchiveReplay } from './weekly-restore-evidence';
+import { archiveMovePersistence } from './weekly-archive-move-evidence';
 
 /**
  * Minimal schema for archive-only database access.
@@ -262,13 +263,12 @@ export class ArchiveStoreService {
     await weeklyRestore.applyWeeklyRestoreArchives(this._adapter, replay);
   }
 
-  async readRestoreCheckpoint(
-    entry: Parameters<typeof weeklyRestore.readRestoreCheckpoint>[1],
-    source = entry.source,
-  ): Promise<RestoreEvidence> {
-    await this._ensureInit();
-    return weeklyRestore.readRestoreCheckpoint(this._adapter, entry, source);
-  }
+  readRestoreCheckpoint = weeklyRestore.bindReadRestoreCheckpoint(
+    this._adapter,
+    this._ensureInit.bind(this),
+  );
+  archiveMove = (): ReturnType<typeof archiveMovePersistence> =>
+    archiveMovePersistence(this._adapter, this._ensureInit.bind(this));
 
   async hasArchiveYoung(): Promise<boolean> {
     return this._hasEntry(STORE_NAMES.ARCHIVE_YOUNG);

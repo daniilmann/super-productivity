@@ -1,3 +1,4 @@
+import { applyAcceptedArchiveReplay, writeArchiveMove } from './archive-move-writer';
 import { inject, Injectable, Injector } from '@angular/core';
 import { Action, Store } from '@ngrx/store';
 import { firstValueFrom } from 'rxjs';
@@ -27,12 +28,6 @@ import { OpType } from '../core/operation.types';
 import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { selectAllTagIds } from '../../features/tag/store/tag.reducer';
-import { dropDeletedTagsFromArchivedTasks } from './drop-deleted-tags-from-archived-tasks';
-import { isReturnReasonUpdate } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
-import {
-  isAcceptedRestoreAction,
-  requireRestoreArchiveReplay,
-} from '../../features/tasks/weekly-planning/weekly-restore-action';
 
 /**
  * Creates an empty ArchiveModel with default values.
@@ -193,6 +188,8 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
    * @returns Promise that resolves when archive operations are complete
    */
   async handleOperation(action: PersistentAction): Promise<void> {
+    const weekly = applyAcceptedArchiveReplay(this._injector, action);
+    if (weekly) return weekly;
     switch (action.type) {
       case TaskSharedActions.moveToArchive.type:
         await this._handleMoveToArchive(action);
@@ -258,14 +255,16 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
     if (!action.meta?.isRemote) {
       return; // Local: already written by ArchiveService before dispatch
     }
-    const tasks = (action as ReturnType<typeof TaskSharedActions.moveToArchive>).tasks;
     // Archive side effects run after the whole batch's reducers, so this is the
     // tag state after every op in the batch, deletes and recreations alike.
     const existingTagIds = new Set(
       (await firstValueFrom(this._getStore().select(selectAllTagIds))) as string[],
     );
-    await this._getArchiveService().writeTasksToArchiveForRemoteSync(
-      dropDeletedTagsFromArchivedTasks(tasks, existingTagIds),
+    await writeArchiveMove(
+      this._injector,
+      action as ReturnType<typeof TaskSharedActions.moveToArchive>,
+      existingTagIds,
+      (tasks) => this._getArchiveService().writeTasksToArchiveForRemoteSync(tasks),
     );
   }
 
@@ -276,12 +275,6 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
    * @remoteBehavior Executes under the TASK_ARCHIVE mutex
    */
   private async _handleRestoreTask(action: PersistentAction): Promise<void> {
-    if (isAcceptedRestoreAction(action)) {
-      await this._getTaskArchiveService().applyRestoreArchives(
-        requireRestoreArchiveReplay(action),
-      );
-      return;
-    }
     const task = (action as ReturnType<typeof TaskSharedActions.restoreTask>).task;
     const taskIds = [task.id, ...task.subTaskIds];
     const isRemote = !!action.meta?.isRemote;
@@ -302,12 +295,6 @@ export class ArchiveOperationHandler implements ArchiveSideEffectPort<Persistent
       return; // Local: already written by TaskArchiveService before dispatch
     }
 
-    if (isReturnReasonUpdate(action.type, action)) {
-      await this._getTaskArchiveService().applyRestoreArchives(
-        requireRestoreArchiveReplay(action),
-      );
-      return;
-    }
     const { id, changes } = (action as ReturnType<typeof TaskSharedActions.updateTask>)
       .task;
 

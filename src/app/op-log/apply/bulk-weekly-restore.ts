@@ -1,3 +1,6 @@
+import type { Injector } from '@angular/core';
+import { TaskArchiveService } from '../../features/archive/task-archive.service';
+import { ArchiveStoreService } from '../persistence/archive-store.service';
 import { applyReturnReasonToArchive } from '../../features/archive/weekly-return-reason-archive';
 import {
   isReturnReasonUpdate,
@@ -21,6 +24,7 @@ import {
 } from '../../features/tasks/weekly-planning/weekly-restore-action';
 import {
   applyAcceptedRestore,
+  type ArchiveRootChange,
   type RestoreApplication,
   type RestorePlan,
 } from '../../features/tasks/weekly-planning/weekly-restore-plan';
@@ -39,11 +43,20 @@ import {
   withStagedRestores,
   type ArchiveApplication,
 } from '../persistence/weekly-restore-evidence';
+import {
+  applyArchiveMove,
+  getArchiveMoveApplication,
+  isArchiveMove,
+  preserveReparentedChildren,
+  withArchiveMoveReplay,
+} from './archive-move-reparent';
 import { convertOpToAction } from './operation-converter.util';
 import {
+  archiveRootChanges,
   movesWithStableTags,
   projectArchiveFlush,
   projectArchiveMove,
+  projectStoredArchiveRootChanges,
   projectArchiveSnapshot,
   type ArchiveProjection,
 } from './bulk-weekly-archive-projection';
@@ -86,17 +99,29 @@ interface RestorePass {
 
 class WeeklyRestorePass implements RestorePass {
   private readonly _results = new Map<string, ArchiveApplication>();
+  private readonly _preparedRootChanges = new Map<
+    string,
+    Map<string, ArchiveRootChange>
+  >();
 
   constructor(
     private _archives: ArchiveProjection,
     private readonly _affectsArchive: AffectsArchive,
     private readonly _stableTagMoves: Set<string>,
+    private readonly _rootChanges: Map<string, ArchiveRootChange>,
     private readonly _collect: (results: ReadonlyMap<string, ArchiveApplication>) => void,
   ) {}
 
-  prepare(state: unknown, action: Action): Action {
+  prepare(state: unknown, action: Action, opId: string): Action {
+    const rootState = state as RootState | undefined;
+    const active = rootState?.[TASK_FEATURE_NAME];
+    if (rootState && active && isArchiveMove(action)) {
+      const application = preserveReparentedChildren(action, rootState);
+      if (!application) return action;
+      this._preparedRootChanges.set(opId, archiveRootChanges(action, application));
+      return applyArchiveMove(action, application);
+    }
     if (!isAcceptedRestoreAction(action)) return action;
-    const active = (state as RootState | undefined)?.[TASK_FEATURE_NAME];
     const { young, old } = this._archives;
     if (!active || !young || !old) {
       throw new WeeklyRestoreReplayError('weeklyRestoreProjectionUnavailable');
@@ -108,7 +133,13 @@ class WeeklyRestorePass implements RestorePass {
       if (plan.rootId !== action.task.id || !isValidRestoreTree(plan)) {
         throw new WeeklyRestoreReplayError('weeklyRestoreInvalidPlan');
       }
-      application = applyAcceptedRestore(plan, active, young, old);
+      application = applyAcceptedRestore(
+        plan,
+        active,
+        young,
+        old,
+        this._rootChanges.get(plan.rootId),
+      );
     } catch {
       throw new WeeklyRestoreReplayError('weeklyRestoreInvalidPlan');
     }
@@ -136,6 +167,7 @@ class WeeklyRestorePass implements RestorePass {
         this._archives = projectRestoreArchives({ young, old }, application);
       this._results.set(opId, application);
     } else if (action.type === loadAllData.type) {
+      this._rootChanges.clear();
       const snapshot = action as ReturnType<typeof loadAllData> & PersistentAction;
       this._archives = projectArchiveSnapshot(
         this._archives,
@@ -151,8 +183,15 @@ class WeeklyRestorePass implements RestorePass {
       } catch {
         this._archives = {};
       }
-    } else if (action.type === TaskSharedActions.moveToArchive.type) {
-      const { tasks } = action as ReturnType<typeof TaskSharedActions.moveToArchive>;
+    } else if (isArchiveMove(action)) {
+      const { tasks } = action;
+      for (const task of tasks) this._rootChanges.delete(task.id);
+      const application = getArchiveMoveApplication(action);
+      if (application) {
+        this._results.set(opId, application);
+        for (const [id, change] of this._preparedRootChanges.get(opId) ?? [])
+          this._rootChanges.set(id, change);
+      }
       this._archives = {
         ...this._archives,
         young: this._projectMove(opId, tasks, state),
@@ -221,7 +260,7 @@ const withRestorePass = (action: Action, pass: CreatePass, run: () => void): voi
 
 export const replayStoredRestoreApplications = (
   action: Action,
-  applications: ReadonlyMap<string, RestoreApplication>,
+  applications: ReadonlyMap<string, ArchiveApplication>,
   run: () => void,
 ): void => {
   if (applications.size === 0) {
@@ -233,7 +272,12 @@ export const replayStoredRestoreApplications = (
     () => ({
       prepare: (_state, taskAction, opId) => {
         const application = applications.get(opId);
-        return application && isAcceptedRestoreAction(taskAction)
+        if (!application) return taskAction;
+        if ('kind' in application)
+          return application.kind === 'archiveMove' && isArchiveMove(taskAction)
+            ? applyArchiveMove(taskAction, application)
+            : taskAction;
+        return isAcceptedRestoreAction(taskAction)
           ? withRestoreApplication(
               { ...taskAction, restoreToToday: undefined },
               application,
@@ -245,8 +289,32 @@ export const replayStoredRestoreApplications = (
   );
 };
 
-export const hasAcceptedRestoreOps = (ops: readonly Operation[]): boolean =>
-  ops.some(isAcceptedRestoreOp);
+export const hasArchiveReplayOps = (ops: readonly Operation[]): boolean =>
+  ops.some(
+    (op) =>
+      op.actionType === ActionType.TASK_SHARED_MOVE_TO_ARCHIVE || isAcceptedRestoreOp(op),
+  );
+
+const readArchiveRootChanges = async (
+  injector: Injector,
+  ops: readonly Operation[],
+): Promise<Map<string, ArchiveRootChange>> => {
+  const roots = new Set(
+    ops.flatMap((op) =>
+      op.actionType === ActionType.TASK_SHARED_RESTORE &&
+      isAcceptedRestoreOp(op) &&
+      op.entityId
+        ? [op.entityId]
+        : [],
+    ),
+  );
+  if (!roots.size) return new Map();
+  const archive = injector.get(ArchiveStoreService).archiveMove();
+  const proofs = await Promise.all(
+    [...roots].map(async (id) => ({ id, proof: await archive.read(id) })),
+  );
+  return projectStoredArchiveRootChanges(proofs);
+};
 
 interface PreparedWeeklyRestore {
   window: RemoteApplyWindowPort;
@@ -257,7 +325,8 @@ interface PreparedWeeklyRestore {
 
 export const prepareWeeklyRestoreReplay = async (
   window: RemoteApplyWindowPort,
-  readArchives: () => Promise<RestoreArchives>,
+  injector: Injector,
+  ops: readonly Operation[],
   {
     options,
     affectsArchive,
@@ -270,13 +339,17 @@ export const prepareWeeklyRestoreReplay = async (
       dispatch: (_action, run) => {
         run();
       },
-      operationToAction: (op) => archiveReplayAction(op, true),
+      operationToAction: (op) => archiveReplayAction(op, 'retry'),
     };
   }
   window.startApplyingRemoteOps();
   let archives: RestoreArchives | undefined;
+  let rootChanges = new Map<string, ArchiveRootChange>();
   try {
-    archives = await readArchives();
+    if (ops.some(isAcceptedRestoreOp)) {
+      archives = await injector.get(TaskArchiveService).readRestoreArchives();
+      rootChanges = await readArchiveRootChanges(injector, ops);
+    }
   } catch {
     // The reducer reports a stable failure without exposing the storage error.
   }
@@ -299,6 +372,7 @@ export const prepareWeeklyRestoreReplay = async (
             archives ?? {},
             affectsArchive,
             movesWithStableTags(operations),
+            new Map(rootChanges),
             (results) => {
               committed = results;
             },
@@ -307,23 +381,38 @@ export const prepareWeeklyRestoreReplay = async (
       );
     },
     operationToAction: (op) =>
-      archiveReplayAction(op, !!onReducersCommitted, committed.get(op.id)),
+      archiveReplayAction(
+        op,
+        onReducersCommitted ? 'checkpoint' : 'direct',
+        committed.get(op.id),
+      ),
     onReducersCommitted:
       onReducersCommitted &&
-      ((ops, failures) =>
-        withStagedRestores(ops, committed, () => onReducersCommitted(ops, failures))),
+      ((applied, failures) =>
+        withStagedRestores(applied, committed, () =>
+          onReducersCommitted(applied, failures),
+        )),
   };
 };
 
 const archiveReplayAction = (
   op: Operation,
-  checkpointed: boolean,
+  mode: 'checkpoint' | 'direct' | 'retry',
   application?: ArchiveApplication,
 ): ReturnType<typeof convertOpToAction> => {
   const action = convertOpToAction(op);
+  if (isArchiveMove(action)) {
+    const move =
+      application && 'kind' in application && application.kind === 'archiveMove'
+        ? application
+        : undefined;
+    if (mode === 'retry') return withArchiveMoveReplay(action, { op, mode });
+    return move ? withArchiveMoveReplay(action, { op, mode, application: move }) : action;
+  }
   const updatesReason = isReturnReasonUpdate(action.type, action);
   if (!isAcceptedRestoreAction(action) && !updatesReason) return action;
-  if (checkpointed) return withRestoreArchiveReplay(action, { op, mode: 'checkpoint' });
+  if (mode !== 'direct')
+    return withRestoreArchiveReplay(action, { op, mode: 'checkpoint' });
   const direct = updatesReason ? RETURN_REASON_APPLICATION : application;
   return direct
     ? withRestoreArchiveReplay(action, { op, mode: 'direct', application: direct })

@@ -104,6 +104,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 
 | 39 | Save and replay a reason for the confirmed return assignment while preserving the task's state and placement | `src/app/op-log/{apply/archive-operation-handler.service,persistence/operation-log-store.service}.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-crud.reducer.ts` | permanent | `weekly-return-reason.fork.spec.ts`; `weekly-archive-reopen.fork.spec.ts` |
 | 40 | Restore accepted task trees on cold sync and resume the original archive checkpoint on local boot | `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/features/archive/archive.service.ts`; `src/app/op-log/apply/{archive-operation-handler.service,bulk-hydration.meta-reducer}.ts`; `src/app/op-log/persistence/{archive-store.service,operation-log-hydrator.service,operation-log-store.service}.ts` | permanent | `weekly-archive-cold-download.fork.spec.ts`; `weekly-archive-cold-restore.fork.spec.ts` |
+| 41 | Preserve an active reparent while replaying an older archive move and its accepted restore | `src/app/op-log/apply/{archive-operation-handler.service,operation-applier.service}.ts`; `src/app/op-log/persistence/archive-store.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts` | permanent | `weekly-archive-reparent.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -219,17 +220,18 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/op-log/sync/weekly-priority-conflict.ts` — independent priority selection and exact transport patches during TASK conflict resolution.
 - `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.
 - `src/app/features/tasks/weekly-planning/{accept-weekly-task-write,prepare-weekly-archive-reopen,weekly-restore-outcome}.ts` — shared write admission, archive reopen preparation, and validation of the captured restore.
+- `src/app/op-log/apply/archive-move-{reparent,writer}.ts` and `src/app/op-log/persistence/weekly-archive-move-evidence.ts` — preserve confirmed reparenting through archive replay, archive writes and retries of the original operation.
 - `src/app/op-log/apply/bulk-weekly-restore.ts` — archive projection and results scoped to the successful reducer pass.
 - `src/app/root-store/meta/task-shared-meta-reducers/weekly-restore-active.ts` — exact active changes from the accepted restore result.
 - `src/app/features/archive/weekly-restore-archive.ts` — archive projections and exact per-part removal by ID.
-- `src/app/op-log/persistence/weekly-restore-evidence.ts` — binds the complete set of accepted participants to the operation and its SHA-256 digest and scopes local progress to the operation log.
+- `src/app/op-log/persistence/weekly-restore-{evidence,identity}.ts` — binds the complete set of accepted participants to the operation and its SHA-256 digest and scopes local progress to the operation log.
 - `src/app/op-log/persistence/weekly-ops-freshness.ts` — transactional pruning watermark and schema-compatible read through the op-log adapter.
 - `src/app/op-log/persistence/weekly-ops-freshness.service.ts` — installed baseline evidence from hydration, backup import and full SuperSync replay, weekly admission check and the local cache-write guard.
 - `src/app/features/tasks/weekly-planning/weekly-sync-fuzz-profile.ts` — per-device frontier, installed basis and clock, and shared store fields routed to the current synthetic device.
 - `src/app/op-log/persistence/weekly-live-projection.ts` — synchronous observation of the reduced action and the normalized task projection.
 - `src/app/op-log/persistence/weekly-restore-archive-transaction.ts` — checks unfinished archive parts and verifies the checkpoint in each part's write transaction. Unresolved participants keep their copies while confirmed removals commit.
 - `src/app/features/tasks/weekly-planning/weekly-task-compatibility.fork.spec.ts`
-- `src/app/features/tasks/weekly-planning/weekly-restore-plan.ts` — restore participants and per-layer results.
+- `src/app/features/tasks/weekly-planning/weekly-restore-{plan,fingerprint}.ts` — restore participants, canonical task fingerprints and per-layer results.
 - `src/app/features/tasks/weekly-planning/weekly-restore-placement.ts` — verify that inserted tasks remain in the project lists established by restore and that updated participants remain outside project sections.
 - `src/app/features/section/store/project-section-task-ids.ts` — share project section cleanup between the restore reducer and the exact receipt check.
 - `src/app/op-log/persistence/local-weekly-restore.ts` — finish or resume the original local restore checkpoint under the archive lock.

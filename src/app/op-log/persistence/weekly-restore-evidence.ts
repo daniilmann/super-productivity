@@ -1,3 +1,16 @@
+import {
+  assertRestoreRow,
+  identifyRestore,
+  RESTORE_EVIDENCE_PREFIX,
+  type RestoreIdentity,
+} from './weekly-restore-identity';
+export { assertRestoreRow, identifyRestore } from './weekly-restore-identity';
+import {
+  archiveMoveRootIds,
+  isArchiveMoveApplication,
+  matchesArchiveMove,
+  type ArchiveMoveApplication,
+} from '../apply/archive-move-reparent';
 import { Log } from '../../core/log';
 import {
   hasWeeklyRestoreOutcome,
@@ -14,7 +27,6 @@ import {
   isReturnReasonUpdate,
   readReturnReasonOperation,
 } from '../../features/tasks/weekly-planning/weekly-return-reason-outcome';
-import { encodeOperation } from './compact/operation-codec.service';
 import { OPS_INDEXES, STORE_NAMES } from './db-keys.const';
 import type { OpLogDbAdapter, OpLogTx } from './op-log-db-adapter';
 import {
@@ -24,10 +36,14 @@ import {
 
 export const RESTORE_PARTS = ['young', 'old'] as const;
 export type RestorePart = (typeof RESTORE_PARTS)[number];
-const RESTORE_EVIDENCE_PREFIX = 'weekly_restore:';
+export const archiveMoveRootKey = (id: string): string =>
+  `weekly_archive_move_root:${id}`;
 
 export const RETURN_REASON_APPLICATION = { kind: 'returnReason' } as const;
-export type ArchiveApplication = RestoreApplication | typeof RETURN_REASON_APPLICATION;
+export type ArchiveApplication =
+  | RestoreApplication
+  | typeof RETURN_REASON_APPLICATION
+  | ArchiveMoveApplication;
 
 export type RestoreArchiveReplay =
   | { op: Operation; mode: 'checkpoint' }
@@ -40,12 +56,6 @@ export interface RestoreEvidence<T extends ArchiveApplication = RestoreApplicati
   seq: number | null;
   application: T;
   completed: Record<RestorePart, boolean>;
-}
-
-interface RestoreIdentity {
-  key: string;
-  bytes: string;
-  fingerprint: string;
 }
 
 export const invalidRestoreEvidence = (): WeeklyRestoreReplayError =>
@@ -98,6 +108,8 @@ const validParticipant = (id: string, result: unknown, inputs: unknown): boolean
 const validApplication = (value: unknown): value is ArchiveApplication => {
   if (isRecord(value) && value.kind === 'returnReason')
     return Object.keys(value).length === 1;
+  if (isRecord(value) && value.kind === 'archiveMove')
+    return isArchiveMoveApplication(value);
   if (
     !isRecord(value) ||
     typeof value.rootId !== 'string' ||
@@ -130,7 +142,10 @@ const matchesAcceptedParticipants = (
   op: Operation,
   application: ArchiveApplication,
 ): boolean => {
-  if ('kind' in application) return !!readReturnReasonOperation(op);
+  if ('kind' in application)
+    return application.kind === 'archiveMove'
+      ? matchesArchiveMove(op, application)
+      : !!readReturnReasonOperation(op);
   const plan = acceptedRestorePayload(op)?.weeklyOutcome;
   if (
     !isRecord(plan) ||
@@ -149,31 +164,6 @@ const matchesAcceptedParticipants = (
         ids.delete(participant.task.id),
     ) && ids.size === 0
   );
-};
-
-// The compact codec fixes the persisted operation envelope. Sort JSON object keys
-// so the same accepted bytes have the same digest after a cold decode.
-const canonicalOperation = (op: Operation): string =>
-  JSON.stringify(encodeOperation(op), (_key, value: unknown): unknown =>
-    isRecord(value)
-      ? Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, value[key]]),
-        )
-      : value,
-  );
-
-export const identifyRestore = async (op: Operation): Promise<RestoreIdentity> => {
-  const bytes = canonicalOperation(op);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bytes));
-  return {
-    key: `${RESTORE_EVIDENCE_PREFIX}${op.id}`,
-    bytes,
-    fingerprint: Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, '0'),
-    ).join(''),
-  };
 };
 
 export const createRestoreEvidence = (
@@ -233,15 +223,6 @@ export const requireRestoreEvidence = (
     application: value.application,
     completed: { young: value.completed.young, old: value.completed.old },
   };
-};
-
-export const assertRestoreRow = (
-  row: StoredOperationLogEntry,
-  { bytes }: RestoreIdentity,
-): void => {
-  if (canonicalOperation(decodeStoredEntry(row).op) !== bytes) {
-    throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
-  }
 };
 
 export const isAppliedWeeklyRestore = (row: StoredOperationLogEntry): boolean => {
@@ -314,7 +295,8 @@ export const pendingRows =
 export const clearOperationsAndRestoreEvidence = async (tx: OpLogTx): Promise<void> => {
   await tx.clear(STORE_NAMES.OPS);
   await tx.iterate(STORE_NAMES.META, {}, (_value, key) =>
-    typeof key === 'string' && key.startsWith(RESTORE_EVIDENCE_PREFIX)
+    typeof key === 'string' &&
+    (key.startsWith(RESTORE_EVIDENCE_PREFIX) || key.startsWith(archiveMoveRootKey('')))
       ? 'delete'
       : 'continue',
   );
@@ -377,6 +359,8 @@ export const persistReducerArchiveCheckpoints = async (
     }
     const op = ops[index];
     const staged = stagedRestores.get(op);
+    for (const id of archiveMoveRootIds(op))
+      await tx.delete(STORE_NAMES.META, archiveMoveRootKey(id));
     if (staged) await persistRestoreCheckpoint(tx, op, row, staged);
     row.applicationStatus = 'archive_pending';
     await tx.put(STORE_NAMES.OPS, row);
@@ -427,6 +411,11 @@ const persistRestoreCheckpoint = async (
         throw new WeeklyRestoreReplayError('weeklyRestoreEvidenceMismatch');
     }
     await tx.put(STORE_NAMES.META, { ...evidence, seq: row.seq }, identity.key);
+    const { application } = evidence;
+    if ('kind' in application && application.kind === 'archiveMove') {
+      for (const { id } of application.roots)
+        await tx.put(STORE_NAMES.META, op.id, archiveMoveRootKey(id));
+    }
   } catch (error) {
     if (error instanceof WeeklyRestoreReplayError) throw error;
     throw new WeeklyRestoreReplayError('weeklyRestoreArchiveUnavailable');

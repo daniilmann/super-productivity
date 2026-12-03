@@ -1,3 +1,5 @@
+import type { VerifiedArchiveMove } from '../persistence/weekly-archive-move-evidence';
+import { convertOpToAction } from './operation-converter.util';
 import type { ArchiveModel } from '../../features/archive/archive.model';
 import {
   ARCHIVE_TASK_YOUNG_TO_OLD_THRESHOLD,
@@ -14,8 +16,15 @@ import {
 import { TAG_FEATURE_NAME } from '../../features/tag/store/tag.reducer';
 import { flattenTasks } from '../../features/tasks/store/task.selectors';
 import type { TaskArchive, TaskWithSubTasks } from '../../features/tasks/task.model';
+import type { ArchiveRootChange } from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import type { RootState } from '../../root-store/root-state';
 import type { loadAllData } from '../../root-store/meta/load-all-data.action';
+import {
+  applyArchiveMove,
+  isArchiveMove,
+  type ArchiveMove,
+  type ArchiveMoveApplication,
+} from './archive-move-reparent';
 import { dropDeletedTagsFromArchivedTasks } from './drop-deleted-tags-from-archived-tasks';
 import {
   ActionType,
@@ -109,4 +118,46 @@ export const projectArchiveMove = (
   return records.some(({ doneOn }) => doneOn === undefined)
     ? undefined
     : replaceTasksInArchive(records, current);
+};
+
+export const archiveRootChanges = (
+  original: ArchiveMove,
+  application: ArchiveMoveApplication,
+): Map<string, ArchiveRootChange> => {
+  const archiveRoots = (tasks: TaskWithSubTasks[]): Map<string, TaskWithSubTasks> => {
+    const sanitized = sanitizeTasksForArchiving(tasks, 'Remote sync');
+    const records = mapTasksToArchiveFormat(
+      flattenTasks(sanitized),
+      undefined,
+      'Remote sync',
+    );
+    return new Map(
+      records
+        .filter(({ doneOn }) => doneOn !== undefined)
+        .map((task) => [task.id, task as TaskWithSubTasks]),
+    );
+  };
+  const originals = archiveRoots(original.tasks);
+  const narrowed = archiveRoots(applyArchiveMove(original, application).tasks);
+  const changes = new Map<string, ArchiveRootChange>();
+  for (const { id, children } of application.roots) {
+    const before = originals.get(id);
+    const after = narrowed.get(id);
+    if (before && after) changes.set(id, { before, after, removedChildren: children });
+  }
+  return changes;
+};
+
+export const projectStoredArchiveRootChanges = (
+  proofs: readonly { id: string; proof: VerifiedArchiveMove | undefined }[],
+): Map<string, ArchiveRootChange> => {
+  const changes = new Map<string, ArchiveRootChange>();
+  for (const { id, proof } of proofs) {
+    if (!proof) continue;
+    const action = convertOpToAction(proof.op);
+    if (!isArchiveMove(action)) continue;
+    const change = archiveRootChanges(action, proof.application).get(id);
+    if (change) changes.set(id, change);
+  }
+  return changes;
 };

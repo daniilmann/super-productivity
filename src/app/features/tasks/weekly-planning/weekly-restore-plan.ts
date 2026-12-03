@@ -1,5 +1,6 @@
+import { restoreTaskFingerprint as fingerprint } from './weekly-restore-fingerprint';
 import { deepEqual } from '@sp/sync-core';
-import type { Task, TaskArchive } from '../task.model';
+import type { Task, TaskArchive, TaskWithSubTasks } from '../task.model';
 import {
   hasUnsupportedWeeklyFormat,
   prepareWeeklyRestore,
@@ -92,20 +93,6 @@ const getCopies = (all: Snapshots, id: string): Copies | undefined => {
     ? copies
     : undefined;
 };
-
-// TASK records are JSON data. Persisted optional keys with undefined values are omitted.
-const fingerprint = (task: Task | undefined): string | null =>
-  task
-    ? JSON.stringify(task, (_key, value: unknown): unknown => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-        const record = value as Record<string, unknown>;
-        return Object.fromEntries(
-          Object.keys(record)
-            .sort()
-            .map((key) => [key, record[key]]),
-        );
-      })
-    : null;
 
 const archiveInput = (part: Snapshots[Location], id: string): ArchiveInput => ({
   listed: part.ids.has(id),
@@ -361,11 +348,50 @@ const matchesPriorRoot = (active: Task | undefined, planned: Task): boolean => {
   return sameTask(active, { ...planned, subTaskIds: orderedSubset });
 };
 
+export interface ArchiveRootChange {
+  before: TaskWithSubTasks;
+  after: TaskWithSubTasks;
+  removedChildren: readonly string[];
+}
+
+const verifyArchiveRootChange = (
+  entry: Participant,
+  copies: Copies,
+  change: ArchiveRootChange | undefined,
+  children: ReadonlyMap<string, ParticipantApplication>,
+): Participant => {
+  if (
+    !change ||
+    change.removedChildren.some((id) => children.get(id)?.status !== 'superseded')
+  ) {
+    return entry;
+  }
+  const { before, after, removedChildren } = change;
+  const removed = new Set(removedChildren);
+  const narrowed = {
+    ...before,
+    subTaskIds: before.subTaskIds.filter((id) => !removed.has(id)),
+    subTasks: before.subTasks.filter(({ id }) => !removed.has(id)),
+  };
+  const afterFingerprint = fingerprint(after);
+  if (!matches(narrowed, afterFingerprint)) {
+    return entry;
+  }
+  const expected = { ...entry.expected };
+  for (const part of ['young', 'old'] as const) {
+    if (matches(before, expected[part]) && matches(copies[part], afterFingerprint)) {
+      expected[part] = afterFingerprint;
+    }
+  }
+  return { ...entry, expected };
+};
+
 export const applyAcceptedRestore = (
   plan: RestorePlan,
   active: TaskArchive,
   young: TaskArchive,
   old: TaskArchive,
+  archiveRootChange?: ArchiveRootChange,
 ): RestoreApplication => {
   const all = snapshots(active, young, old);
   const byId = new Map<string, ParticipantApplication>();
@@ -388,7 +414,7 @@ export const applyAcceptedRestore = (
     const root = copies
       ? applyParticipant(
           copies,
-          rootEntry,
+          verifyArchiveRootChange(rootEntry, copies, archiveRootChange, byId),
           { ...rootEntry.task, subTaskIds: linkedIds },
           matchesPriorRoot(copies.active, rootEntry.task),
         )
