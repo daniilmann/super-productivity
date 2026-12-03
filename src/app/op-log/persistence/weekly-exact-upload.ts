@@ -18,12 +18,14 @@ import {
 } from '../core/operation.types';
 import type {
   OpUploadResponse,
+  OperationSyncCapable,
   SyncOperation,
 } from '../sync-providers/provider.interface';
 import {
   decodeStoredEntry,
   type StoredOperationLogEntry,
 } from './operation-log-store-rows';
+import type { OperationLogStoreService } from './operation-log-store.service';
 
 const sameOperationEnvelope = (sent: SyncOperation, stored: Operation): boolean =>
   canonicalWeeklyJson({ ...sent, payload: null }) ===
@@ -35,9 +37,13 @@ export interface WeeklyExactUpload {
   seq: number;
   outcomeSha256: string;
   confirmedAt: number;
+  snapshot?: { opId: string; serverSeq: number };
 }
 
-interface SentOutcome extends Pick<WeeklyExactUpload, 'opId' | 'clientId' | 'seq'> {
+export interface SentOutcome extends Pick<
+  WeeklyExactUpload,
+  'opId' | 'clientId' | 'seq'
+> {
   outcomeJson: string;
 }
 
@@ -48,8 +54,22 @@ export interface Acknowledgement {
 
 export type WeeklyUploadAcknowledgements = ReadonlyMap<number, Acknowledgement>;
 
-const canonicalOutcome = (outcome: unknown, receipt?: WeeklyCommandReceipt): string =>
-  canonicalWeeklyJson(receipt ? { outcome, receipt } : outcome);
+export type Acknowledge = (
+  seqs: number[],
+  exact?: WeeklyUploadAcknowledgements,
+) => Promise<void>;
+
+export const markSynced = (
+  store: Pick<OperationLogStoreService, 'markSynced'>,
+  seqs: number[],
+  exact?: WeeklyUploadAcknowledgements,
+): Promise<void> =>
+  exact?.size ? store.markSynced(seqs, undefined, exact) : store.markSynced(seqs);
+
+export const canonicalOutcome = (
+  outcome: unknown,
+  receipt?: WeeklyCommandReceipt,
+): string => canonicalWeeklyJson(receipt ? { outcome, receipt } : outcome);
 
 export const fingerprintWeeklyActiveOutcome = (
   outcome: WeeklyActiveOutcome,
@@ -90,11 +110,13 @@ export const fingerprintWeeklyRestoreOperation = (
 };
 
 /** Freeze the actual outgoing payload before the encryption step wraps it. */
-export const captureWeeklyUploadOutcomes = (
+export const captureOps = (
+  provider: Pick<OperationSyncCapable, 'providerMode'>,
   ops: readonly SyncOperation[],
   entries: readonly OperationLogEntry[],
   clientId: string,
-): ReadonlyMap<string, SentOutcome> => {
+): ReadonlyMap<string, SentOutcome> | undefined => {
+  if (provider.providerMode !== 'superSyncOps') return undefined;
   const sent = new Map<string, SentOutcome>();
   for (const [index, actual] of ops.entries()) {
     const { op, seq, source } = entries[index];
@@ -115,14 +137,39 @@ export const captureWeeklyUploadOutcomes = (
   return sent;
 };
 
-export const acceptWeeklyUploadOutcomes = async (
-  sent: ReadonlyMap<string, SentOutcome>,
+export const recordAcknowledgement = async (
+  proofs: Map<number, Acknowledgement>,
+  sent: SentOutcome,
+  confirmedAt: number,
+  snapshot?: WeeklyExactUpload['snapshot'],
+): Promise<void> => {
+  const { opId, clientId, seq, outcomeJson } = sent;
+  try {
+    const outcomeSha256 = await hashWeeklyJson(outcomeJson);
+    proofs.set(seq, {
+      sent,
+      proof: {
+        opId,
+        clientId,
+        seq,
+        outcomeSha256,
+        confirmedAt,
+        ...(snapshot && { snapshot }),
+      },
+    });
+  } catch {
+    // If hashing is unavailable, the ordinary sync marker can still be committed.
+  }
+};
+
+export const acceptOps = async (
+  sent: ReadonlyMap<string, SentOutcome> | undefined,
   chunk: readonly SyncOperation[],
   response: OpUploadResponse,
 ): Promise<WeeklyUploadAcknowledgements> => {
   const proofs = new Map<number, Acknowledgement>();
   // Cached responses may name an earlier upload. Duplicate recovery has its own proof path.
-  if (response.deduplicated) return proofs;
+  if (!sent?.size || response.deduplicated) return proofs;
 
   const confirmedAt = Date.now();
   const acceptedIds = new Set(
@@ -132,16 +179,7 @@ export const acceptWeeklyUploadOutcomes = async (
     chunk.map(async ({ id }) => {
       const outcome = sent.get(id);
       if (!outcome || !acceptedIds.has(id)) return;
-      const { opId, clientId, seq, outcomeJson } = outcome;
-      try {
-        const outcomeSha256 = await hashWeeklyJson(outcomeJson);
-        proofs.set(seq, {
-          sent: outcome,
-          proof: { opId, clientId, seq, outcomeSha256, confirmedAt },
-        });
-      } catch {
-        // If hashing is unavailable, the ordinary sync marker can still be committed.
-      }
+      await recordAcknowledgement(proofs, outcome, confirmedAt);
     }),
   );
   return proofs;

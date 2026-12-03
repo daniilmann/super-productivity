@@ -107,6 +107,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 41 | Preserve an active reparent while replaying an older archive move and its accepted restore | `src/app/op-log/apply/{archive-operation-handler.service,operation-applier.service}.ts`; `src/app/op-log/persistence/archive-store.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts` | permanent | `weekly-archive-reparent.fork.spec.ts` |
 | 42 | Capture archive moves before their flush and replay tagged restores through ordinary title edits | `src/app/features/archive/archive.service.ts`; `src/app/features/tasks/task.service.ts`; `src/app/features/tasks/task.service.spec.ts` | permanent | `weekly-archive-cold-tail-causal.fork.spec.ts`; `weekly-archive-cold-tail-controls.fork.spec.ts` |
 | 43 | Give copied project tasks their own weekly state and reopen copies of cancelled tasks | `src/app/features/project/project.service.ts` | permanent | `project-duplicate-weekly.fork.spec.ts`; `project.service.spec.ts`; `task-duplicate.service.spec.ts` |
+| 44 | Acknowledge the original weekly plan and priority rows after verifying the snapshot accepted by SuperSync Force Upload | `src/app/op-log/sync/operation-log-upload.service.ts` | permanent | `weekly-active-upload.fork.spec.ts` with the loopback SuperSync provider and direct OPS control |
 
 ## Upstream change budget
 
@@ -250,6 +251,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/save-confirmation/save-state.service.fork.spec.ts`
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
 - `src/app/op-log/persistence/{operation-acknowledgement,weekly-exact-upload}.ts` — transaction delegation, weekly outcome fingerprint with optional command receipt, and internal proof lookup.
+- `src/app/op-log/sync/weekly-snapshot-ack.ts` — compare originating weekly task results with the sent Force Upload snapshot and verify its acknowledged server row.
+- `src/app/plugins/weekly-active-upload.{fork,fixture}.spec.ts` — original weekly receipts after Force Upload and direct OPS upload.
 - `src/app/op-log/persistence/weekly-exact-upload.fork.spec.ts`
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`

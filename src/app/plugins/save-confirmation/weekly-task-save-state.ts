@@ -22,6 +22,7 @@ import type { Task, TaskState } from '../../features/tasks/task.model';
 import { classifyCutoff } from '../../features/tasks/weekly-planning/week-calendar';
 import {
   assertWeeklyActiveOperation,
+  compareWeeklyActiveSave,
   isReceiptedWeeklyOutcome,
   type ReceiptedWeeklyOutcome,
 } from '../../features/tasks/weekly-planning/weekly-active-outcome';
@@ -37,7 +38,6 @@ import {
 } from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import { readWeeklyBarrier } from '../../features/tasks/weekly-planning/weekly-shared-barrier';
 import {
-  isKnownWeeklyPlanning,
   lastReturnFact,
   type WeeklyTime,
 } from '../../features/tasks/weekly-planning/weekly-task-state';
@@ -354,18 +354,8 @@ export class WeeklyTaskSaveState {
       Object.hasOwn(archives.old.entities, taskId);
     const task = Object.hasOwn(entities, taskId) ? entities[taskId] : undefined;
     if (!task || archived) return { state: 'superseded' };
-    if (task.weeklyPlanning && !isKnownWeeklyPlanning(task.weeklyPlanning))
-      return { state: 'unknown' };
-    const { kind, fields } = outcome;
-    const matches =
-      kind === 'setPriority'
-        ? task.priority === fields.priority &&
-          deepEqual(task.weeklyFieldOrigins?.priority, fields.weeklyFieldOrigins.priority)
-        : task.isDone === fields.isDone &&
-          (task.doneOn ?? null) === fields.doneOn &&
-          (task.wontDoOn ?? null) === fields.wontDoOn &&
-          deepEqual(task.weeklyPlanning, fields.weeklyPlanning);
-    if (!matches) return { state: 'superseded' };
+    const state = compareWeeklyActiveSave(outcome, task);
+    if (state !== 'current') return { state };
 
     return this._confirmed(ref, entry, proof);
   }

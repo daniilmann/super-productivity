@@ -58,7 +58,8 @@ import { isRebasedTimeDeltaReceipt } from '../persistence/acknowledge-operations
 import { isSyncTimeSpentOp } from './fold-sync-time-spent.util';
 import { RepairOperationService } from '../validation/repair-operation.service';
 import { getRepairSummary } from '../validation/repair-summary.util';
-import * as weeklyUpload from '../persistence/weekly-exact-upload';
+import * as weekly from '../persistence/weekly-exact-upload';
+import { captureSnapshot } from './weekly-snapshot-ack';
 
 // Re-export for consumers that import from this service
 export type {
@@ -112,12 +113,9 @@ export class OperationLogUploadService {
     let selectedPendingOps: OperationLogEntry[] = [];
     const pendingAcknowledgementSeqs: number[] = [];
     const pendingAcknowledgementOriginals = new Map<string, Operation>();
-    const pendingWeeklyUploads = new Map<number, weeklyUpload.Acknowledgement>();
+    const pendingWeeklyUploads = new Map<number, weekly.Acknowledgement>();
     const pendingAcknowledgementSeqSet = new Set<number>();
-    const acknowledge = async (
-      seqs: number[],
-      exact?: weeklyUpload.WeeklyUploadAcknowledgements,
-    ): Promise<void> => {
+    const acknowledge: weekly.Acknowledge = async (seqs, exact) => {
       if (seqs.length === 0) {
         return;
       }
@@ -129,8 +127,7 @@ export class OperationLogUploadService {
           options?.fenceEpoch,
           'upload acknowledgement',
         );
-        if (exact?.size) await this.opLogStore.markSynced(seqs, undefined, exact);
-        else await this.opLogStore.markSynced(seqs);
+        await weekly.markSynced(this.opLogStore, seqs, exact);
         return;
       }
       exact?.forEach((upload, seq) => pendingWeeklyUploads.set(seq, upload));
@@ -325,6 +322,7 @@ export class OperationLogUploadService {
       // can order a post-snapshot op BEFORE the full-state op after a clock
       // rollback, which would mark it synced without ever uploading it.
       let lastUploadedFullStateOpSeq: number | undefined;
+      let snapshotProofs: weekly.WeeklyUploadAcknowledgements | undefined;
       let droppedFullStateOnExists = false;
       for (const entry of fullStateOps) {
         // BACKUP_IMPORT is an explicit restore and intentionally wipes remote
@@ -342,6 +340,7 @@ export class OperationLogUploadService {
           entry,
           encryptKey,
           isCleanSlateForOp,
+          regularOps,
         );
         if (result.accepted) {
           await acknowledge([entry.seq]);
@@ -355,6 +354,7 @@ export class OperationLogUploadService {
           // are already included in its frozen snapshot payload
           fullStateOpUploaded = true;
           lastUploadedFullStateOpSeq = entry.seq;
+          snapshotProofs = result.exact;
           if (
             rejectedFullStateBarrierSeq !== undefined &&
             entry.seq > rejectedFullStateBarrierSeq
@@ -448,7 +448,7 @@ export class OperationLogUploadService {
 
         if (opsIncludedInSnapshot.length > 0) {
           const seqs = opsIncludedInSnapshot.map((entry) => entry.seq);
-          await acknowledge(seqs);
+          await acknowledge(seqs, snapshotProofs);
           uploadedCount += seqs.length;
           OpLog.normal(
             `OperationLogUploadService: Marked ${seqs.length} regular ops as synced ` +
@@ -493,10 +493,7 @@ export class OperationLogUploadService {
         return;
       }
 
-      const sentWeekly =
-        syncProvider.providerMode === 'superSyncOps'
-          ? weeklyUpload.captureWeeklyUploadOutcomes(syncOps, uploadEntries, clientId)
-          : undefined;
+      const sent = weekly.captureOps(syncProvider, syncOps, uploadEntries, clientId);
       // Encrypt payloads if E2E encryption is enabled
       if (isEncryptionEnabled && encryptKey) {
         OpLog.normal('OperationLogUploadService: Encrypting operation payloads...');
@@ -539,9 +536,7 @@ export class OperationLogUploadService {
           throw err; // Re-throw to propagate the error
         }
 
-        const exact = sentWeekly?.size
-          ? await weeklyUpload.acceptWeeklyUploadOutcomes(sentWeekly, chunk, response)
-          : undefined;
+        const exact = await weekly.acceptOps(sent, chunk, response);
         const ambiguousDeltas = entries.filter(
           ({ op }) =>
             syncProvider.providerMode === 'superSyncOps' &&
@@ -884,12 +879,14 @@ export class OperationLogUploadService {
     syncProvider: OperationSyncCapable,
     entry: OperationLogEntry,
     encryptKey: string | undefined,
-    isCleanSlate?: boolean,
+    isCleanSlate: boolean | undefined,
+    regularOps: readonly OperationLogEntry[],
   ): Promise<{
     accepted: boolean;
     serverSeq?: number;
     error?: string;
     errorCode?: string;
+    exact?: weekly.WeeklyUploadAcknowledgements;
   }> {
     const op = entry.op;
     OpLog.normal(
@@ -930,6 +927,7 @@ export class OperationLogUploadService {
       'OperationLogUploadService._uploadFullStateOpAsSnapshot',
     );
 
+    const confirm = captureSnapshot(syncProvider, entry, state, regularOps);
     const isPayloadEncrypted = !!encryptKey;
 
     // If encryption is enabled, encrypt the state
@@ -955,7 +953,8 @@ export class OperationLogUploadService {
         op.syncImportReason,
         repairBaseServerSeq,
       );
-      return response;
+      const exact = await confirm?.(state, response, encryptKey, this.encryptionService);
+      return { ...response, exact };
     } catch (err) {
       // The server refused this app version, not this op: turning the error into
       // a result would classify the full-state op as rejected. Re-throw, as for

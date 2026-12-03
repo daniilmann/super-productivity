@@ -57,6 +57,34 @@ export const isReceiptedWeeklyOutcome = (
   outcome: WeeklyActiveOutcome | undefined,
 ): outcome is ReceiptedWeeklyOutcome => outcome !== undefined && 'requestId' in outcome;
 
+type ActiveSaveOutcome = Exclude<ReceiptedWeeklyOutcome, WeeklyReturnReasonOutcome>;
+
+export const compareWeeklyActiveSave = (
+  outcome: ActiveSaveOutcome,
+  task: Pick<
+    Partial<Task>,
+    | 'weeklyPlanning'
+    | 'priority'
+    | 'weeklyFieldOrigins'
+    | 'isDone'
+    | 'doneOn'
+    | 'wontDoOn'
+  >,
+): 'current' | 'superseded' | 'unknown' => {
+  if (task.weeklyPlanning && !isKnownWeeklyPlanning(task.weeklyPlanning))
+    return 'unknown';
+  const { kind, fields } = outcome;
+  const matches =
+    kind === 'setPriority'
+      ? task.priority === fields.priority &&
+        deepEqual(task.weeklyFieldOrigins?.priority, fields.weeklyFieldOrigins.priority)
+      : task.isDone === fields.isDone &&
+        (task.doneOn ?? null) === fields.doneOn &&
+        (task.wontDoOn ?? null) === fields.wontDoOn &&
+        deepEqual(task.weeklyPlanning, fields.weeklyPlanning);
+  return matches ? 'current' : 'superseded';
+};
+
 type NativeChanges = Pick<Task, 'isDone' | 'doneOn' | 'wontDoOn'>;
 export const WEEKLY_ACTIVE_TASK_UPDATE_ACTION: string = ActionType.TASK_SHARED_UPDATE;
 
