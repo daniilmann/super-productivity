@@ -1,10 +1,16 @@
 const assert = require('node:assert/strict');
+const { createHash, generateKeyPairSync, sign } = require('node:crypto');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { test } = require('node:test');
 
 require('ts-node').register({ transpileOnly: true, preferTsExts: true });
 
 const { createAssistantDialogue } = require('./assistant-exchange/assistant-dialogue.ts');
+const { createC1Drafts } = require('./assistant-exchange/c1-drafts.ts');
+const { bindC1OAuth, createC1Commands } = require('./assistant-exchange/c1-ipc.ts');
 const {
   CHATGPT_RECIPIENT,
   postChatGptTurn,
@@ -95,6 +101,249 @@ const completed = event({
       },
     ],
   },
+});
+
+const oauthProvider = (t) => {
+  const issuer = 'https://auth.openai.com';
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const keys = `${issuer}/fixture-keys`;
+  const loopbackFetch = globalThis.fetch;
+  const posts = [];
+  const renewals = [];
+  let browserChoice;
+  let authorization;
+  const electronPath = require.resolve('electron');
+  const originalElectron = require.cache[electronPath];
+  require.cache[electronPath] = {
+    loaded: true,
+    exports: {
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (value) => Buffer.from(value),
+        decryptString: (bytes) => bytes.toString('utf8'),
+      },
+      shell: {
+        openExternal: async (target) => {
+          const authorize = new URL(target);
+          assert.equal(
+            authorize.origin + authorize.pathname,
+            `${issuer}/api/accounts/authorize`,
+          );
+          const callback = new URL(authorize.searchParams.get('redirect_uri'));
+          assert.equal(callback.origin, `http://127.0.0.1:${callback.port}`);
+          assert.equal(callback.pathname, '/auth/callback');
+          callback.searchParams.set('state', authorize.searchParams.get('state'));
+          const requestedClient = authorize.searchParams.get('client_id');
+          const dynamic = requestedClient === 'dynamic_agent_client';
+          authorization = { authorize, requestedClient, callbackStatus: undefined };
+          if (dynamic || requestedClient === browserChoice.clientId) {
+            callback.searchParams.set('code', 'synthetic-code');
+            if (dynamic) callback.searchParams.set('client_id', browserChoice.clientId);
+          } else {
+            callback.searchParams.set('error', 'access_denied');
+          }
+          const response = await loopbackFetch(callback, { redirect: 'error' });
+          authorization.callbackStatus = response.status;
+          await response.text();
+        },
+      },
+    },
+  };
+  const { createChatGptRuntime } = require('./assistant-exchange/chatgpt-runtime.ts');
+  t.after(() => {
+    delete require.cache[require.resolve('./assistant-exchange/chatgpt-runtime.ts')];
+    if (originalElectron) require.cache[electronPath] = originalElectron;
+    else delete require.cache[electronPath];
+  });
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    if (url === CHATGPT_RECIPIENT.url) {
+      posts.push(request);
+      return new Response(Buffer.from(completed));
+    }
+    if (url === `${issuer}/.well-known/openid-configuration`) {
+      return Response.json({ issuer, jwks_uri: keys });
+    }
+    if (url === keys) {
+      return Response.json({
+        keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'fixture' }],
+      });
+    }
+    assert.equal(url, `${issuer}/api/accounts/oauth/token`);
+    assert.equal(request.method, 'POST');
+    const form = request.body;
+    const clientId = form.get('client_id');
+    if (form.get('grant_type') === 'refresh_token') {
+      renewals.push({ clientId, refreshToken: form.get('refresh_token') });
+      return Response.json({ error: 'invalid_grant' }, { status: 400 });
+    }
+    assert.equal(form.get('grant_type'), 'authorization_code');
+    assert.equal(form.get('code'), 'synthetic-code');
+    assert.equal(clientId, browserChoice.clientId);
+    const { searchParams } = authorization.authorize;
+    assert.equal(form.get('redirect_uri'), searchParams.get('redirect_uri'));
+    assert.equal(searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(
+      createHash('sha256').update(form.get('code_verifier')).digest('base64url'),
+      searchParams.get('code_challenge'),
+    );
+    const claims = {
+      iss: issuer,
+      aud: clientId,
+      exp: Math.floor(Date.now() / 1000) + 600,
+      nonce: searchParams.get('nonce'),
+      sub: browserChoice.subject,
+      email: browserChoice.label,
+    };
+    const jwt = `${encode({ alg: 'RS256', kid: 'fixture' })}.${encode(claims)}`;
+    const signature = sign('RSA-SHA256', Buffer.from(jwt), privateKey).toString(
+      'base64url',
+    );
+    return Response.json({
+      token_type: 'Bearer',
+      expires_in: 120,
+      scope: 'chatgpt.tokens.use.direct',
+      access_token: `access-${browserChoice.subject}`,
+      refresh_token: `refresh-${browserChoice.subject}`,
+      id_token: `${jwt}.${signature}`,
+    });
+  });
+  return {
+    createChatGptRuntime,
+    posts,
+    renewals,
+    chooseAccount: (account) => {
+      browserChoice = account;
+      authorization = undefined;
+    },
+    getAuthorization: () => authorization,
+  };
+};
+
+test('C1 switches ChatGPT registrations and preserves identity when reauthorizing a revoked lease', async (t) => {
+  const profile = mkdtempSync(join(tmpdir(), 'assistant-chatgpt-test-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const provider = oauthProvider(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const trust = 'a'.repeat(64);
+  const runtime = provider.createChatGptRuntime(profile);
+  const getLiveSurface = () => surface;
+  const dialogue = createAssistantDialogue({
+    ...runtime,
+    getLiveSurface,
+    readCredential: (scope, recipient) => runtime.readCredential(scope, recipient, trust),
+    getTrustBinding: () => trust,
+  });
+  let savedDraft;
+  const isCurrent = (sender) => sender === frame;
+  const drafts = createC1Drafts({
+    dialogue,
+    scope: surface,
+    isLive: isCurrent,
+    store: {
+      read: async () =>
+        savedDraft ? { status: 'found', input: savedDraft } : { status: 'missing' },
+      save: async (input) => {
+        savedDraft = structuredClone(input);
+        return true;
+      },
+    },
+  });
+  const command = createC1Commands({
+    dialogue,
+    drafts,
+    isCurrent,
+    oauth: bindC1OAuth(
+      runtime,
+      getLiveSurface,
+      () => trust,
+      new AbortController().signal,
+      dialogue,
+    ),
+    credentialAvailable: () => false,
+  });
+  const c1 = (name, value) => command(frame, name, value, true);
+  const authorize = async (choice) => {
+    provider.chooseAccount(choice);
+    const ok = await c1('chatgpt-sign-in');
+    const authorization = provider.getAuthorization();
+    assert.ok(authorization, 'C1 opens the official OAuth flow');
+    return { ok, ...authorization };
+  };
+  const first = {
+    clientId: 'first-client',
+    subject: 'first-sub',
+    label: 'first@example.invalid',
+  };
+  const second = {
+    clientId: 'second-client',
+    subject: 'second-sub',
+    label: 'second@example.invalid',
+  };
+  await c1('initialize-draft');
+  const initial = await authorize(first);
+  assert.equal(initial.requestedClient, 'dynamic_agent_client');
+  assert.equal(initial.callbackStatus, 200);
+  assert.equal(initial.ok, true);
+  const hostId = initial.authorize.searchParams.get('ext_agent_host_id');
+  assert.ok(hostId, 'initial authorization includes the installation ID');
+  assert.equal((await c1('availability')).oauth.account, first.label);
+
+  now += 90_000;
+  const { preview: revoked } = await c1('preview', TEXT);
+  assert.deepEqual(await c1('send', revoked.bindingId), { status: 'denied' });
+  assert.deepEqual(provider.renewals, [
+    { clientId: first.clientId, refreshToken: 'refresh-first-sub' },
+  ]);
+  const unavailable = await c1('availability');
+  assert.equal(unavailable.oauth.account, undefined);
+  assert.equal(unavailable.manualAvailable, true);
+
+  const mismatch = await authorize({
+    ...first,
+    subject: 'different-sub-with-same-email',
+  });
+  assert.equal(mismatch.requestedClient, first.clientId);
+  assert.equal(mismatch.callbackStatus, 200);
+  assert.equal(mismatch.authorize.searchParams.get('ext_agent_host_id'), hostId);
+  const accountAfterMismatch = (await c1('availability')).oauth.account;
+  assert.deepEqual(await c1('send', revoked.bindingId), { status: 'denied' });
+
+  const recovered = await authorize(first);
+  assert.equal(
+    recovered.ok,
+    true,
+    'the original subject can reauthorize its registration',
+  );
+  assert.equal(recovered.requestedClient, first.clientId);
+  assert.equal((await c1('availability')).oauth.account, first.label);
+
+  const { preview: stale } = await c1('preview', TEXT);
+  assert.equal(stale.accountLabel, first.label);
+  const switched = await authorize(second);
+  assert.equal(switched.authorize.searchParams.get('ext_agent_host_id'), hostId);
+  assert.deepEqual(await c1('send', stale.bindingId), { status: 'denied' });
+  assert.equal(provider.posts.length, 0, 'old previews must never reach Responses');
+  assert.equal((await c1('dialogue')).draft, TEXT);
+  assert.deepEqual(savedDraft, { text: TEXT });
+
+  assert.deepEqual(
+    {
+      switchRequestedClient: switched.requestedClient,
+      switchActivatedNewRegistration: switched.ok,
+      accountAfterSwitch: (await c1('availability')).oauth.account,
+      reauthorizationAcceptedDifferentSubject: mismatch.ok,
+      accountAfterMismatch,
+    },
+    {
+      switchRequestedClient: 'dynamic_agent_client',
+      switchActivatedNewRegistration: true,
+      accountAfterSwitch: second.label,
+      reauthorizationAcceptedDifferentSubject: false,
+      accountAfterMismatch: undefined,
+    },
+  );
 });
 
 test('ChatGPT OAuth binds the visible account and exact preview to one POST', async (t) => {
