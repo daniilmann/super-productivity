@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
+import type { WeeklyTaskSaveState } from '@super-productivity/plugin-api';
 import type { TaskState } from '../features/tasks/task.model';
 import { extractFullStateFromPayload } from '../op-log/core/operation.types';
-import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
 import { OperationLogSyncService } from '../op-log/sync/operation-log-sync.service';
 import {
   SyncFuzzHarness,
@@ -10,18 +10,25 @@ import {
 import {
   acceptWeeklyWrites,
   connectLoopbackSuperSync,
+  decodeSnapshot,
+  readAcceptedSnapshot,
   synchronizeInitialTasks,
   uploadLog,
 } from './weekly-active-upload.fixture.spec';
 import { withWeeklyDocument } from './weekly-archive-reopen-document.fixture.spec';
 
 type Writes = Awaited<ReturnType<typeof acceptWeeklyWrites>>;
+type SnapshotUpload = {
+  writes: Writes;
+  uploadOps: jasmine.Spy<FuzzDevice['client']['uploadOps']>;
+  uploadSnapshot: jasmine.Spy<FuzzDevice['client']['uploadSnapshot']>;
+};
 
-const decodeSnapshot = async (payload: unknown, key?: string): Promise<unknown> => {
-  if (!key) return payload;
-  if (typeof payload !== 'string')
-    throw new Error('Expected the encrypted snapshot body');
-  return TestBed.inject(OperationEncryptionService).decryptPayload(payload, key);
+type AcceptedSnapshot = {
+  payload: unknown;
+  key: string | undefined;
+  opId: string;
+  serverSeq: number;
 };
 
 const expectSnapshotResults = (payload: unknown, writes: Writes, phase: string): void => {
@@ -56,7 +63,11 @@ const expectSnapshotResults = (payload: unknown, writes: Writes, phase: string):
     .toEqual(priority.fields.weeklyFieldOrigins.priority);
 };
 
-const expectSaved = (writes: Writes, route: string): Promise<void> =>
+const expectSaved = (
+  writes: Writes,
+  route: string,
+  snapshot?: Pick<AcceptedSnapshot, 'opId' | 'serverSeq'>,
+): Promise<WeeklyTaskSaveState[]> =>
   withWeeklyDocument(async (api) => {
     const originals = [writes.plan, writes.priority];
     const evidence = await Promise.all(
@@ -66,24 +77,35 @@ const expectSaved = (writes: Writes, route: string): Promise<void> =>
         expect(row?.op).toEqual(entry.op);
         expect(row?.seq).toBe(entry.seq);
         expect(row?.syncedAt).toBeGreaterThan(0);
-        return { kind: outcome.kind, syncedAt: row?.syncedAt, exactUpload: !!proof };
+        if (proof) {
+          expect(proof).toEqual(
+            jasmine.objectContaining({
+              opId: ref.opId,
+              seq: entry.seq,
+              clientId: entry.op.clientId,
+              ...(snapshot && { snapshot }),
+            }),
+          );
+        }
+        return { kind: outcome.kind, syncedAt: row?.syncedAt, proof };
       }),
     );
     const states = await Promise.all(
       originals.map(({ ref }) => api.getWeeklyTaskSaveState(ref)),
     );
     expect(states)
-      .withContext(`${route}: ${JSON.stringify(evidence)}`)
+      .withContext(`${route}: ${JSON.stringify({ evidence, states })}`)
       .toEqual(
-        originals.map(({ ref }) =>
+        originals.map(({ ref }, index) =>
           jasmine.objectContaining({
             state: 'saved',
             sync: 'ok',
             resultId: ref.resultId,
-            savedAt: jasmine.any(Number),
+            savedAt: evidence[index].proof?.confirmedAt ?? jasmine.any(Number),
           }),
         ),
       );
+    return states;
   });
 
 describe('active weekly receipts at SuperSync upload', () => {
@@ -105,7 +127,7 @@ describe('active weekly receipts at SuperSync upload', () => {
     connection = undefined;
   });
 
-  it('reports both original writes saved after Force Upload accepts their snapshot', async () => {
+  const prepareSnapshot = async (): Promise<SnapshotUpload> => {
     // The harness defers immediate upload. Both commands stay pending until
     // this case runs the same coordinator that Force Upload delegates to.
     const uploadOps = spyOn(author.client, 'uploadOps').and.callThrough();
@@ -114,7 +136,15 @@ describe('active weekly receipts at SuperSync upload', () => {
     expect(uploadOps).not.toHaveBeenCalled();
     expect(uploadSnapshot).not.toHaveBeenCalled();
 
-    await harness.as(author, async () => {
+    return { writes, uploadOps, uploadSnapshot };
+  };
+
+  const forceSnapshot = ({
+    writes,
+    uploadOps,
+    uploadSnapshot,
+  }: SnapshotUpload): Promise<AcceptedSnapshot> =>
+    harness.as(author, async () => {
       const previousServerSeq = await author.client.getLastServerSeq();
       const status = await TestBed.inject(OperationLogSyncService).forceUploadLocalState(
         author.client,
@@ -145,26 +175,91 @@ describe('active weekly receipts at SuperSync upload', () => {
       if (!serverSeq) throw new Error('The snapshot response did not contain serverSeq');
       expect(Number.isSafeInteger(serverSeq)).toBeTrue();
       expect(serverSeq).toBeGreaterThan(previousServerSeq);
-      const { ops } = await author.client.downloadOps(serverSeq - 1, undefined, 1);
-      expect(ops).toHaveSize(1);
-      const stored = ops.at(0);
-      if (!stored) throw new Error('Could not read the accepted snapshot');
-      expect(stored.serverSeq).toBe(serverSeq);
-      expect(stored.op).toEqual(
-        jasmine.objectContaining({ id: opId, clientId, opType: 'SYNC_IMPORT' }),
-      );
-      if (encrypted) expect(stored.op.payload).toBe(payload);
-      expectSnapshotResults(
-        await decodeSnapshot(stored.op.payload, key),
-        writes,
-        'accepted snapshot',
-      );
+      if (!opId) throw new Error('Force Upload did not send its operation ID');
       const snapshotEntry = await uploadLog().getOpById(opId);
       expect(snapshotEntry?.seq).toBeGreaterThan(writes.priority.entry.seq);
       expect(snapshotEntry?.syncedAt).toBeGreaterThan(0);
-
-      await expectSaved(writes, `Force Upload → snapshot serverSeq=${String(serverSeq)}`);
+      return { payload, key, opId, serverSeq };
     });
+
+  const expectStoredSnapshot = async (
+    { payload, key, opId, serverSeq }: AcceptedSnapshot,
+    writes: Writes,
+  ): Promise<void> => {
+    await harness.as(author, async () => {
+      const stored = await readAcceptedSnapshot(author, opId, serverSeq);
+      if (key) expect(stored).toBe(payload);
+      expectSnapshotResults(
+        await decodeSnapshot(stored, key),
+        writes,
+        'accepted snapshot',
+      );
+    });
+  };
+
+  it('reports both original writes saved after Force Upload accepts their snapshot', async () => {
+    const upload = await prepareSnapshot();
+    const snapshot = await forceSnapshot(upload);
+    await expectStoredSnapshot(snapshot, upload.writes);
+    const route = `Force Upload → snapshot serverSeq=${String(snapshot.serverSeq)}`;
+    const identity = { opId: snapshot.opId, serverSeq: snapshot.serverSeq };
+    const saved = await harness.as(author, () =>
+      expectSaved(upload.writes, route, identity),
+    );
+    expect(await harness.sync(author)).toBeTrue();
+    const reread = await harness.as(author, () =>
+      expectSaved(upload.writes, 'ordinary sync after saved', identity),
+    );
+    expect(reread).toEqual(saved);
+    expect(upload.uploadOps).not.toHaveBeenCalled();
+    expect(upload.uploadSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers both original receipts on the next sync after the accepted snapshot read fails once', async () => {
+    const upload = await prepareSnapshot();
+    const download = author.client.downloadOps.bind(author.client);
+    const refused: Parameters<typeof download>[] = [];
+    const read = spyOn(author.client, 'downloadOps').and.callFake(async (...args) => {
+      const sent = upload.uploadSnapshot.calls.all().at(-1);
+      if (sent && refused.length === 0) {
+        const { accepted, serverSeq } = await sent.returnValue;
+        if (
+          accepted &&
+          serverSeq &&
+          args[0] === serverSeq - 1 &&
+          args[1] === undefined &&
+          args[2] === 1
+        ) {
+          refused.push(args);
+          throw new TypeError('Failed to fetch');
+        }
+      }
+      return download(...args);
+    });
+
+    const snapshot = await forceSnapshot(upload);
+    expect(refused).toEqual([[snapshot.serverSeq - 1, undefined, 1]]);
+    const nextReadIndex = read.calls.count();
+    expect(await harness.sync(author))
+      .withContext(JSON.stringify(harness.events))
+      .toBeTrue();
+    const retryReads = read.calls.allArgs().slice(nextReadIndex);
+    expect(retryReads.length).toBeGreaterThan(0);
+    expect(upload.uploadOps).not.toHaveBeenCalled();
+    expect(upload.uploadSnapshot).toHaveBeenCalledTimes(1);
+    await harness.as(author, async () => {
+      const localSnapshot = await uploadLog().getOpById(snapshot.opId);
+      if (!localSnapshot) throw new Error('Expected the original local snapshot row');
+      expect(await uploadLog().getOpsAfterSeq(localSnapshot.seq)).toEqual([]);
+      await expectSaved(
+        upload.writes,
+        `sync after one refused snapshot read at serverSeq=${String(snapshot.serverSeq)}, subsequent reads=${JSON.stringify(retryReads)}`,
+        { opId: snapshot.opId, serverSeq: snapshot.serverSeq },
+      );
+    });
+    // Independent wire check after the recovery attempt. It doesn't apply or
+    // acknowledge anything on the author.
+    await expectStoredSnapshot(snapshot, upload.writes);
   });
 
   it('reports both original writes saved after direct OPS upload', async () => {

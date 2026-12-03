@@ -24,6 +24,7 @@ import { SINGLETON_KEY, STORE_NAMES } from '../op-log/persistence/db-keys.const'
 import { OperationLogStoreService } from '../op-log/persistence/operation-log-store.service';
 import type { OperationSyncCapable } from '../op-log/sync-providers/provider.interface';
 import { createSuperSyncProvider } from '../op-log/sync-providers/super-sync/super-sync';
+import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
 import {
   SyncFuzzHarness,
   type FuzzDevice,
@@ -44,6 +45,36 @@ type OriginalWrite = {
 
 export const uploadLog = (): OperationLogStoreService =>
   TestBed.inject(OperationLogStoreService);
+
+export const decodeSnapshot = async (
+  payload: unknown,
+  key?: string,
+): Promise<unknown> => {
+  if (!key) return payload;
+  if (typeof payload !== 'string')
+    throw new Error('Expected the encrypted snapshot body');
+  return TestBed.inject(OperationEncryptionService).decryptPayload(payload, key);
+};
+
+export const readAcceptedSnapshot = async (
+  author: FuzzDevice,
+  opId: string,
+  serverSeq: number,
+): Promise<unknown> => {
+  const { ops } = await author.client.downloadOps(serverSeq - 1, undefined, 1);
+  expect(ops).toHaveSize(1);
+  const stored = ops.at(0);
+  if (!stored) throw new Error('Could not read the accepted snapshot');
+  expect(stored.serverSeq).toBe(serverSeq);
+  expect(stored.op).toEqual(
+    jasmine.objectContaining({
+      id: opId,
+      clientId: author.clientId,
+      opType: 'SYNC_IMPORT',
+    }),
+  );
+  return stored.op.payload;
+};
 
 const readOriginal = async (
   intent: ActiveIntent,
