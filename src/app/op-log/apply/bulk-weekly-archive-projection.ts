@@ -13,11 +13,12 @@ import {
   preservesLocalArchive,
   type RestoreArchives,
 } from '../../features/archive/weekly-restore-archive';
-import { TAG_FEATURE_NAME } from '../../features/tag/store/tag.reducer';
 import { flattenTasks } from '../../features/tasks/store/task.selectors';
 import type { TaskArchive, TaskWithSubTasks } from '../../features/tasks/task.model';
-import type { ArchiveRootChange } from '../../features/tasks/weekly-planning/weekly-restore-plan';
-import type { RootState } from '../../root-store/root-state';
+import type {
+  ArchiveRootChange,
+  RestorePlan,
+} from '../../features/tasks/weekly-planning/weekly-restore-plan';
 import type { loadAllData } from '../../root-store/meta/load-all-data.action';
 import {
   applyArchiveMove,
@@ -28,9 +29,12 @@ import {
 import { dropDeletedTagsFromArchivedTasks } from './drop-deleted-tags-from-archived-tasks';
 import {
   ActionType,
+  extractActionPayload,
   isFullStateOpType,
+  isLwwUpdatePayload,
+  isMultiEntityPayload,
+  OpType,
   type Operation,
-  type OpType,
 } from '../core/operation.types';
 
 export type ArchiveProjection = Partial<RestoreArchives>;
@@ -80,20 +84,90 @@ export const projectArchiveFlush = (
   return { young: youngTaskState, old: oldTaskState };
 };
 
-// The writer filters tags against the final store. This suffix has no reducers
-// that change tag membership, so its current tag IDs are also the final IDs.
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const renamedTaskId = (op: Operation): string | undefined => {
+  const { entityId, entityIds, payload } = op;
+  if (
+    op.actionType !== ActionType.TASK_SHARED_UPDATE ||
+    op.opType !== OpType.Update ||
+    op.entityType !== 'TASK' ||
+    !entityId ||
+    (entityIds && (entityIds.length !== 1 || entityIds[0] !== entityId)) ||
+    isLwwUpdatePayload(payload) ||
+    (isMultiEntityPayload(payload) &&
+      (payload.entityChanges.length > 0 ||
+        Object.keys(payload).some(
+          (key) => key !== 'actionPayload' && key !== 'entityChanges',
+        )))
+  ) {
+    return undefined;
+  }
+  const action = extractActionPayload(payload);
+  if (
+    !isRecord(action) ||
+    Object.keys(action).some(
+      (key) =>
+        key !== 'task' &&
+        (key !== 'isIgnoreShortSyntax' || typeof action[key] !== 'boolean'),
+    )
+  ) {
+    return undefined;
+  }
+  const task = action['task'];
+  if (!isRecord(task) || task['id'] !== entityId || Object.keys(task).length !== 2)
+    return undefined;
+  const changes = task['changes'];
+  return isRecord(changes) &&
+    Object.keys(changes).length === 1 &&
+    Object.hasOwn(changes, 'title') &&
+    typeof changes['title'] === 'string'
+    ? entityId
+    : undefined;
+};
+
+const includesRenameTarget = (op: Operation, renamed: Set<string>): boolean => {
+  const action = extractActionPayload(op.payload);
+  const tasks = isRecord(action) ? action['tasks'] : undefined;
+  if (!Array.isArray(tasks)) return true;
+  return tasks.some(
+    (task: unknown) =>
+      !isRecord(task) ||
+      typeof task['id'] !== 'string' ||
+      renamed.has(task['id']) ||
+      (Array.isArray(task['subTaskIds']) &&
+        task['subTaskIds'].some(
+          (id: unknown) => typeof id === 'string' && renamed.has(id),
+        )) ||
+      (Array.isArray(task['subTasks']) &&
+        task['subTasks'].some(
+          (child: unknown) =>
+            isRecord(child) &&
+            typeof child['id'] === 'string' &&
+            renamed.has(child['id']),
+        )),
+  );
+};
+
+// These reducers preserve the set of existing tags, even when they update a
+// tag's task list. Archive-changing updates are still checked in the forward pass.
 export const movesWithStableTags = (operations: readonly Operation[]): Set<string> => {
   const moveIds = new Set<string>();
+  const renamed = new Set<string>();
   for (let index = operations.length - 1; index >= 0; index--) {
     const op = operations[index];
     if (isFullStateOpType(op.opType)) break;
     if (op.actionType === ActionType.TASK_SHARED_MOVE_TO_ARCHIVE) {
+      if (renamed.size && includesRenameTarget(op, renamed)) break;
       moveIds.add(op.id);
     } else if (
       op.actionType !== ActionType.TASK_SHARED_RESTORE &&
       op.actionType !== ActionType.ARCHIVE_FLUSH_YOUNG_TO_OLD
     ) {
-      break;
+      const id = renamedTaskId(op);
+      if (!id) break;
+      renamed.add(id);
     }
   }
   return moveIds;
@@ -102,15 +176,12 @@ export const movesWithStableTags = (operations: readonly Operation[]): Set<strin
 export const projectArchiveMove = (
   current: TaskArchive | undefined,
   tasks: TaskWithSubTasks[],
-  stateWithStableTags: RootState | undefined,
+  existingTagIds: Set<string> | undefined,
 ): TaskArchive | undefined => {
   if (!current) return undefined;
-  const tagIds = stateWithStableTags?.[TAG_FEATURE_NAME].ids;
-  const inputs = dropDeletedTagsFromArchivedTasks(
-    tasks,
-    new Set(tagIds as string[] | undefined),
-  );
-  if (!tagIds && inputs.some((task, index) => task !== tasks[index])) return undefined;
+  const inputs = dropDeletedTagsFromArchivedTasks(tasks, existingTagIds ?? new Set());
+  if (!existingTagIds && inputs.some((task, index) => task !== tasks[index]))
+    return undefined;
   const flatTasks = flattenTasks(sanitizeTasksForArchiving(inputs, 'Remote sync'));
   if (flatTasks.length === 0) return current;
   // Missing doneOn can require the writer's wall clock, which replay cannot prove.
@@ -118,6 +189,22 @@ export const projectArchiveMove = (
   return records.some(({ doneOn }) => doneOn === undefined)
     ? undefined
     : replaceTasksInArchive(records, current);
+};
+
+export const isValidRestoreTree = ({ rootId, participants }: RestorePlan): boolean => {
+  const root = participants.find(({ task }) => task.id === rootId)?.task;
+  if (!root) return false;
+  const ids = new Set<string>();
+  const children = new Set(root.subTaskIds);
+  for (const { task } of participants) {
+    if (typeof task.id !== 'string' || Object.hasOwn(Object.prototype, task.id))
+      return false;
+    if (ids.has(task.id)) return false;
+    if (task.id !== rootId && (!children.has(task.id) || task.parentId !== rootId))
+      return false;
+    ids.add(task.id);
+  }
+  return true;
 };
 
 export const archiveRootChanges = (

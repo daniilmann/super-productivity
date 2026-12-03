@@ -14,6 +14,7 @@ import {
   type RestoreArchives,
 } from '../../features/archive/weekly-restore-archive';
 import { TASK_FEATURE_NAME } from '../../features/tasks/store/task.reducer';
+import { TAG_FEATURE_NAME } from '../../features/tag/store/tag.reducer';
 import {
   hasWeeklyRestoreOutcome,
   isAcceptedRestoreAction,
@@ -51,8 +52,10 @@ import {
   withArchiveMoveReplay,
 } from './archive-move-reparent';
 import { convertOpToAction } from './operation-converter.util';
+import { withProjectedArchiveMoveTags } from './archive-move-writer';
 import {
   archiveRootChanges,
+  isValidRestoreTree,
   movesWithStableTags,
   projectArchiveFlush,
   projectArchiveMove,
@@ -99,6 +102,8 @@ interface RestorePass {
 
 class WeeklyRestorePass implements RestorePass {
   private readonly _results = new Map<string, ArchiveApplication>();
+  private readonly _projectedMoveTags = new Map<string, Set<string>>();
+  private _moveCountAtRestore = 0;
   private readonly _preparedRootChanges = new Map<
     string,
     Map<string, ArchiveRootChange>
@@ -109,7 +114,10 @@ class WeeklyRestorePass implements RestorePass {
     private readonly _affectsArchive: AffectsArchive,
     private readonly _stableTagMoves: Set<string>,
     private readonly _rootChanges: Map<string, ArchiveRootChange>,
-    private readonly _collect: (results: ReadonlyMap<string, ArchiveApplication>) => void,
+    private readonly _collect: (
+      results: ReadonlyMap<string, ArchiveApplication>,
+      moveTags: ReadonlyMap<string, Set<string>>,
+    ) => void,
   ) {}
 
   prepare(state: unknown, action: Action, opId: string): Action {
@@ -166,6 +174,7 @@ class WeeklyRestorePass implements RestorePass {
       if (young && old)
         this._archives = projectRestoreArchives({ young, old }, application);
       this._results.set(opId, application);
+      this._moveCountAtRestore = this._projectedMoveTags.size;
     } else if (action.type === loadAllData.type) {
       this._rootChanges.clear();
       const snapshot = action as ReturnType<typeof loadAllData> & PersistentAction;
@@ -204,7 +213,10 @@ class WeeklyRestorePass implements RestorePass {
   }
 
   commit(): void {
-    this._collect(this._results);
+    this._collect(
+      this._results,
+      new Map([...this._projectedMoveTags].slice(0, this._moveCountAtRestore)),
+    );
   }
 
   private _projectMove(
@@ -213,32 +225,17 @@ class WeeklyRestorePass implements RestorePass {
     state: unknown,
   ): ArchiveProjection['young'] {
     try {
-      return projectArchiveMove(
-        this._archives.young,
-        tasks,
-        this._stableTagMoves.has(opId) ? (state as RootState | undefined) : undefined,
-      );
+      const ids = (state as RootState | undefined)?.[TAG_FEATURE_NAME].ids;
+      const tags =
+        this._stableTagMoves.has(opId) && ids ? new Set(ids as string[]) : undefined;
+      const young = projectArchiveMove(this._archives.young, tasks, tags);
+      if (young && tags) this._projectedMoveTags.set(opId, tags);
+      return young;
     } catch {
       return undefined;
     }
   }
 }
-
-const isValidRestoreTree = ({ rootId, participants }: RestorePlan): boolean => {
-  const root = participants.find(({ task }) => task.id === rootId)?.task;
-  if (!root) return false;
-  const ids = new Set<string>();
-  const children = new Set(root.subTaskIds);
-  for (const { task } of participants) {
-    if (typeof task.id !== 'string' || Object.hasOwn(Object.prototype, task.id))
-      return false;
-    if (ids.has(task.id)) return false;
-    if (task.id !== rootId && (!children.has(task.id) || task.parentId !== rootId))
-      return false;
-    ids.add(task.id);
-  }
-  return true;
-};
 
 type CreatePass = (operations: readonly Operation[]) => RestorePass;
 let createPass: ((action: Action) => CreatePass | undefined) | undefined;
@@ -354,6 +351,7 @@ export const prepareWeeklyRestoreReplay = async (
     // The reducer reports a stable failure without exposing the storage error.
   }
   let committed: ReadonlyMap<string, ArchiveApplication> = new Map();
+  let committedMoveTags: ReadonlyMap<string, Set<string>> = new Map();
   return {
     window: {
       startApplyingRemoteOps: () => undefined,
@@ -373,19 +371,23 @@ export const prepareWeeklyRestoreReplay = async (
             affectsArchive,
             movesWithStableTags(operations),
             new Map(rootChanges),
-            (results) => {
+            (results, moveTags) => {
               committed = results;
+              committedMoveTags = moveTags;
             },
           ),
         run,
       );
     },
-    operationToAction: (op) =>
-      archiveReplayAction(
+    operationToAction: (op) => {
+      const action = archiveReplayAction(
         op,
         onReducersCommitted ? 'checkpoint' : 'direct',
         committed.get(op.id),
-      ),
+      );
+      const tags = committedMoveTags.get(op.id);
+      return tags ? withProjectedArchiveMoveTags(action, tags) : action;
+    },
     onReducersCommitted:
       onReducersCommitted &&
       ((applied, failures) =>

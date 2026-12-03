@@ -1008,10 +1008,10 @@ export class TaskService {
         TaskLog.log('[TaskService] Calling archive service to persist tasks');
         await this._archiveService.moveTasksToArchiveAndFlushArchiveIfDue(
           parentTasksToArchive,
-        );
-        TaskLog.log('[TaskService] Dispatching moveToArchive action for parent tasks');
-        this._store.dispatch(
-          TaskSharedActions.moveToArchive({ tasks: parentTasksToArchive }),
+          () =>
+            this._store.dispatch(
+              TaskSharedActions.moveToArchive({ tasks: parentTasksToArchive }),
+            ),
         );
         TaskLog.log('[TaskService] Archive operation completed successfully');
       })();

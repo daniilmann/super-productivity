@@ -185,14 +185,18 @@ export class ArchiveService {
 
   // NOTE: we choose this method as trigger to check for flushing to archive, since
   // it is usually triggered every work-day once
-  moveTasksToArchiveAndFlushArchiveIfDue(tasks: TaskWithSubTasks[]): Promise<void> {
+  moveTasksToArchiveAndFlushArchiveIfDue(
+    tasks: TaskWithSubTasks[],
+    captureMove?: () => void,
+  ): Promise<void> {
     return this._runTaskArchiveMutation(() =>
-      this._moveTasksToArchiveAndFlushArchiveIfDue(tasks),
+      this._moveTasksToArchiveAndFlushArchiveIfDue(tasks, captureMove),
     );
   }
 
   private async _moveTasksToArchiveAndFlushArchiveIfDue(
     tasks: TaskWithSubTasks[],
+    captureMove?: () => void,
   ): Promise<void> {
     const now = Date.now();
     const sanitizedTasks = sanitizeTasksForArchiving(tasks, 'moveToArchive');
@@ -259,6 +263,7 @@ export class ArchiveService {
       now - archiveOld.lastTimeTrackingFlush > ARCHIVE_ALL_YOUNG_TO_OLD_THRESHOLD;
 
     if (!isFlushArchiveOld) {
+      captureMove?.();
       return;
     }
 
@@ -333,8 +338,8 @@ export class ArchiveService {
       '______________________\nFLUSHED ALL FROM ARCHIVE YOUNG TO OLD (via ArchiveService)\n_______________________',
     );
 
-    // Dispatch for op-log capture - syncs to other clients
-    // The handler skips local operations since we already did the flush above
+    // Both writes are durable. Replay must insert the tasks before splitting them.
+    captureMove?.();
     this._store.dispatch(flushYoungToOld({ timestamp: now }));
   }
 

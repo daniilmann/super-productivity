@@ -96,8 +96,8 @@ describe('TaskService', () => {
     const archiveServiceSpy = jasmine.createSpyObj('ArchiveService', [
       'moveTasksToArchiveAndFlushArchiveIfDue',
     ]);
-    archiveServiceSpy.moveTasksToArchiveAndFlushArchiveIfDue.and.returnValue(
-      Promise.resolve(),
+    archiveServiceSpy.moveTasksToArchiveAndFlushArchiveIfDue.and.callFake(
+      async (_tasks: TaskWithSubTasks[], captureMove?: () => void) => captureMove?.(),
     );
 
     const taskArchiveServiceSpy = jasmine.createSpyObj('TaskArchiveService', [
@@ -582,8 +582,10 @@ describe('TaskService', () => {
     it('should persist parent tasks before dispatching the archive action', async () => {
       const task = createMockTaskWithSubTasks(createMockTask('task-1'));
       const callOrder: string[] = [];
-      archiveService.moveTasksToArchiveAndFlushArchiveIfDue.and.callFake(async () => {
+      const persist = archiveService.moveTasksToArchiveAndFlushArchiveIfDue;
+      persist.and.callFake(async (_tasks, captureMove) => {
         callOrder.push('persist-archive');
+        captureMove?.();
       });
       store.dispatch = jasmine
         .createSpy('dispatch')
@@ -597,11 +599,13 @@ describe('TaskService', () => {
     it('should coalesce concurrent archive requests for the same task', async () => {
       const task = createMockTaskWithSubTasks(createMockTask('task-1'));
       let finishPersistence: (() => void) | undefined;
-      archiveService.moveTasksToArchiveAndFlushArchiveIfDue.and.returnValue(
-        new Promise<void>((resolve) => {
+      const persist = archiveService.moveTasksToArchiveAndFlushArchiveIfDue;
+      persist.and.callFake(async (_tasks, captureMove) => {
+        await new Promise<void>((resolve) => {
           finishPersistence = resolve;
-        }),
-      );
+        });
+        captureMove?.();
+      });
 
       const first = service.moveToArchive(task);
       const duplicate = service.moveToArchive(task);
@@ -636,7 +640,9 @@ describe('TaskService', () => {
         'archive write failed',
       );
 
-      archiveService.moveTasksToArchiveAndFlushArchiveIfDue.and.resolveTo();
+      archiveService.moveTasksToArchiveAndFlushArchiveIfDue.and.callFake(
+        async (_tasks, captureMove) => captureMove?.(),
+      );
       await service.moveToArchive(task);
 
       expect(archiveService.moveTasksToArchiveAndFlushArchiveIfDue).toHaveBeenCalledTimes(
@@ -646,18 +652,15 @@ describe('TaskService', () => {
     });
 
     it('should dispatch moveToArchive and call archive service for parent tasks', async () => {
-      const task = createMockTaskWithSubTasks(
-        createMockTask('task-1', { projectId: 'test-project' }),
-      );
+      const task = createMockTaskWithSubTasks(createMockTask('task-1'));
+      const persist = archiveService.moveTasksToArchiveAndFlushArchiveIfDue;
 
       await service.moveToArchive(task);
 
       expect(store.dispatch).toHaveBeenCalledWith(
         TaskSharedActions.moveToArchive({ tasks: [task] }),
       );
-      expect(archiveService.moveTasksToArchiveAndFlushArchiveIfDue).toHaveBeenCalledWith([
-        task,
-      ]);
+      expect(persist).toHaveBeenCalledWith([task], jasmine.any(Function));
     });
 
     it('should handle array of tasks', async () => {
@@ -694,6 +697,7 @@ describe('TaskService', () => {
     });
 
     it('should delegate malformed-task filtering to archive.service', async () => {
+      const persist = archiveService.moveTasksToArchiveAndFlushArchiveIfDue;
       // Sanitization lives in archive.service (sanitizeTasksForArchiving) so the
       // same rules apply to both moveTasksToArchiveAndFlushArchiveIfDue and
       // writeTasksToArchiveForRemoteSync. task.service is a pass-through here.
@@ -701,9 +705,7 @@ describe('TaskService', () => {
 
       await service.moveToArchive([invalidTask]);
 
-      expect(archiveService.moveTasksToArchiveAndFlushArchiveIfDue).toHaveBeenCalledWith([
-        invalidTask,
-      ]);
+      expect(persist).toHaveBeenCalledWith([invalidTask], jasmine.any(Function));
     });
   });
 
