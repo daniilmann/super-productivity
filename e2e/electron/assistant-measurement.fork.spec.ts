@@ -22,7 +22,7 @@ const proposals = values.map((value) => {
   };
 });
 
-const pending = 'Внесение ожидает подтверждения.';
+const pending = '';
 const ready = 'Готово к внесению.';
 const excluded = 'Открыто · исключено из внесения.';
 const valueInput = (row: Locator): Locator =>
@@ -211,7 +211,7 @@ test.describe('measurement consent in the trusted C1', () => {
       globalThis.assistantDialogueTest.loseNextMeasurementAck();
     });
     await apply.click();
-    await expect(outcome(row)).toContainText('Исход внесения неизвестен.');
+    await expect(outcome(row)).toContainText('Не удалось подтвердить запись.');
     await expect(apply).toBeDisabled();
     const unknown = await trace();
     expect(unknown.confirmations).toEqual([initial.lastMeasurementPreview]);

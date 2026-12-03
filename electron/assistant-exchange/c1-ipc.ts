@@ -4,6 +4,7 @@ import type { C1Drafts } from './c1-drafts';
 import { assistantUnavailable } from './consent-broker';
 import type { AssistantConsentBroker, AssistantSurface } from './consent-broker';
 import type { KrProfileSetup } from './kr-profile-setup';
+import type { KrSelection } from './kr-selection';
 import type { OpenKrJournal } from './kr-projection-watch';
 import { isUuid } from './kr-format';
 import type { AssistantMeasurementRecovery } from './measurement-model';
@@ -19,6 +20,8 @@ interface C1CommandPorts {
   broker?: AssistantConsentBroker;
   drafts?: C1Drafts;
   profile: ReturnType<typeof createC1ProfileCommands>;
+  selection?: KrSelection;
+  isCurrent: (sender: WebFrameMain) => boolean;
   recoverMeasurements: (
     sender: WebFrameMain,
     attemptId?: string,
@@ -40,6 +43,8 @@ export const createC1Commands = ({
   broker,
   drafts,
   profile,
+  selection,
+  isCurrent,
   recoverMeasurements,
   openJournal,
   credentialAvailable,
@@ -72,14 +77,26 @@ export const createC1Commands = ({
         withoutArgs(() => profile.run(command)),
       ],
     ),
-    ['initialize-draft', withoutArgs((sender) => drafts?.initialize(sender))],
+    ['authorize-key-result', withoutArgs(() => selection?.authorize() ?? true)],
+    [
+      'initialize-draft',
+      withoutArgs(async (sender) => {
+        const initial = await drafts?.initialize(sender);
+        return initial && selection ? { ...initial, needsWriteAdmission: true } : initial;
+      }),
+    ],
     ['retry-draft-read', withoutArgs((sender) => drafts?.retryRead(sender))],
     ['accept-draft-replacement', withoutArgs(() => drafts?.acceptReplacement())],
     [
       'remove-key-result',
-      withoutArgs((sender) => {
+      withoutArgs(async (sender) => {
+        if (drafts?.hasKeyResult() && selection) {
+          const removed = selection.remove();
+          dialogue?.invalidateMeasurementPreview(sender);
+          if (!(await removed) || !isCurrent(sender)) return false;
+        }
         dialogue?.invalidateMeasurementPreview(sender);
-        drafts?.removeKeyResult(sender);
+        return drafts?.removeKeyResult(sender) ?? true;
       }),
     ],
     ['availability', withoutArgs(getAvailability)],
@@ -95,6 +112,13 @@ export const createC1Commands = ({
       'open-journal',
       (sender, value, hasNoExtra) =>
         hasNoExtra && isUuid(value) ? openJournal?.(sender, value) : false,
+    ],
+    [
+      'check-measurement-decision',
+      (sender, value, hasNoExtra) =>
+        hasNoExtra && isUuid(value)
+          ? dialogue?.checkMeasurementDecision(sender, value)
+          : undefined,
     ],
     ['dialogue', (sender) => dialogue?.getDialogue(sender)],
     [
@@ -191,20 +215,24 @@ export const bindC1Recovery =
     recover:
       | ((krRef: string) => Promise<AssistantMeasurementRecovery | undefined>)
       | undefined,
-    drafts: C1Drafts | undefined,
     getSurface: () => AssistantSurface | undefined,
     dialogue: AssistantDialogue | undefined,
   ): C1CommandPorts['recoverMeasurements'] =>
   async (sender, attemptId) => {
-    if (!krRef || !drafts?.hasKeyResult() || !recover) return [];
+    if (getSurface()?.senderFrame !== sender) return undefined;
+    if (!krRef || !recover) return { completeness: 'complete', receipts: [] };
     const result = await recover(krRef).catch(() => undefined);
-    if (getSurface()?.senderFrame !== sender || !drafts.hasKeyResult()) return [];
-    if (!result) return undefined;
+    if (getSurface()?.senderFrame !== sender) return undefined;
+    if (!result) return { completeness: 'partial', receipts: [] };
     dialogue?.restoreMeasurementDecisions(sender, result.decisions);
-    return !attemptId ||
-      result.receipts.some((receipt) => receipt.attemptId === attemptId)
-      ? result.receipts
-      : undefined;
+    dialogue?.restoreMeasurementReceipts(sender, result.receipts);
+    return {
+      completeness:
+        !attemptId || result.receipts.some((receipt) => receipt.attemptId === attemptId)
+          ? result.completeness
+          : 'partial',
+      receipts: result.receipts,
+    };
   };
 
 export const bindC1Journal =

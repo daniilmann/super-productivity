@@ -9,9 +9,7 @@ const getC1Element = <T extends HTMLElement>(id: string, elementType: new () => 
 const c1Api = (
   window as Window & { assistantExchange?: import('./surface-api').AssistantC1Api }
 ).assistantExchange;
-if (!c1Api) {
-  throw new Error('Assistant preload unavailable');
-}
+if (!c1Api) throw new Error('Assistant preload unavailable');
 type C1SendStatus = import('./assistant-dialogue').AssistantDialogueStatus;
 type C1Draft = import('./surface-api').AssistantC1Draft;
 type C1DraftWarning = import('./surface-api').AssistantC1DraftWarning;
@@ -25,6 +23,8 @@ const c1DraftAction = getC1Element('draft-action', HTMLButtonElement);
 const c1Surface = getC1Element('assistant-surface', HTMLElement);
 const c1Selection = getC1Element('key-result', HTMLElement);
 const c1SelectionStatement = getC1Element('key-result-statement', HTMLElement);
+const c1SelectionStatus = getC1Element('key-result-status', HTMLElement);
+const c1RetrySelection = getC1Element('retry-key-result', HTMLButtonElement);
 const c1RemoveKeyResult = getC1Element('remove-key-result', HTMLButtonElement);
 const c1Status = getC1Element('status', HTMLElement);
 const c1Preview = getC1Element('preview', HTMLElement);
@@ -59,28 +59,20 @@ const c1Measurements =
     {
       section: getC1Element('measurements', HTMLElement),
       list: getC1Element('measurement-rows', HTMLOListElement),
+      template: getC1Element('measurement-row-template', HTMLTemplateElement),
       message: getC1Element('measurement-message', HTMLElement),
       apply: getC1Element('apply-measurements', HTMLButtonElement),
     },
     c1SurfaceView.createDecisionButtons,
     c1SurfaceView.updateDecisionButtons,
+    c1SurfaceView.measurementOutcome,
+    c1SurfaceView.focusDecision,
   );
 const c1SessionUnavailable = 'Сессия ассистента недоступна.';
 const c1AvailabilityMessages = new Map([
   ['adapter-unavailable', 'Адаптер ассистента пока недоступен.'],
   ['credential-unavailable', 'Ключ недоступен в защищённом хранилище.'],
   ['session-unavailable', c1SessionUnavailable],
-]);
-const c1SendMessages = {
-  sent: 'Запрос отправлен.',
-  pending: 'Запрос обрабатывается.',
-  unknown: 'Исход отправки пока неизвестен.',
-  denied: 'Отправка отклонена. Подготовьте новое превью.',
-};
-const c1FailureMessages = new Map([
-  ['redirect', 'Провайдер запросил перенаправление.'],
-  ['provider-error', 'Провайдер не принял запрос.'],
-  ['invalid-response', 'Ответ не прошёл проверку.'],
 ]);
 const c1DraftMessages = new Map<C1DraftWarning, string>([
   ['unavailable', 'Локальное хранилище черновика недоступно.'],
@@ -95,6 +87,8 @@ const C1_POLL_INTERVAL_MS = 250;
 let c1Version = 0;
 let c1InputVersion = 0;
 let c1Available = false;
+let c1SelectionReady = true;
+let c1RemovingSelection = false;
 let c1Binding: string | undefined;
 let c1HasDialogue = false;
 let c1Warning: C1DraftWarning | undefined;
@@ -110,7 +104,7 @@ const refreshC1Availability = async (): Promise<void> => {
   const availability = await c1Api.availability();
   c1Available = availability?.status === 'available';
   c1Setup.hidden = !availability?.canSetCredential;
-  c1Send.disabled = !c1Available || !c1Binding;
+  c1Send.disabled = !c1Available || !c1Binding || !c1SelectionReady;
   if (availability?.status === 'unavailable') {
     const message =
       c1AvailabilityMessages.get(availability.reason) ?? c1SessionUnavailable;
@@ -151,7 +145,7 @@ const showC1Preview = (preview: C1Preview): void => {
   c1Body.textContent = preview.body;
   c1Preview.hidden = false;
   c1Cancel.disabled = false;
-  c1Send.disabled = !c1Available;
+  c1Send.disabled = !c1Available || !c1SelectionReady;
 };
 
 const prepareC1Preview = async (transferRef?: string | null): Promise<void> => {
@@ -220,23 +214,20 @@ const retryC1Draft = async (): Promise<void> => {
 };
 
 const showC1SendStatus = (result: C1SendStatus | undefined): void => {
-  const status = result?.status ?? 'unknown';
-  const message =
-    result?.status === 'failed'
-      ? (c1FailureMessages.get(result.reason) ?? c1SessionUnavailable)
-      : c1SendMessages[result?.status ?? 'unknown'];
-  c1Status.dataset.state = status;
-  c1Status.textContent = `${message} ${c1Manual}`;
-  c1Check.hidden = status !== 'pending' && status !== 'unknown';
+  c1SurfaceView?.renderSendStatus(c1Status, c1Check, result, c1Manual);
 };
 
-const refreshC1Dialogue = async (version: number): Promise<void> => {
+const refreshC1Dialogue = async (
+  version: number,
+): Promise<ReadonlySet<string> | undefined> => {
   const view = await c1Api.dialogue();
   if (view && version === c1Version) {
     c1SurfaceView?.renderTurns(view, c1Turns);
     c1Measurements?.render(view);
     c1Dialogue.hidden = view.turns.length === 0 && view.measurements.length === 0;
+    return new Set(view.measurements.map(({ proposalId }) => proposalId));
   }
+  return undefined;
 };
 
 const checkC1Status = async (bindingId: string, version: number): Promise<void> => {
@@ -278,28 +269,55 @@ c1DraftAction.addEventListener('click', (event) => {
     void retryC1Draft();
   }
 });
-c1RemoveKeyResult.addEventListener('click', (event) => {
-  if (!event.isTrusted) {
+const showC1SelectionStatus = (message: string): void => {
+  c1SelectionStatus.textContent = message;
+  c1SelectionStatus.hidden = message === '';
+};
+
+const authorizeC1Selection = async (): Promise<void> => {
+  c1RetrySelection.hidden = true;
+  showC1SelectionStatus('Подтверждаем допуск для КР…');
+  const accepted = await c1Api.authorizeKeyResult().catch(() => undefined);
+  if (c1RemovingSelection || c1Selection.hidden) return;
+  c1SelectionReady = accepted === true;
+  c1Measurements?.setWriteEnabled(c1SelectionReady);
+  c1Send.disabled = !c1Available || !c1Binding || !c1SelectionReady;
+  showC1SelectionStatus(c1SelectionReady ? '' : 'Допуск для КР пока не подтверждён.');
+  c1RetrySelection.hidden = c1SelectionReady;
+};
+
+c1RetrySelection.addEventListener('click', (event) => {
+  if (event.isTrusted && !c1RemovingSelection) void authorizeC1Selection();
+});
+
+const removeC1Selection = async (): Promise<void> => {
+  c1RemovingSelection = true;
+  c1SelectionReady = false;
+  c1RetrySelection.hidden = true;
+  c1RemoveKeyResult.disabled = true;
+  c1Send.disabled = true;
+  c1Measurements?.setWriteEnabled(false);
+  showC1SelectionStatus('Снимаем КР…');
+  const removed = await c1Api.removeKeyResult().catch(() => undefined);
+  if (removed !== true) {
+    showC1SelectionStatus('Снятие КР пока не подтверждено.');
+    c1RemoveKeyResult.disabled = false;
+    c1RemoveKeyResult.textContent = 'Повторить снятие';
+    if (document.activeElement === document.body) c1RemoveKeyResult.focus();
     return;
   }
-  const version = ++c1Version;
-  ++c1InputVersion;
-  clearC1Preview();
+
   c1Selection.hidden = true;
+  c1SelectionReady = true;
   c1TransferRef = undefined;
-  c1Recovery?.clear();
-  c1Measurements?.clearPreview();
-  c1Draft.focus();
-  void c1Api
-    .removeKeyResult()
-    .then(() => {
-      if (version === c1Version) {
-        c1Measurements?.prepare();
-        return prepareC1Preview();
-      }
-      return undefined;
-    })
-    .catch(showC1Error);
+  c1Measurements?.detachSelection();
+  if (document.activeElement === document.body) c1Draft.focus();
+  await prepareC1Preview();
+};
+
+c1RemoveKeyResult.addEventListener('click', (event) => {
+  if (event.isTrusted && !c1RemoveKeyResult.disabled)
+    void removeC1Selection().catch(showC1Error);
 });
 c1Cancel.addEventListener('click', () => {
   const version = ++c1Version;
@@ -388,6 +406,11 @@ const initializeC1 = async (): Promise<void> => {
       c1TransferRef = initial.selection.transferRef;
       c1SelectionStatement.textContent = initial.selection.label ?? 'недоступен.';
       c1Selection.hidden = false;
+      if (initial.needsWriteAdmission) {
+        c1SelectionReady = false;
+        c1Measurements?.setWriteEnabled(false);
+        void authorizeC1Selection();
+      }
       c1Recovery?.show();
     }
     applyC1Restore(initial, version);

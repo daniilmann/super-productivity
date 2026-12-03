@@ -80,6 +80,18 @@
         >
           Снять
         </button>
+        <p
+          id="key-result-status"
+          role="status"
+          hidden
+        ></p>
+        <button
+          id="retry-key-result"
+          type="button"
+          hidden
+        >
+          Повторить допуск
+        </button>
       </div>
       <label for="draft">Запрос о цели или ключевом результате</label>
       <textarea
@@ -153,7 +165,7 @@
           type="button"
           hidden
         >
-          Проверить исход
+          Проверить ещё раз
         </button>
       </section>
       <section
@@ -169,6 +181,41 @@
         >
           <h2 id="measurements-heading">Предложенные измерения</h2>
           <ol id="measurement-rows"></ol>
+          <template id="measurement-row-template">
+            <li>
+              <p data-original></p>
+              <details data-input>
+                <summary>Источник измерения</summary>
+                <p
+                  class="dialogue-text"
+                  data-source
+                ></p>
+              </details>
+              <label data-input><input type="checkbox" /> Выбрать для внесения</label>
+              <label data-input
+                >Значение для внесения
+                <input
+                  type="text"
+                  inputmode="decimal"
+              /></label>
+              <p role="status"></p>
+              <div data-decisions></div>
+              <button
+                type="button"
+                data-check
+                hidden
+              >
+                Проверить исход
+              </button>
+              <button
+                type="button"
+                data-journal
+                hidden
+              >
+                Открыть журнал
+              </button>
+            </li>
+          </template>
           <p
             id="measurement-message"
             role="status"

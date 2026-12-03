@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_TURN_BYTES } from './assistant-binding';
 import { hasOnlyFields } from './dialogue-response';
-import { receiptFor } from './measurement-model';
+import {
+  measurementRowsMatch,
+  mergeMeasurementReceipt,
+  receiptFor,
+} from './measurement-model';
 import type {
   AssistantMeasurementConsent,
   AssistantMeasurementPorts,
@@ -33,35 +37,15 @@ interface MeasurementPackage {
     proposalId: string,
     action: AssistantReviewAction,
   ) => Promise<AssistantMeasurementReview | undefined>;
+  checkDecision: (proposalId: string) => Promise<AssistantMeasurementReview | undefined>;
   invalidate: () => void;
   listAttempts: () => AssistantMeasurementReceipt[];
+  restoreReceipts: (receipts: readonly AssistantMeasurementReceipt[]) => void;
 }
 
 interface Attempt {
   result: AssistantMeasurementReceipt;
 }
-
-const rowsMatch = (expected: AssistantMeasurementPreview, shown: unknown): boolean => {
-  if (
-    !hasOnlyFields(shown, ['bindingId', 'rows']) ||
-    shown.bindingId !== expected.bindingId ||
-    !Array.isArray(shown.rows) ||
-    shown.rows.length !== expected.rows.length ||
-    Object.keys(shown.rows).length !== shown.rows.length
-  ) {
-    return false;
-  }
-  const rows: unknown[] = shown.rows;
-  return expected.rows.every(({ proposalId, approvedValue, krRef }, index) => {
-    const row = rows[index];
-    return (
-      hasOnlyFields(row, ['proposalId', 'approvedValue', 'krRef']) &&
-      row.proposalId === proposalId &&
-      row.approvedValue === approvedValue &&
-      row.krRef === krRef
-    );
-  });
-};
 
 export const createMeasurementPackage = (
   scope: AssistantMeasurementScope,
@@ -101,11 +85,12 @@ export const createMeasurementPackage = (
       !row ||
       !ports.reviewMeasurement ||
       !isLive() ||
+      ports.canWriteMeasurement?.(row.krRef) === false ||
       checking ||
       reviewing.has(proposalId) ||
       attemptedProposals.has(proposalId) ||
       (action === 'reconsider'
-        ? row.review !== 'deferred'
+        ? row.review !== 'deferred' || !!row.reconsiderBlocked
         : row.review !== undefined &&
           !(row.review === 'reconsidered' && action === 'rejected'))
     )
@@ -117,14 +102,13 @@ export const createMeasurementPackage = (
     try {
       const result = await ports.reviewMeasurement(scope, proposalId, action, isCurrent);
       if (!result || !isLive()) return undefined;
-      // Preserve the write outcome if the view lost its selection during the request.
-      const nextReview = isCurrent()
-        ? result
-        : result === 'reconsidered'
-          ? row.review
-          : 'unknown';
-      if (nextReview) offered.set(proposalId, { ...row, review: nextReview });
-      return isCurrent() ? nextReview : undefined;
+      // Detaching the selection leaves the original C1 and its readback alive.
+      if (result === 'reconsidered' && !isCurrent()) return undefined;
+      const latest = offered.get(proposalId);
+      const resolved =
+        result === 'unknown' && latest?.review && latest !== row ? latest.review : result;
+      offered.set(proposalId, { ...row, ...latest, review: resolved });
+      return resolved;
     } catch {
       return undefined;
     } finally {
@@ -132,23 +116,32 @@ export const createMeasurementPackage = (
     }
   };
 
+  const checkDecision: MeasurementPackage['checkDecision'] = async (proposalId) => {
+    const row = offered.get(proposalId);
+    if (!row || !isLive()) return undefined;
+    if (row.review === 'rejected' || row.review === 'deferred') return row.review;
+    if (row.review !== 'unknown' && !reviewing.has(proposalId)) return undefined;
+    const verified = await ports.checkMeasurementDecision?.(scope, proposalId);
+    if (!isLive()) return undefined;
+    const latest = offered.get(proposalId);
+    if (verified && latest && (latest === row || latest.review === 'unknown'))
+      offered.set(proposalId, { ...latest, review: verified });
+    return verified ?? (latest?.review === 'unknown' ? undefined : latest?.review);
+  };
+
   const readSnapshot = async (
     krRef: string,
   ): Promise<AssistantMeasurementSnapshot | undefined> => {
-    if (!isLive()) {
-      return undefined;
-    }
+    if (!isLive()) return undefined;
     try {
       const current = await readMeasurementSnapshot?.({ ...scope }, krRef);
       // A wipe observation belongs to the line even if the KR bytes are unusable.
-      if (
-        current &&
-        (current.wipeBytes === undefined || typeof current.wipeBytes === 'string')
-      ) {
-        return { bytes: current.bytes, wipeBytes: current.wipeBytes };
-      }
+      if (!current) return undefined;
+      const { bytes, wipeBytes } = current;
+      if (wipeBytes === undefined || typeof wipeBytes === 'string')
+        return { bytes, wipeBytes };
     } catch {
-      return undefined;
+      // An unavailable snapshot cannot authorize a measurement.
     }
     return undefined;
   };
@@ -166,9 +159,8 @@ export const createMeasurementPackage = (
     );
 
   const readRows = (input: unknown): AssistantMeasurementRow[] | undefined => {
-    if (!Array.isArray(input) || !input.length || input.length > offered.size) {
+    if (!Array.isArray(input) || !input.length || input.length > offered.size)
       return undefined;
-    }
     const rows: AssistantMeasurementRow[] = [];
     const seen = new Set<string>();
     const choices: unknown[] = input;
@@ -187,6 +179,7 @@ export const createMeasurementPackage = (
       const proposal = offered.get(choice.proposalId);
       if (
         !proposal ||
+        ports.canWriteMeasurement?.(proposal.krRef) === false ||
         reviewing.has(choice.proposalId) ||
         (proposal.review !== undefined && proposal.review !== 'reconsidered')
       ) {
@@ -295,7 +288,7 @@ export const createMeasurementPackage = (
     }
     const prior = consumed.get(bindingId);
     if (prior) {
-      return rowsMatch(prior.shown, input)
+      return measurementRowsMatch(prior.shown, input)
         ? Promise.all(
             prior.attempts.map(
               async ({ result }) => (await status(result.attemptId)) ?? { ...result },
@@ -307,7 +300,7 @@ export const createMeasurementPackage = (
     if (!exact || exact.shown.bindingId !== bindingId) {
       return undefined;
     }
-    if (!rowsMatch(exact.shown, input)) {
+    if (!measurementRowsMatch(exact.shown, input)) {
       invalidate();
       return undefined;
     }
@@ -336,6 +329,7 @@ export const createMeasurementPackage = (
       const live = current.get(row.krRef);
       if (
         !stillAdmitted() ||
+        ports.canWriteMeasurement?.(row.krRef) === false ||
         !snapshot ||
         snapshot.bytes !== live?.bytes ||
         attemptedProposals.has(row.proposalId)
@@ -400,7 +394,7 @@ export const createMeasurementPackage = (
       return undefined;
     }
     if (attempt.result === before && (reply || before.status === 'pending')) {
-      attempt.result = receiptFor(before, reply);
+      attempt.result = mergeMeasurementReceipt(before, receiptFor(before, reply));
     }
     return { ...attempt.result };
   };
@@ -414,10 +408,19 @@ export const createMeasurementPackage = (
     apply,
     status,
     review,
+    checkDecision,
     invalidate: () => {
       reviewEpoch++;
       invalidate();
     },
     listAttempts,
+    restoreReceipts: (receipts) => {
+      for (const receipt of receipts) {
+        attemptedProposals.add(receipt.proposalId);
+        const previous = attempts.get(receipt.attemptId);
+        if (previous) previous.result = mergeMeasurementReceipt(previous.result, receipt);
+        else attempts.set(receipt.attemptId, { result: receipt });
+      }
+    },
   };
 };

@@ -22,7 +22,13 @@ import {
 import { canPrepareKrOutcome, prepareKrFact, reserveKrPair } from './kr-pair';
 import type { KrAttestation } from './kr-pair';
 import { readKrMeasurementRecovery } from './kr-recovery';
-import { createKrDecisionJournal, type RegisteredOffer } from './kr-decision';
+import {
+  createKrDecisionJournal,
+  type KrDecisionReceipt,
+  type RegisteredOffer,
+} from './kr-decision';
+import type { KrSelection } from './kr-selection';
+import type { KrWriteScope } from './kr-host-protocol';
 import type {
   AssistantMeasurementPorts,
   AssistantMeasurementSnapshot,
@@ -30,6 +36,7 @@ import type {
 } from './measurement-package';
 
 interface RegisteringOffer {
+  readonly scope: KrWriteScope;
   readonly origin: AssistantOfferOrigin;
   readonly offer: AssistantOfferedMeasurement;
 }
@@ -51,6 +58,8 @@ export const createKrSession = (
   document: RequestKrDocument,
   isLive: () => boolean,
   signal: AbortSignal,
+  selection: KrSelection,
+  decisionReceipts: Map<string, KrDecisionReceipt>,
 ): KrSession => {
   const executorId = randomUUID();
   const measurementScope = {
@@ -79,6 +88,8 @@ export const createKrSession = (
     document,
     readSnapshot,
     offered,
+    decisionReceipts,
+    isLive,
   );
 
   const readSource: ReadAssistantSource = async (scope, ref) => {
@@ -114,13 +125,14 @@ export const createKrSession = (
       !isKrRef(offer.krRef)
     )
       return undefined;
+    const writeScope = selection.capture(offer.krRef);
     const proposalId = offeredId(line.lineId, offer);
-    if (owners.has(proposalId)) return undefined;
-    owners.set(proposalId, { origin, offer });
+    if (!writeScope || owners.has(proposalId)) return undefined;
+    owners.set(proposalId, { scope: writeScope, origin, offer });
     try {
       const exact = await document({ operation: 'kr-register-offered', offer });
       if (
-        !isLive() ||
+        !selection.permits(writeScope) ||
         !origin.isCurrent() ||
         !exact ||
         exact.proposalId !== proposalId ||
@@ -140,8 +152,9 @@ export const createKrSession = (
     AssistantMeasurementPorts['prepareMeasurement']
   > = async (request) => {
     const current = offered.get(request.proposalId);
+    const writeScope = selection.capture(request.krRef);
     if (
-      !isLive() ||
+      !writeScope ||
       !key ||
       !isSameAssistantScope(line, request.scope) ||
       current?.krRef !== request.krRef ||
@@ -162,7 +175,7 @@ export const createKrSession = (
     };
     const decision = await document({ operation: 'kr-prepare-decision', input });
     if (
-      !isLive() ||
+      !selection.permits(writeScope) ||
       !decision ||
       offered.get(input.proposalId) !== current ||
       !validPreparedDecision(line, decision, current.exact, input)
@@ -185,7 +198,13 @@ export const createKrSession = (
         reservation,
       }),
     );
-    previews.set(request.attemptId, { decision, fact, reservation, digest });
+    previews.set(request.attemptId, {
+      scope: writeScope,
+      decision,
+      fact,
+      reservation,
+      digest,
+    });
     return digest;
   };
 
@@ -199,6 +218,7 @@ export const createKrSession = (
       executorId,
       isLive,
       signal,
+      permits: selection.permits,
       readSnapshot,
       appendDecision: async (request, prepared) => {
         await decisionJournal.append(
@@ -207,7 +227,8 @@ export const createKrSession = (
             krRef: request.krRef,
             snapshot: request.snapshot,
           },
-          isLive,
+          prepared.scope,
+          () => selection.permits(prepared.scope),
         );
       },
     });
@@ -232,7 +253,7 @@ export const createKrSession = (
       row.krRef !== krRef ||
       row.approvedValue !== approvedValue ||
       !sameSnapshot(request.snapshot, prepared.decision.snapshot) ||
-      !isLive() ||
+      !selection.permits(prepared.scope) ||
       !isSameAssistantScope(line, scope)
     )
       return Promise.resolve(undefined);
@@ -255,13 +276,17 @@ export const createKrSession = (
     previews.delete(attemptId);
   };
   const measurements: AssistantMeasurementPorts = {
+    canWriteMeasurement: (krRef) => !!selection.capture(krRef),
+    checkMeasurementDecision: (scope, proposalId) =>
+      isSameAssistantScope(line, scope)
+        ? decisionJournal.check(proposalId)
+        : Promise.resolve(undefined),
     readMeasurementSnapshot: (scope, krRef) =>
       isSameAssistantScope(line, scope)
         ? readSnapshot(krRef)
         : Promise.resolve(undefined),
     validateMeasurementChoice: async (scope, proposalId, approvedValue) =>
-      isLive() &&
-      offered.has(proposalId) &&
+      !!selection.capture(offered.get(proposalId)?.krRef ?? '') &&
       isSameAssistantScope(line, scope) &&
       (await document({
         operation: 'kr-can-prepare-approval',
@@ -269,12 +294,19 @@ export const createKrSession = (
         approvedValue,
       })) === true,
     ...(key && {
-      reviewMeasurement: (scope, proposalId, action, isCurrent) =>
-        attempts.runInOrder(() =>
-          isSameAssistantScope(line, scope) && isLive() && isCurrent()
-            ? decisionJournal.review(proposalId, action, () => isLive() && isCurrent())
-            : Promise.resolve(undefined),
-        ),
+      reviewMeasurement: (scope, proposalId, action, isCurrent) => {
+        const writeScope = selection.capture(offered.get(proposalId)?.krRef ?? '');
+        if (!writeScope || !isSameAssistantScope(line, scope))
+          return Promise.resolve(undefined);
+        return attempts.runInOrder(() =>
+          decisionJournal.review(
+            proposalId,
+            action,
+            writeScope,
+            () => selection.permits(writeScope) && isCurrent(),
+          ),
+        );
+      },
     }),
     prepareMeasurement,
     releaseMeasurement,
@@ -308,6 +340,7 @@ export const createKrSession = (
           const pending = owners.get(append.proposalId);
           if (
             !pending?.origin.isCurrent() ||
+            !selection.permits(pending.scope) ||
             !sameSnapshot(pending.origin.snapshot, append.snapshot) ||
             !exactOffered(line, append.proposalId, pending.offer, append.offered)
           )
@@ -318,6 +351,7 @@ export const createKrSession = (
               insert: append.offered,
               parents: [],
               target: { krRef: pending.offer.krRef, snapshot: append.snapshot },
+              scope: pending.scope,
             },
           });
         }
@@ -329,15 +363,24 @@ export const createKrSession = (
   return {
     measurements,
     recover: (krRef) =>
-      (recovery ??= readKrMeasurementRecovery(krRef, host, document, recovering, isLive)
+      (recovery ??= readKrMeasurementRecovery(
+        krRef,
+        host,
+        document,
+        recovering,
+        isLive,
+        decisionReceipts,
+      )
         .then((result) => {
           if (!result || !isLive()) return undefined;
           for (const { exact, row, snapshot } of result.decisions) {
-            if (!offered.has(row.proposalId)) {
+            const existing = offered.get(row.proposalId);
+            if (!existing || (exact.decision && row.review !== 'unknown')) {
               offered.set(row.proposalId, { krRef, exact, snapshot });
             }
           }
           return {
+            completeness: result.completeness,
             receipts: result.receipts,
             decisions: result.decisions.map(({ row }) => row),
           };

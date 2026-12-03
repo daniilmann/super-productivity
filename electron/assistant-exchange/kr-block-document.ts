@@ -31,11 +31,9 @@ const project = (block: KrBlockContent): Content => {
     return {
       kind: block.kind,
       overlay: false,
-      rows: block.rows.map(({ value, confirmation, at }) => ({
+      rows: block.rows.map(({ value, at }) => ({
         value,
-        detail: block.timed
-          ? `${labels[confirmation]} · ${date.format(at)}`
-          : labels[confirmation],
+        detail: block.timed ? `Внесено · ${date.format(at)}` : '',
       })),
     };
   }

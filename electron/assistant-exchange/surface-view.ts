@@ -6,97 +6,90 @@ interface C1RecoveryElements {
   check: HTMLButtonElement;
 }
 
-const c1RecoveryMessages = {
-  failed: 'Измерение не внесено.',
-  unknown: 'Исход предыдущего внесения неизвестен.',
-  committed: 'Измерение записано.',
-  pending: 'Внесение ожидает подтверждения.',
+const c1UnconfirmedMeasurement = 'Не удалось подтвердить запись.';
+
+const c1MeasurementOutcome = (
+  row: C1MeasurementControl,
+  decision: string | undefined,
+  status: C1MeasurementReceipt['status'] | undefined,
+  ready: boolean,
+  manual: string,
+): string => {
+  if (row.review === 'unknown' && row.retryFromCard)
+    return 'Решение не подтверждено. Откройте ассистента из карточки КР для проверки.';
+  if (decision) return decision;
+  switch (status) {
+    case 'pending':
+      return '';
+    case 'committed':
+      return row.receipt?.saved ? 'Сохранено.' : '';
+    case 'failed':
+      return `Измерение не внесено. ${manual}`;
+    case 'unknown':
+      return `${c1UnconfirmedMeasurement} ${manual}`;
+    default:
+      if (ready) return 'Готово к внесению.';
+      return row.include.checked ? 'Открыто.' : 'Открыто · исключено из внесения.';
+  }
 };
-const c1RecoveryDate = new Intl.DateTimeFormat('ru', {
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-});
+
+const focusC1Decision = (
+  row: C1MeasurementControl,
+  action: C1ReviewAction,
+  result: C1Review | undefined,
+  writable: boolean,
+): void => {
+  if (result === 'reconsidered') row.include.focus();
+  else if (result === 'deferred' && writable) row.decisions.reconsider.focus();
+  else if (result === 'unknown') row.check.focus();
+  else if (result) row.journal.focus();
+  else row.decisions[action].focus();
+};
 
 interface C1RecoveryView {
   show: () => void;
-  clear: () => void;
 }
 
 const createC1RecoveryView = (
   api: C1RecoveryApi,
   manual: string,
-  { section, list, check: checkAll }: C1RecoveryElements,
-  showDecisions: () => Promise<void>,
+  { section, list, check }: C1RecoveryElements,
+  showDecisions: () => Promise<ReadonlySet<string> | undefined>,
 ): C1RecoveryView => {
-  let selected = false;
-  const isSelected = (): boolean => selected;
-  const recoverC1Measurements = async (
-    recheck = true,
-    attemptId?: string,
-  ): Promise<void> => {
-    if (!isSelected() || checkAll.disabled) return;
-    checkAll.disabled = true;
+  let visibleProposals: ReadonlySet<string> | undefined;
+
+  const recover = async (recheck: boolean): Promise<void> => {
+    if (check.disabled) return;
+    check.disabled = true;
     try {
-      const receipts = await api.recoverMeasurements(attemptId).catch(() => undefined);
-      if (!isSelected()) return;
-      let checked: HTMLLIElement | undefined;
-      const items = receipts?.map((receipt) => {
-        const { status, proposedValue, decidedAt } = receipt;
-        const item = document.createElement('li');
-        const label = `Предложение ${String(proposedValue)}, ${c1RecoveryDate.format(decidedAt)}`;
-        item.textContent = `${label}. ${c1RecoveryMessages[status]}`;
-        const details = document.createElement('details');
-        const title = document.createElement('summary');
-        title.textContent = 'Идентификатор попытки';
-        details.append(title, receipt.attemptId);
-        item.append(details);
-        if (status === 'unknown') {
-          const check = document.createElement('button');
-          check.type = 'button';
-          check.textContent = 'Сверить эту попытку';
-          check.addEventListener('click', (event) => {
-            if (event.isTrusted) void recoverC1Measurements(false, receipt.attemptId);
-          });
-          item.append(check);
-        }
-        if (receipt.attemptId === attemptId) checked = item;
-        return item;
-      });
-      if (items) {
-        list.replaceChildren(...items);
-      } else {
-        const item = document.createElement('li');
-        item.textContent = `Не удалось сверить предыдущие внесения. ${manual}`;
-        list.replaceChildren(item);
-      }
-      if (receipts) await showDecisions();
-      if (!isSelected()) return;
-      section.hidden = items?.length === 0;
-      checkAll.hidden = !!receipts;
-      if (checked) {
-        checked.tabIndex = -1;
-        checked.focus();
-      }
-      if (!receipts && recheck)
-        window.setTimeout(() => void recoverC1Measurements(false), 800);
+      const result = await api.recoverMeasurements().catch(() => undefined);
+      if (result)
+        visibleProposals =
+          (await showDecisions().catch(() => undefined)) ?? visibleProposals;
+      const complete = result?.completeness === 'complete';
+      const hiddenReceipt = result?.receipts.find(
+        ({ proposalId, saved }) => !saved && !visibleProposals?.has(proposalId),
+      );
+      const needsReview = !complete || hiddenReceipt !== undefined;
+      const item = document.createElement('li');
+      item.textContent = `${c1UnconfirmedMeasurement} ${manual}`;
+      if (needsReview) list.replaceChildren(item);
+      else list.replaceChildren();
+      section.hidden = !needsReview;
+      check.hidden = !needsReview;
+      if (!complete && recheck) window.setTimeout(() => void recover(false), 800);
     } finally {
-      checkAll.disabled = false;
+      check.disabled = false;
     }
   };
 
-  checkAll.addEventListener('click', (event) => {
-    if (event.isTrusted) void recoverC1Measurements(false);
+  check.addEventListener('click', (event) => {
+    if (event.isTrusted) void recover(false);
   });
 
   return {
     show: () => {
-      selected = true;
-      void recoverC1Measurements();
-    },
-    clear: () => {
-      selected = false;
-      section.hidden = true;
-      list.replaceChildren();
+      void recover(true);
     },
   };
 };
@@ -350,27 +343,57 @@ const updateC1DecisionButtons = (
   review: C1Review | undefined,
   pending: boolean,
   available: boolean,
+  reconsiderBlocked: boolean,
 ): string | undefined => {
   buttons.rejected.hidden =
     !available || (review !== undefined && review !== 'reconsidered');
   buttons.deferred.hidden = !available || review !== undefined;
-  buttons.reconsider.hidden = !available || review !== 'deferred';
+  buttons.reconsider.hidden = !available || review !== 'deferred' || reconsiderBlocked;
   for (const button of Object.values(buttons)) button.disabled = pending;
-  if (pending) return 'Проверяем решение.';
+  if (pending) return 'Исход решения пока неизвестен.';
   if (review === 'rejected') return 'Отклонено.';
   if (review === 'deferred') return 'Отложено.';
-  if (review === 'unknown')
-    return 'Решение не подтверждено. Откройте ассистента из карточки КР для сверки.';
+  if (review === 'unknown') return 'Исход решения пока неизвестен.';
   return undefined;
 };
 
+const c1SendMessages = {
+  sent: 'Запрос отправлен.',
+  pending: 'Запрос обрабатывается.',
+  unknown: 'Исход отправки пока неизвестен.',
+  denied: 'Отправка отклонена. Подготовьте новое превью.',
+};
+const c1FailureMessages = new Map([
+  ['redirect', 'Провайдер запросил перенаправление.'],
+  ['provider-error', 'Провайдер не принял запрос.'],
+  ['invalid-response', 'Ответ не прошёл проверку.'],
+]);
+const renderC1SendStatus = (
+  statusElement: HTMLElement,
+  check: HTMLButtonElement,
+  result: C1SendStatus | undefined,
+  manual: string,
+): void => {
+  const status = result?.status ?? 'unknown';
+  const message =
+    result?.status === 'failed'
+      ? (c1FailureMessages.get(result.reason) ?? 'Сессия ассистента недоступна.')
+      : c1SendMessages[result?.status ?? 'unknown'];
+  statusElement.dataset.state = status;
+  statusElement.textContent = `${message} ${manual}`;
+  check.hidden = status !== 'pending' && status !== 'unknown';
+};
+
 const c1SurfacePresentation = {
+  renderSendStatus: renderC1SendStatus,
   initializeProfile: initializeC1Profile,
   createRecovery: createC1RecoveryView,
   bindClipboard: bindC1Clipboard,
   renderTurns: renderC1Turns,
   createDecisionButtons: createC1DecisionButtons,
   updateDecisionButtons: updateC1DecisionButtons,
+  measurementOutcome: c1MeasurementOutcome,
+  focusDecision: focusC1Decision,
 };
 type C1SurfaceWindow = Window & { c1SurfaceView?: typeof c1SurfacePresentation };
 (window as C1SurfaceWindow).c1SurfaceView = c1SurfacePresentation;

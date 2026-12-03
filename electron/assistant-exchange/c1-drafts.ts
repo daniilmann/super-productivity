@@ -46,7 +46,7 @@ export interface C1Drafts {
   ) => Promise<AssistantC1Preview | undefined>;
   cancel: (sender: WebFrameMain) => void;
   hasKeyResult: () => boolean;
-  removeKeyResult: (sender: WebFrameMain) => void;
+  removeKeyResult: (sender: WebFrameMain) => boolean;
   acceptReplacement: () => void;
 }
 
@@ -253,16 +253,15 @@ export const createC1Drafts = ({
     preview,
     cancel,
     hasKeyResult: () => krRef !== undefined,
-    removeKeyResult: (sender: WebFrameMain): void => {
-      if (krRef === undefined) {
-        return;
-      }
+    removeKeyResult: (sender: WebFrameMain): boolean => {
+      if (krRef === undefined) return true;
       inputVersion++;
       cancel(sender);
       for (const { turnId } of dialogue?.getDialogue(sender)?.turns ?? []) {
         excludedHistory.add(turnId);
       }
       krRef = undefined;
+      return true;
     },
     acceptReplacement: (): void => {
       if (replacementPending && admitted?.version === inputVersion) {

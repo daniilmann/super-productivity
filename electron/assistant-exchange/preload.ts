@@ -14,6 +14,10 @@ const api: AssistantC1Api = {
     ipcRenderer.invoke('assistant-exchange:c1', 'accept-draft-replacement') as ReturnType<
       AssistantC1Api['acceptDraftReplacement']
     >,
+  authorizeKeyResult: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'authorize-key-result') as ReturnType<
+      AssistantC1Api['authorizeKeyResult']
+    >,
   removeKeyResult: () =>
     ipcRenderer.invoke('assistant-exchange:c1', 'remove-key-result') as ReturnType<
       AssistantC1Api['removeKeyResult']
@@ -65,6 +69,12 @@ const api: AssistantC1Api = {
       proposalId,
       action,
     }) as ReturnType<AssistantC1Api['reviewMeasurement']>,
+  checkMeasurementDecision: (proposalId) =>
+    ipcRenderer.invoke(
+      'assistant-exchange:c1',
+      'check-measurement-decision',
+      proposalId,
+    ) as ReturnType<AssistantC1Api['checkMeasurementDecision']>,
   measurementStatus: (attemptId) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',

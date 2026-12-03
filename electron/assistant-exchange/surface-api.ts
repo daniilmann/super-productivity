@@ -11,7 +11,7 @@ import type {
   AssistantMeasurementReceipt,
   AssistantMeasurementReview,
   AssistantReviewAction,
-  AssistantRecoveredMeasurement,
+  AssistantMeasurementRecovery,
 } from './measurement-package';
 
 export type AssistantC1Availability = AssistantAvailability & {
@@ -31,6 +31,7 @@ export interface AssistantC1Draft {
 
 export interface AssistantC1InitialDraft extends AssistantC1Draft {
   hasDialogue: boolean;
+  needsWriteAdmission?: true;
   selection?: { label?: string; transferRef?: string };
 }
 
@@ -43,7 +44,8 @@ export interface AssistantC1Api {
   initializeDraft: () => Promise<AssistantC1InitialDraft | undefined>;
   retryDraftRead: () => Promise<AssistantC1Draft | undefined>;
   acceptDraftReplacement: () => Promise<void>;
-  removeKeyResult: () => Promise<void>;
+  authorizeKeyResult: () => Promise<boolean | undefined>;
+  removeKeyResult: () => Promise<boolean | undefined>;
   openJournal: (proposalId: string) => Promise<boolean | undefined>;
   dialogue: () => Promise<AssistantDialogueView | undefined>;
   availability: () => Promise<AssistantC1Availability | undefined>;
@@ -64,12 +66,15 @@ export interface AssistantC1Api {
     proposalId: string,
     action: AssistantReviewAction,
   ) => Promise<AssistantMeasurementReview | undefined>;
+  checkMeasurementDecision: (
+    proposalId: string,
+  ) => Promise<AssistantMeasurementReview | undefined>;
   measurementStatus: (
     attemptId: string,
   ) => Promise<AssistantMeasurementReceipt | undefined>;
   recoverMeasurements: (
     attemptId?: string,
-  ) => Promise<AssistantRecoveredMeasurement[] | undefined>;
+  ) => Promise<Omit<AssistantMeasurementRecovery, 'decisions'> | undefined>;
   profileState: () => Promise<{ admitted: boolean; setupOnly: boolean } | undefined>;
   chooseProfile: () => Promise<boolean | undefined>;
   revokeProfile: () => Promise<boolean | undefined>;

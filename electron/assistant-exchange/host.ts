@@ -31,6 +31,7 @@ import type { AssistantCredentialSetup } from './credential-setup';
 import type { AssistantDraftStore } from './draft-channel';
 import type { ReadAssistantSource } from './dialogue-provenance';
 import type { KrProfileSetup } from './kr-profile-setup';
+import type { KrSelection } from './kr-selection';
 import type { OpenKrJournal } from './kr-projection-watch';
 import type {
   AssistantMeasurementRecovery,
@@ -55,6 +56,7 @@ interface AssistantDialogueContext {
       krRef: string,
       snapshot: AssistantMeasurementSnapshot,
     ) => string | undefined;
+    selection?: KrSelection;
     revokeKr?: () => void;
   };
 }
@@ -316,10 +318,11 @@ export const createAssistantExchange = (
       broker,
       drafts,
       profile: profileCommands,
+      selection: verifiedDocument?.selection,
+      isCurrent: (sender) => getAvailableSurface()?.senderFrame === sender,
       recoverMeasurements: bindC1Recovery(
         krRef,
         verifiedDocument?.recover,
-        drafts,
         getAvailableSurface,
         dialogue,
       ),

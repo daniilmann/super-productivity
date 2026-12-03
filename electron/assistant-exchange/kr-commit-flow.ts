@@ -3,7 +3,7 @@ import type { AssistantAttemptStatus } from '../../src/app/op-log/persistence/as
 import type { KrPreparedDecision, RequestKrDocument } from './kr-document';
 import { NS, sameRecord } from './kr-format';
 import type { KrHostChannel } from './kr-host-channel';
-import type { KrLine, KrLinks, KrWirePair } from './kr-host-protocol';
+import type { KrLine, KrLinks, KrWirePair, KrWriteScope } from './kr-host-protocol';
 import { prepareKrPair, prepareKrPlan } from './kr-pair';
 import type { KrAttestation, KrFact, KrReservation } from './kr-pair';
 import { sameSnapshot } from './kr-records';
@@ -17,6 +17,7 @@ export const CONFIRM_TIMEOUT_MS = 90_000;
 export const CONFIRM_POLL_MS = 750;
 
 export interface KrPrepared {
+  readonly scope: KrWriteScope;
   readonly decision: KrPreparedDecision;
   readonly fact: KrFact;
   readonly reservation: KrReservation;
@@ -31,6 +32,7 @@ interface KrCommitPorts {
   executorId: string;
   isLive: () => boolean;
   signal: AbortSignal;
+  permits: (scope: KrWriteScope) => boolean;
   readSnapshot: (krRef: string) => Promise<AssistantMeasurementSnapshot | undefined>;
   appendDecision: (
     request: AssistantMeasurementRequest,
@@ -52,23 +54,25 @@ export const createKrCommitFlow = ({
   executorId,
   isLive,
   signal,
+  permits,
   readSnapshot,
   appendDecision,
 }: KrCommitPorts): KrCommit => {
   const waitForLinks = async (
     request: AssistantMeasurementRequest,
-    { offered: offeredLink, decision }: KrPreparedDecision,
+    { scope, decision: { offered: offeredLink, decision } }: KrPrepared,
   ): Promise<KrLinks | undefined> => {
     const deadline = performance.now() + CONFIRM_TIMEOUT_MS;
     const target = { krRef: request.krRef, snapshot: request.snapshot };
-    while (isLive() && performance.now() < deadline) {
+    while (permits(scope) && performance.now() < deadline) {
       const links = await host.request({
         operation: 'links',
         offered: offeredLink,
         decision,
         target,
+        scope,
       });
-      if (!isLive() || performance.now() >= deadline) return undefined;
+      if (!permits(scope) || performance.now() >= deadline) return undefined;
       if (
         links &&
         links.offered.entityId === NS + offeredLink.key &&
@@ -90,6 +94,7 @@ export const createKrCommitFlow = ({
     prepared: KrPrepared,
   ): Promise<{ plan: ReturnType<typeof prepareKrPlan>; links: KrLinks } | undefined> => {
     const { proposalId } = request;
+    if (!permits(prepared.scope)) return undefined;
     await appendDecision(request, prepared);
     const current = await document({ operation: 'kr-read-proposal', proposalId });
     if (
@@ -100,8 +105,8 @@ export const createKrCommitFlow = ({
     )
       return undefined;
 
-    const links = await waitForLinks(request, prepared.decision);
-    if (!links || !isLive()) return undefined;
+    const links = await waitForLinks(request, prepared);
+    if (!links || !permits(prepared.scope)) return undefined;
     const plan = prepareKrPlan(
       line,
       executorId,
@@ -124,7 +129,7 @@ export const createKrCommitFlow = ({
     );
     // This executor has not sent begin for this ID. The decision, if written,
     // stays in the journal and this attempt must not be sent again.
-    if (!admission || !isLive()) return { state: 'failed', attemptId };
+    if (!admission || !permits(prepared.scope)) return { state: 'failed', attemptId };
     const { plan, links } = admission;
     const begin = await host.request({
       operation: 'begin',
@@ -147,7 +152,8 @@ export const createKrCommitFlow = ({
     } catch {
       return host.request({ operation: 'refuse', attemptId });
     }
-    if (!pair || !isLive()) return host.request({ operation: 'refuse', attemptId });
+    if (!pair || !permits(prepared.scope))
+      return host.request({ operation: 'refuse', attemptId });
     return host.request({ operation: 'commit', attemptId, pair });
   };
 };

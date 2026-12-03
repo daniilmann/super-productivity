@@ -3,7 +3,10 @@ import { CONFIRM_POLL_MS, CONFIRM_TIMEOUT_MS } from './kr-commit-flow';
 import type { KrHostChannel } from './kr-host-channel';
 import type { KrHostStatus } from './kr-host-protocol';
 import type { KrReservation } from './kr-pair';
-import type { AssistantMeasurementReceipt } from './measurement-package';
+import {
+  mergeMeasurementReceipt,
+  type AssistantMeasurementReceipt,
+} from './measurement-model';
 
 interface Attempt {
   result: AssistantMeasurementReceipt;
@@ -70,7 +73,11 @@ export const createKrAttemptQueue = (
         operation: 'status',
         attemptId: attempt.result.attemptId,
       });
-      if (isLive()) attempt.result = reconcile(attempt, status);
+      if (isLive())
+        attempt.result = mergeMeasurementReceipt(
+          attempt.result,
+          reconcile(attempt, status),
+        );
     })()
       .catch(() => undefined)
       .finally(() => {

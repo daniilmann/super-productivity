@@ -100,6 +100,10 @@ export interface AssistantDialogue {
     senderFrame: object,
     preview: unknown,
   ) => Promise<AssistantMeasurementReceipt[] | undefined> | undefined;
+  checkMeasurementDecision: (
+    senderFrame: object,
+    proposalId: string,
+  ) => Promise<AssistantMeasurementReview | undefined> | undefined;
   measurementStatus: (
     senderFrame: object,
     attemptId: string,
@@ -112,6 +116,10 @@ export interface AssistantDialogue {
   restoreMeasurementDecisions: (
     senderFrame: object,
     decisions: readonly AssistantVerifiedMeasurement[],
+  ) => void;
+  restoreMeasurementReceipts: (
+    senderFrame: object,
+    receipts: readonly AssistantMeasurementReceipt[],
   ) => void;
   invalidateMeasurementPreview: (senderFrame: object) => void;
   cancel: (senderFrame: object, bindingId?: string) => void;

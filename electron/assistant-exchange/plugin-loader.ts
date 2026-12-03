@@ -7,7 +7,12 @@ import type { AssistantScope } from './consent-broker';
 import { canOpenAssistant } from './host';
 import type { AssistantExchange } from './host';
 import { checkKrStockPairing, createKrHostChannel } from './kr-host-channel';
-import { captureKrReadAuthority, readKrBinding } from './kr-read-authority';
+import {
+  captureKrReadAuthority,
+  installKrEvidence,
+  readKrBinding,
+  watchKrAdmission,
+} from './kr-read-authority';
 import type { KrLine } from './kr-host-protocol';
 import type { KrOwnerProfile } from './kr-profile';
 import { createKrProfileSetup } from './kr-profile-setup';
@@ -17,6 +22,8 @@ import type { KrAttestation } from './kr-pair';
 import { installKrProjectionWatch } from './kr-projection-watch';
 import type { OpenKrJournal } from './kr-projection-watch';
 import { createKrSession } from './kr-session';
+import { createKrSelection, type KrSelection } from './kr-selection';
+import type { KrDecisionReceipt } from './kr-decision';
 import type { AssistantRuntime } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
 import { readAssistantPluginAssets } from './plugin-assets';
@@ -112,6 +119,13 @@ const createAssistantPluginLoader = (
 ): ((krRef?: string) => Promise<boolean>) => {
   const parentContents = parent.webContents;
   let active: Promise<boolean> | undefined;
+  let retained: { binding: string; receipts: Map<string, KrDecisionReceipt> } | undefined;
+  parent.once(
+    'closed',
+    profile.onScopeChanged(() => {
+      retained = undefined;
+    }),
+  );
 
   const open = async (
     krRef: string | undefined,
@@ -122,7 +136,7 @@ const createAssistantPluginLoader = (
     const lifetime = new AbortController();
     let closeDocument: (() => void) | undefined;
     let closeKr: (() => void) | undefined;
-    let trustTimer: ReturnType<typeof setInterval> | undefined;
+    let stopTrustWatch: (() => void) | undefined;
     const parentFrame = parentContents.mainFrame;
     let unsubscribe: (() => void) | undefined;
     const checkStock = (
@@ -165,7 +179,7 @@ const createAssistantPluginLoader = (
         return;
       }
       lifetime.abort();
-      clearInterval(trustTimer);
+      stopTrustWatch?.();
       closeKr?.();
       closeDocument?.();
       unsubscribe?.();
@@ -182,6 +196,7 @@ const createAssistantPluginLoader = (
       isMainFrame,
     }: Electron.WebContentsDidStartNavigationEventParams): void => {
       if (isMainFrame) {
+        retained = undefined;
         revoke();
       }
     };
@@ -267,7 +282,10 @@ const createAssistantPluginLoader = (
           );
         };
         const recheckBinding = (): boolean => {
-          if (!bindingIsCurrent()) revoke();
+          if (!bindingIsCurrent()) {
+            retained = undefined;
+            revoke();
+          }
           return !lifetime.signal.aborted;
         };
         const isKrLive = (): boolean => !krRevoked && recheckBinding();
@@ -275,6 +293,7 @@ const createAssistantPluginLoader = (
         let runtime: AssistantRuntime | undefined;
         let readSource: ReturnType<typeof createKrSession>['readSource'] | undefined;
         let recover: ReturnType<typeof createKrSession>['recover'] | undefined;
+        let selection: KrSelection | undefined;
         let transferRef: ReturnType<typeof createKrSession>['transferRef'] | undefined;
         if (binding && bindingIsCurrent()) {
           const channel = createKrHostChannel(
@@ -284,6 +303,10 @@ const createAssistantPluginLoader = (
             isKrLive,
             authority,
           );
+          selection = createKrSelection(krRef, channel, isKrLive);
+          const admission = jcs([trustBinding, bindingBytes, authorityBytes]);
+          if (retained?.binding !== admission)
+            retained = { binding: admission, receipts: new Map() };
           const krSession = createKrSession(
             binding.line,
             key,
@@ -291,6 +314,8 @@ const createAssistantPluginLoader = (
             document.requestKr,
             isKrLive,
             lifetime.signal,
+            selection,
+            retained.receipts,
           );
           closeKr = () => {
             krRevoked = true;
@@ -301,28 +326,7 @@ const createAssistantPluginLoader = (
             return false;
           }
           document.setKrHost((request) => krSession.exit(request));
-          if (authority && profile.getKrRegistry) {
-            document.setKrEvidence(async (request) => {
-              if (!isKrLive()) return undefined;
-              if (request.operation === 'read-registry') {
-                if (
-                  (await channel.request({ operation: 'isCurrent' })) !== true ||
-                  !isKrLive()
-                )
-                  return undefined;
-                const registry = profile.getKrRegistry?.();
-                return registry?.revision === authority.registryRevision
-                  ? registry
-                  : undefined;
-              }
-              return request.operation === 'observe'
-                ? channel.request({ operation: 'observe' })
-                : channel.request({
-                    operation: 'checkObservation',
-                    observationId: request.observationId,
-                  });
-            });
-          }
+          installKrEvidence(document, channel, isKrLive, profile, authority);
           recover = krSession.recover;
           readSource = krSession.readSource;
           transferRef = krSession.transferRef;
@@ -334,29 +338,12 @@ const createAssistantPluginLoader = (
               registerOffered: krSession.registerOffered,
             };
           }
-          let stockCheckPending = false;
-          let nextStockCheck = 0;
-          trustTimer = setInterval(() => {
-            if (!recheckBinding()) return;
-            if (
-              ownerProfile &&
-              !stockCheckPending &&
-              performance.now() >= nextStockCheck
-            ) {
-              ownerProfile.refresh();
-              if (!recheckBinding()) return;
-              nextStockCheck = performance.now() + 1_000;
-              stockCheckPending = true;
-              void channel
-                .request({ operation: 'isCurrent' })
-                .then((current) => {
-                  if (current !== true) revoke();
-                }, revoke)
-                .finally(() => {
-                  stockCheckPending = false;
-                });
-            }
-          }, 250);
+          stopTrustWatch = watchKrAdmission(
+            recheckBinding,
+            channel,
+            ownerProfile,
+            revoke,
+          );
         }
         const opened = await exchange.open(
           parent,
@@ -369,10 +356,14 @@ const createAssistantPluginLoader = (
               runtime,
               getTrustBinding: runtime && getTrustBinding,
               recover,
+              selection,
               openJournal: authority && openJournal,
               readSource,
               transferRef,
-              revokeKr: closeKr,
+              revokeKr: () => {
+                retained = undefined;
+                closeKr?.();
+              },
             },
           },
           windowLifetime,

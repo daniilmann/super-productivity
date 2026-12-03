@@ -23,6 +23,7 @@ import { readDialogueReply, type AssistantDialogueResponse } from './dialogue-re
 import {
   createMeasurementPackage,
   measurementScope,
+  mergeRecoveredDecisions,
   registerMeasurementOffer,
   type AssistantVerifiedMeasurement,
 } from './measurement-package';
@@ -346,7 +347,11 @@ export const createAssistantDialogue = (
       !credential ||
       !valid ||
       !pinned ||
-      !isSameAssistantRecipient(recipient, pinned)
+      !isSameAssistantRecipient(recipient, pinned) ||
+      [...request.sources].some(
+        ([ref, source]) =>
+          source.kind === 'key-result' && ports.canWriteMeasurement?.(ref) === false,
+      )
     ) {
       revokeCurrent(active);
       return { status: 'denied' };
@@ -386,18 +391,18 @@ export const createAssistantDialogue = (
       sessionFor(senderFrame)?.measurements?.preview(choices),
     applyMeasurements: (senderFrame, preview) =>
       sessionFor(senderFrame)?.measurements?.apply(preview),
+    checkMeasurementDecision: (senderFrame, proposalId) =>
+      sessionFor(senderFrame)?.measurements?.checkDecision(proposalId),
     measurementStatus: (senderFrame, attemptId) =>
       sessionFor(senderFrame)?.measurements?.status(attemptId),
     reviewMeasurement: (senderFrame, proposalId, action) =>
       sessionFor(senderFrame)?.measurements?.review(proposalId, action),
     restoreMeasurementDecisions: (senderFrame, decisions) => {
       const active = sessionFor(senderFrame);
-      if (!active?.measurements) return;
-      for (const offer of decisions) {
-        if (!active.offered.has(offer.proposalId))
-          active.offered.set(offer.proposalId, offer);
-      }
+      if (active?.measurements) mergeRecoveredDecisions(active.offered, decisions);
     },
+    restoreMeasurementReceipts: (senderFrame, receipts) =>
+      sessionFor(senderFrame)?.measurements?.restoreReceipts(receipts),
     invalidateMeasurementPreview: (senderFrame) =>
       sessionFor(senderFrame)?.measurements?.invalidate(),
     cancel: (senderFrame, bindingId) => {

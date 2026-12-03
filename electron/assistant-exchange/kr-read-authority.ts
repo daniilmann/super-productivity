@@ -4,6 +4,9 @@ import type { AssistantKrBinding, AssistantProfilePort } from './plugin-loader';
 import { isSameAssistantScope } from './assistant-binding';
 import { isUuid, jcs, sha256 } from './kr-format';
 import type { KrLine } from './kr-host-protocol';
+import type { KrHostChannel } from './kr-host-channel';
+import type { KrOwnerProfile } from './kr-profile';
+import type { createAssistantPluginDocument } from './plugin-document';
 
 const digest = /^[a-f0-9]{64}$/;
 
@@ -91,5 +94,59 @@ export const readKrBinding = (
     return { line, signerId, publicKeySpki };
   } catch {
     return undefined;
+  }
+};
+
+export const watchKrAdmission = (
+  recheck: () => boolean,
+  channel: KrHostChannel,
+  profile: Pick<KrOwnerProfile, 'refresh'> | undefined,
+  revoke: () => void,
+): (() => void) => {
+  let pending = false;
+  let nextStockCheck = 0;
+  const timer = setInterval(() => {
+    if (!recheck() || !profile || pending || performance.now() < nextStockCheck) return;
+    profile.refresh();
+    if (!recheck()) return;
+    nextStockCheck = performance.now() + 1_000;
+    pending = true;
+    void channel
+      .request({ operation: 'isCurrent' })
+      .then((current) => {
+        if (current !== true) revoke();
+      }, revoke)
+      .finally(() => {
+        pending = false;
+      });
+  }, 250);
+  return () => {
+    clearInterval(timer);
+  };
+};
+
+export const installKrEvidence = (
+  document: ReturnType<typeof createAssistantPluginDocument>,
+  channel: KrHostChannel,
+  isKrLive: () => boolean,
+  profile: AssistantProfilePort,
+  authority: KrReadAuthorityCapture | undefined,
+): void => {
+  if (authority && profile.getKrRegistry) {
+    document.setKrEvidence(async (request) => {
+      if (!isKrLive()) return undefined;
+      if (request.operation === 'read-registry') {
+        if ((await channel.request({ operation: 'isCurrent' })) !== true || !isKrLive())
+          return undefined;
+        const registry = profile.getKrRegistry?.();
+        return registry?.revision === authority.registryRevision ? registry : undefined;
+      }
+      return request.operation === 'observe'
+        ? channel.request({ operation: 'observe' })
+        : channel.request({
+            operation: 'checkObservation',
+            observationId: request.observationId,
+          });
+    });
   }
 };

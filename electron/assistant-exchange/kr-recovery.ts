@@ -1,9 +1,13 @@
-import type { KrProposal, RequestKrDocument } from './kr-document';
-import { DECISION, WIPE_KEY, isKrRef, isUuid, isRecord, readRecord } from './kr-format';
+import type { AssistantAttemptStatus } from '../../src/app/op-log/persistence/assistant-journal.types';
+import type { KrDecisionReceipt } from './kr-decision';
+import type { KrProposal, KrRecord, RequestKrDocument } from './kr-document';
+import { isKrRef, isUuid, isRecord, readRecord, sameRecord } from './kr-format';
 import type { KrHostChannel } from './kr-host-channel';
 import type { KrRecoveryAttempt } from './kr-host-protocol';
+import { readVerifiedJournal, type VerifiedJournal } from './kr-recovery-evidence';
 import { sameSnapshot } from './kr-records';
 import type {
+  AssistantMeasurementRecovery,
   AssistantMeasurementSnapshot,
   AssistantRecoveredMeasurement,
   AssistantVerifiedMeasurement,
@@ -19,7 +23,7 @@ const recoveredRow = (
   proposalId: string,
   krRef: string,
   offer: Record<string, unknown>,
-  review: 'rejected' | 'deferred' | undefined,
+  review: AssistantVerifiedMeasurement['review'],
 ): AssistantVerifiedMeasurement | undefined => {
   const { turnId, quoteRef, value } = offer;
   if (
@@ -48,60 +52,6 @@ const recoveredRow = (
     : undefined;
 };
 
-// A local projection can omit a successor after repair. Check the immutable
-// next slot against the existing authenticated history before reopening it.
-const confirmOpenRows = async (
-  rows: readonly RecoveredDecision[],
-  snapshot: AssistantMeasurementSnapshot,
-  host: KrHostChannel,
-): Promise<RecoveredDecision[] | undefined> => {
-  const observation = await host.request({ operation: 'observe' });
-  if (!observation) return undefined;
-  const wire = new Map<string, string>();
-  const touched = new Set<string>();
-  const apply = (key: string, value: string | undefined): void => {
-    touched.add(key);
-    if (key === WIPE_KEY) wire.clear();
-    if (value === undefined) wire.delete(key);
-    else wire.set(key, value);
-  };
-  for (const operation of observation.readback.operations) {
-    if (operation.kind === 'initial-import') {
-      for (const { key, bytes } of operation.values) apply(key, bytes);
-    } else {
-      for (const change of operation.changes) {
-        if (change.kind === 'put') apply(change.value.key, change.value.bytes);
-        else apply(change.key, undefined);
-      }
-    }
-  }
-  const current = new Map(observation.current.map(({ key, bytes }) => [key, bytes]));
-  if (
-    current.get(WIPE_KEY) !== snapshot.wipeBytes ||
-    wire.get(WIPE_KEY) !== snapshot.wipeBytes ||
-    (await host.request({
-      operation: 'checkObservation',
-      observationId: observation.observationId,
-    })) !== true
-  )
-    return undefined;
-  return rows.filter(({ exact: { proposalId, offered, decision } }) => {
-    const next = decision ? readRecord(decision.value)?.['ver'] : proposalId;
-    if (!isUuid(next)) return false;
-    const slot = DECISION + next;
-    return (
-      !touched.has(slot) &&
-      !current.has(slot) &&
-      // A flushed local parent may still be awaiting upload. If the stock
-      // history has seen its key, the current wire bytes must agree.
-      [offered, ...(decision ? [decision] : [])].every(
-        ({ key, value }) =>
-          current.get(key) === value && (!touched.has(key) || wire.get(key) === value),
-      )
-    );
-  });
-};
-
 type RecoveryDetail = Pick<AssistantRecoveredMeasurement, 'decidedAt' | 'proposedValue'>;
 
 const recoveryDetail = (
@@ -125,8 +75,8 @@ const recoveryDetail = (
 interface RecoveryCandidates {
   readonly attempts: KrRecoveryAttempt[];
   readonly details: Map<string, RecoveryDetail>;
-  readonly decisions: RecoveredDecision[];
-  readonly open: RecoveredDecision[];
+  readonly rows: RecoveredDecision[];
+  readonly complete: boolean;
 }
 
 const readRecoveryProposals = async (
@@ -136,39 +86,227 @@ const readRecoveryProposals = async (
   document: RequestKrDocument,
   allowJournal: Set<string>,
   isLive: () => boolean,
-): Promise<RecoveryCandidates | undefined> => {
+): Promise<RecoveryCandidates> => {
   const attempts: KrRecoveryAttempt[] = [];
-  const decisions: RecoveredDecision[] = [];
-  const open: RecoveredDecision[] = [];
+  const rows: RecoveredDecision[] = [];
   const details = new Map<string, RecoveryDetail>();
+  let complete = true;
   for (const proposalId of proposalIds) {
-    if (!isUuid(proposalId) || !isLive()) return undefined;
-    allowJournal.add(proposalId);
-    const proposal = await document({
-      operation: 'kr-read-proposal',
-      proposalId,
-    }).finally(() => allowJournal.delete(proposalId));
-    if (!proposal || proposal.proposalId !== proposalId) return undefined;
-    const { offered, decision } = proposal;
-    const offer = readRecord(offered.value);
-    if (offer?.['krRef'] !== krRef) return undefined;
-    const record = decision && readRecord(decision.value);
+    if (!isLive()) break;
+    const proposal = isUuid(proposalId)
+      ? await readProposal(proposalId, document, allowJournal)
+      : undefined;
+    const offer = proposal && readRecord(proposal.offered.value);
+    const record = proposal?.decision && readRecord(proposal.decision.value);
     const status = record?.['status'];
-    if (!decision || status === 'rejected' || status === 'deferred') {
-      const review = status === 'rejected' || status === 'deferred' ? status : undefined;
-      const row = recoveredRow(proposalId, krRef, offer, review);
-      if (!row) return undefined;
-      (review === 'rejected' ? decisions : open).push({ exact: proposal, row, snapshot });
+    if (!proposal || offer?.['krRef'] !== krRef) {
+      complete = false;
+    } else if (status === 'approved' && proposal.decision && record) {
+      const detail = recoveryDetail(offer, record);
+      if (!detail || details.has(detail.attemptId)) {
+        complete = false;
+      } else {
+        const { attemptId, decidedAt, proposedValue } = detail;
+        attempts.push({
+          proposalId,
+          attemptId,
+          offered: proposal.offered,
+          decision: proposal.decision,
+        });
+        details.set(attemptId, { decidedAt, proposedValue });
+      }
+    } else if (!proposal.decision || status === 'rejected' || status === 'deferred') {
+      const row = recoveredRow(
+        proposalId,
+        krRef,
+        offer,
+        status === 'rejected' || status === 'deferred' ? status : undefined,
+      );
+      if (row) rows.push({ exact: proposal, row, snapshot });
+      else complete = false;
+    } else {
+      complete = false;
+    }
+  }
+  return { attempts, details, rows, complete };
+};
+
+const readProposal = async (
+  proposalId: string,
+  document: RequestKrDocument,
+  allowJournal: Set<string>,
+): Promise<KrProposal | undefined> => {
+  allowJournal.add(proposalId);
+  try {
+    const proposal = await document({ operation: 'kr-read-proposal', proposalId });
+    return proposal?.proposalId === proposalId ? proposal : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    allowJournal.delete(proposalId);
+  }
+};
+
+const recoverDecisionReceipt = async (
+  { exact, row, snapshot }: RecoveredDecision,
+  host: KrHostChannel,
+  receipts: Map<string, KrDecisionReceipt>,
+): Promise<KrDecisionReceipt | undefined> => {
+  const { proposalId, offered, decision } = exact;
+  const action = row.review;
+  if (!decision || (action !== 'rejected' && action !== 'deferred')) return undefined;
+  const body = readRecord(decision.value);
+  const ver = body?.['ver'];
+  if (!isUuid(ver) || ver[14] !== '7') return undefined;
+  const retained = receipts.get(proposalId);
+  if (
+    retained &&
+    sameRecord(retained.expected.offered, offered) &&
+    sameRecord(retained.expected.decision, decision) &&
+    retained.expected.target.snapshot.wipeBytes === snapshot.wipeBytes
+  )
+    return retained;
+
+  const previousVer = body?.['previousDecisionVer'];
+  let previousDecision: KrRecord | undefined;
+  if (previousVer !== undefined) {
+    const journal = await host.request({ operation: 'journal', proposalId });
+    previousDecision = journal?.at(-2);
+    if (
+      journal?.[0]?.key !== offered.key ||
+      !sameRecord(journal[0], offered) ||
+      !sameRecord(journal.at(-1), decision) ||
+      !previousDecision ||
+      readRecord(previousDecision.value)?.['ver'] !== previousVer
+    )
+      return undefined;
+  }
+
+  return {
+    expected: {
+      proposalId,
+      target: { krRef: row.krRef, snapshot },
+      offered,
+      decision,
+      previousDecision,
+    },
+    result: 'unknown',
+    action,
+  };
+};
+
+interface DecisionRecoveryContext {
+  host: KrHostChannel;
+  receipts: Map<string, KrDecisionReceipt>;
+  observe: () => Promise<VerifiedJournal | undefined>;
+  isLive: () => boolean;
+}
+
+const verifyRecordedDecision = async (
+  candidate: RecoveredDecision,
+  { host, receipts, observe, isLive }: DecisionRecoveryContext,
+): Promise<{ row?: RecoveredDecision; complete: boolean }> => {
+  const { exact, row } = candidate;
+  const { proposalId, decision, offered } = exact;
+  if (!decision) return { complete: false };
+  const existing = receipts.get(proposalId);
+  const proof = await recoverDecisionReceipt(candidate, host, receipts).catch(
+    () => undefined,
+  );
+  const version = readRecord(decision.value)?.['ver'];
+  const legacy = isUuid(version) && version[14] === '4';
+  const journal = row.review === 'deferred' || legacy ? await observe() : undefined;
+  if (!isLive()) return { complete: false };
+  if (proof?.result === 'unknown') {
+    const result = await host
+      .request({ operation: 'readDecision', expected: proof.expected })
+      .catch(() => undefined);
+    if (result === proof.action) proof.result = result;
+  }
+  if (proof && isLive() && receipts.get(proposalId) === existing)
+    receipts.set(proposalId, proof);
+
+  const confirmed =
+    proof?.result === row.review ||
+    (legacy && journal?.onStock(offered) && journal.onStock(decision));
+  if (!confirmed)
+    return {
+      complete: false,
+      ...(proof && { row: { ...candidate, row: { ...row, review: 'unknown' } } }),
+    };
+  if (row.review === 'deferred' && !journal?.canOpen(exact))
+    return {
+      complete: !!journal,
+      row: { ...candidate, row: { ...row, reconsiderBlocked: true } },
+    };
+  return { complete: true, row: candidate };
+};
+
+const verifyDecisionRows = async (
+  candidates: RecoveryCandidates,
+  krRef: string,
+  snapshot: AssistantMeasurementSnapshot,
+  host: KrHostChannel,
+  receipts: Map<string, KrDecisionReceipt>,
+  isLive: () => boolean,
+): Promise<{ decisions: RecoveredDecision[]; complete: boolean }> => {
+  const { rows, attempts } = candidates;
+  const seen = new Set(attempts.map(({ proposalId }) => proposalId));
+  const decisions: RecoveredDecision[] = [];
+  let complete = true;
+  let observed: ReturnType<typeof readVerifiedJournal> | undefined;
+  const observe = (): Promise<VerifiedJournal | undefined> =>
+    (observed ??= readVerifiedJournal(snapshot, host).catch(() => undefined));
+  for (const candidate of rows) {
+    const { exact } = candidate;
+    const { proposalId, decision } = exact;
+    const retained = receipts.get(proposalId);
+    if (
+      retained?.result === 'unknown' &&
+      !sameRecord(retained.expected.decision, decision)
+    ) {
+      // A projection may temporarily lag a submitted decision or omit it after repair.
       continue;
     }
-    if (!record || status !== 'approved') return undefined;
-    const detail = recoveryDetail(offer, record);
-    if (!detail || details.has(detail.attemptId)) return undefined;
-    const { attemptId, decidedAt, proposedValue } = detail;
-    attempts.push({ proposalId, attemptId, offered, decision });
-    details.set(attemptId, { decidedAt, proposedValue });
+    seen.add(proposalId);
+    if (!decision) {
+      const journal = await observe();
+      if (!journal) complete = false;
+      else if (journal.canOpen(exact)) decisions.push(candidate);
+      continue;
+    }
+    const result = await verifyRecordedDecision(candidate, {
+      host,
+      receipts,
+      observe,
+      isLive,
+    });
+    if (result.row) decisions.push(result.row);
+    complete &&= result.complete;
   }
-  return { attempts, details, decisions, open };
+  for (const { expected, result } of receipts.values()) {
+    const { proposalId, target, offered, decision } = expected;
+    if (
+      seen.has(proposalId) ||
+      target.krRef !== krRef ||
+      target.snapshot.wipeBytes !== snapshot.wipeBytes
+    )
+      continue;
+    const offer = readRecord(offered.value);
+    const row = offer && recoveredRow(proposalId, krRef, offer, result);
+    if (row)
+      decisions.push({
+        exact: { proposalId, offered, decision },
+        row: { ...row, reconsiderBlocked: true },
+        snapshot: target.snapshot,
+      });
+    complete = false;
+  }
+  return { decisions, complete };
+};
+
+type Recovery = Omit<AssistantMeasurementRecovery, 'decisions'> & {
+  decisions: RecoveredDecision[];
 };
 
 export const readKrMeasurementRecovery = async (
@@ -177,65 +315,72 @@ export const readKrMeasurementRecovery = async (
   document: RequestKrDocument,
   allowJournal: Set<string>,
   isLive: () => boolean,
-): Promise<
-  | {
-      receipts: AssistantRecoveredMeasurement[];
-      decisions: RecoveredDecision[];
-    }
-  | undefined
-> => {
+  decisionReceipts: Map<string, KrDecisionReceipt>,
+): Promise<Recovery | undefined> => {
   if (!isLive() || !isKrRef(krRef)) return undefined;
+  const partial: Recovery = { completeness: 'partial', receipts: [], decisions: [] };
   const candidates = await host.request({ operation: 'recoveryCandidates', krRef });
-  if (!candidates || !isLive()) return undefined;
   const snapshot = await document({ operation: 'kr-read-measurement-snapshot', krRef });
-  if (!snapshot || !isLive()) return undefined;
+  if (!snapshot || !isLive()) return partial;
   const proposals = await readRecoveryProposals(
-    candidates.proposalIds,
+    candidates?.proposalIds ?? [],
     krRef,
     snapshot,
     document,
     allowJournal,
     isLive,
   );
-  if (!proposals || !isLive()) return undefined;
-  const { attempts, details, decisions, open } = proposals;
-  const results = await host.request({
-    operation: 'recover',
-    id: candidates.id,
-    target: { krRef, snapshot },
-    attempts,
-  });
-  if (!results || !isLive() || results.length !== attempts.length) return undefined;
-  const byId = new Map(results.map((result) => [result.attemptId, result]));
-  const receipts: AssistantRecoveredMeasurement[] = [];
-  for (const { proposalId, attemptId } of attempts) {
+  if (!isLive()) return undefined;
+  const results =
+    candidates &&
+    (await host
+      .request<'recover'>({
+        operation: 'recover',
+        id: candidates.id,
+        target: { krRef, snapshot },
+        attempts: proposals.attempts,
+      })
+      .catch(() => undefined));
+  const byId = new Map<string, AssistantAttemptStatus>(
+    results?.map((result) => [result.attemptId, result] as const),
+  );
+  for (const { proposalId, attemptId } of proposals.attempts) {
     const result = byId.get(attemptId);
-    const detail = details.get(attemptId);
-    if (!result || !detail) return undefined;
-    receipts.push({
+    const detail = proposals.details.get(attemptId);
+    if (!detail) continue;
+    partial.receipts.push({
       ...detail,
       proposalId,
       attemptId,
-      status: result.state,
-      ...(result.state === 'committed' && {
+      status: result?.state ?? 'unknown',
+      ...(result?.state === 'committed' && {
         local: { fact: result.fact, outcome: result.outcome },
       }),
     });
   }
-  if (open.length) {
-    const confirmed = await confirmOpenRows(open, snapshot, host).catch(() => undefined);
-    if (!isLive() || (!confirmed && !receipts.length && !decisions.length))
-      return undefined;
-    decisions.push(...(confirmed ?? []));
-  }
-  if (
-    decisions.length &&
-    (!sameSnapshot(
-      snapshot,
-      await document({ operation: 'kr-read-measurement-snapshot', krRef }),
-    ) ||
-      !isLive())
-  )
-    return undefined;
-  return { receipts, decisions };
+  const { decisions, complete } = await verifyDecisionRows(
+    proposals,
+    krRef,
+    snapshot,
+    host,
+    decisionReceipts,
+    isLive,
+  );
+  if (!isLive()) return undefined;
+  const latest = await document({ operation: 'kr-read-measurement-snapshot', krRef });
+  if (!isLive()) return undefined;
+  const exact = sameSnapshot(snapshot, latest);
+  return {
+    completeness:
+      exact &&
+      results &&
+      results.length === proposals.attempts.length &&
+      proposals.attempts.every(({ attemptId }) => byId.has(attemptId)) &&
+      proposals.complete &&
+      complete
+        ? 'complete'
+        : 'partial',
+    receipts: partial.receipts,
+    decisions: exact ? decisions : [],
+  };
 };
