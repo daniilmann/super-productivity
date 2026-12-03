@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
-const { Script } = require('node:vm');
+const { createContext, Script } = require('node:vm');
 
 const compiler = require('ts-node').register({ transpileOnly: true, preferTsExts: true });
 const { createAssistantDialogue } = require('./assistant-exchange/consent-broker.ts');
@@ -62,13 +62,14 @@ const openMain = ({ read = async () => MISSING, save = async () => true } = {}) 
   };
 };
 
-const rendererPath = join(__dirname, 'assistant-exchange', 'renderer.ts');
-const renderer = new Script(
-  compiler.compile(readFileSync(rendererPath, 'utf8'), rendererPath),
-  {
-    filename: rendererPath,
-  },
-);
+const compileC1 = (name) => {
+  const filename = join(__dirname, 'assistant-exchange', name);
+  return new Script(compiler.compile(readFileSync(filename, 'utf8'), filename), {
+    filename,
+  });
+};
+const renderer = compileC1('renderer.ts');
+const statusView = compileC1('c1-status-view.ts');
 const html = readFileSync(join(__dirname, 'assistant-exchange', 'index.html'), 'utf8');
 
 class Element {
@@ -109,7 +110,7 @@ const openRenderer = async ({ drafts, dialogue, sender }) => {
     assert.ok(found, `missing C1 element ${id}`);
     return found;
   };
-  renderer.runInNewContext({
+  const context = createContext({
     document: { getElementById: (id) => elements.get(id) ?? null },
     HTMLElement: Element,
     HTMLTextAreaElement: Element,
@@ -132,6 +133,8 @@ const openRenderer = async ({ drafts, dialogue, sender }) => {
       },
     },
   });
+  statusView.runInContext(context);
+  renderer.runInContext(context);
   await nextTurn();
   assert.equal(element('draft').disabled, false);
   assert.equal(element('status').textContent, '');

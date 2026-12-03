@@ -27,6 +27,11 @@ const writeAtomically = (path: string, data: Buffer | string): void => {
 export const createChatGptRuntime = (userData: string): AssistantProviderTransport => {
   const directory = join(userData, 'assistant-chatgpt');
   const inProgress = new Set<string>();
+  const reauthorize = new Map<string, string>();
+  const renewal = new Map<
+    string,
+    { binding: string; request: Promise<string | undefined> }
+  >();
   const canSignIn = (): boolean => {
     try {
       return safeStorage.isEncryptionAvailable();
@@ -80,11 +85,17 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
     }
   };
 
+  const activeAccount = (key: string): SavedAccount | undefined => {
+    if (inProgress.has(key)) return undefined;
+    const account = read(key);
+    return account && account.binding !== reauthorize.get(key) ? account : undefined;
+  };
+
   const oauth: AssistantOAuthPort = {
     canSignIn: (trust) => !!bindingFor(trust),
     getAccount: (trust) => {
       const key = bindingFor(trust);
-      const account = key && !inProgress.has(key) ? read(key) : undefined;
+      const account = key ? activeAccount(key) : undefined;
       return account && { binding: account.binding, label: account.label };
     },
     signIn: async (getTrust, lifetime) => {
@@ -102,6 +113,7 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
         });
         if (signal.aborted || key !== bindingFor(getTrust())) return false;
         write(key, { ...account, binding: randomUUID() });
+        reauthorize.delete(key);
         return true;
       } catch {
         return false;
@@ -111,27 +123,40 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
     },
   };
 
+  const rotate = async (
+    key: string,
+    account: SavedAccount,
+  ): Promise<string | undefined> => {
+    try {
+      const rotated = await refreshChatGpt(account, AbortSignal.timeout(15_000));
+      if (activeAccount(key)?.binding !== account.binding) return undefined;
+      write(key, { ...rotated, binding: account.binding });
+      return rotated.accessToken;
+    } catch {
+      if (read(key)?.binding === account.binding) reauthorize.set(key, account.binding);
+      return undefined;
+    }
+  };
+
   const readCredential: AssistantProviderTransport['readCredential'] = async (
     _scope,
     recipient,
     trust,
   ) => {
     const key = bindingFor(trust);
-    if (!key || inProgress.has(key) || recipient.url !== CHATGPT_RECIPIENT.url)
-      return undefined;
-    const account = read(key);
+    if (!key || recipient.url !== CHATGPT_RECIPIENT.url) return undefined;
+    const account = activeAccount(key);
     if (!account) return undefined;
     if (account.expiresAt > Date.now() + 60_000) return account.accessToken;
-    // The active C1 broker serializes consent. A sign-in that finishes during
-    // rotation supersedes the old grant, even when its subject is the same.
+    // A newer preview may supersede the original while its grant is rotating.
+    const pending = renewal.get(key);
+    if (pending?.binding === account.binding) return pending.request;
+    const rotation = { binding: account.binding, request: rotate(key, account) };
+    renewal.set(key, rotation);
     try {
-      const rotated = await refreshChatGpt(account, AbortSignal.timeout(15_000));
-      if (inProgress.has(key) || read(key)?.refreshToken !== account.refreshToken)
-        return undefined;
-      write(key, { ...rotated, binding: account.binding });
-      return rotated.accessToken;
-    } catch {
-      return undefined;
+      return await rotation.request;
+    } finally {
+      if (renewal.get(key) === rotation) renewal.delete(key);
     }
   };
 

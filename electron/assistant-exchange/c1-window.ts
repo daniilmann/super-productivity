@@ -11,6 +11,7 @@ const RESOURCE_URLS = new Set([
   pathToFileURL(join(__dirname, 'renderer.js')).href,
   pathToFileURL(join(__dirname, 'dialogue-view.js')).href,
   pathToFileURL(join(__dirname, 'surface-view.js')).href,
+  pathToFileURL(join(__dirname, 'c1-status-view.js')).href,
   pathToFileURL(join(__dirname, 'surface.css')).href,
 ]);
 

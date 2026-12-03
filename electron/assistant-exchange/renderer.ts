@@ -40,6 +40,7 @@ const c1SaveCredential = getC1Element('save-credential', HTMLButtonElement);
 
 const c1Manual = 'Ручная работа доступна в основном окне.';
 const { c1SurfaceView } = window as C1SurfaceWindow;
+const { c1StatusView } = window as C1StatusWindow;
 const c1Recovery = c1SurfaceView?.createRecovery(
   c1Api,
   c1Manual,
@@ -70,15 +71,6 @@ const c1Measurements =
     c1SurfaceView.focusDecision,
   );
 const c1SessionUnavailable = 'Сессия ассистента недоступна.';
-const c1DraftMessages = new Map<C1DraftWarning, string>([
-  ['unavailable', 'Локальное хранилище черновика недоступно.'],
-  ['read-failed', 'Не удалось прочитать черновик на этом устройстве.'],
-  ['save-failed', 'Черновик не сохранён на этом устройстве.'],
-  [
-    'replace-required',
-    'Найден предыдущий черновик. Текущий ввод сохранится по вашему выбору.',
-  ],
-]);
 const C1_POLL_INTERVAL_MS = 250;
 let c1Version = 0;
 let c1InputVersion = 0;
@@ -97,13 +89,15 @@ const showC1Error = (): void => {
 };
 
 const refreshC1Availability = async (): Promise<void> => {
+  const version = c1Version;
   const availability = await c1Api.availability();
+  if (version !== c1Version) return;
   c1Available = availability?.status === 'available';
   c1Setup.hidden = !availability?.canSetCredential;
-  c1SurfaceView?.renderChatGptAccount(c1ChatGpt, availability?.oauth);
+  c1StatusView?.renderChatGptAccount(c1ChatGpt, availability?.oauth);
   c1Send.disabled = !c1Available || !c1Binding || !c1SelectionReady;
   if (availability?.status === 'unavailable') {
-    c1Status.textContent = `${c1SurfaceView?.availabilityMessage(availability) ?? c1SessionUnavailable} ${c1Manual}`;
+    c1Status.textContent = `${c1StatusView?.availabilityMessage(availability) ?? c1SessionUnavailable} ${c1Manual}`;
   } else if (c1Available) {
     c1Status.textContent = '';
   } else {
@@ -126,7 +120,7 @@ const clearC1Preview = (): void => {
 const showC1DraftWarning = (warning?: C1DraftWarning): void => {
   c1Warning = warning;
   c1DraftWarning.textContent = warning
-    ? `${c1DraftMessages.get(warning) ?? ''} ${c1Manual}`
+    ? `${c1StatusView?.draftMessage(warning) ?? ''} ${c1Manual}`
     : '';
   c1DraftAction.hidden = !warning || warning === 'unavailable';
   c1DraftAction.textContent =
@@ -209,7 +203,7 @@ const retryC1Draft = async (): Promise<void> => {
 };
 
 const showC1SendStatus = (result: C1SendStatus | undefined): void => {
-  c1SurfaceView?.renderSendStatus(c1Status, c1Check, result, c1Manual);
+  c1StatusView?.renderSendStatus(c1Status, c1Check, result, c1Manual);
 };
 
 const refreshC1Dialogue = async (
@@ -235,6 +229,12 @@ const checkC1Status = async (bindingId: string, version: number): Promise<void> 
     return;
   }
   showC1SendStatus(status);
+  if (status?.status === 'denied' && !c1ChatGpt.hidden) {
+    clearC1Preview();
+    await refreshC1Availability();
+    if (version !== c1Version) return;
+    if (c1Available) showC1SendStatus(status);
+  }
   if (c1HasDialogue && status?.status === 'pending') {
     scheduleC1Status(bindingId, version);
   } else if (c1HasDialogue) {

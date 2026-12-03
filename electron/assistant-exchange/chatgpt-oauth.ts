@@ -61,7 +61,9 @@ const grant = async (
     body: new URLSearchParams({ ...parameters, resource: CHATGPT_RESOURCE }),
     signal,
   });
-  const { access_token, refresh_token, token_type, expires_in, scope, id_token } = reply;
+  const { access_token, refresh_token, token_type, expires_in, id_token } = reply;
+  const scope =
+    reply.scope ?? (parameters.grant_type === 'refresh_token' ? DIRECT_SCOPE : undefined);
   const expiresAt =
     typeof expires_in === 'number' ? expiresAtFromSeconds(expires_in) : NaN;
   if (

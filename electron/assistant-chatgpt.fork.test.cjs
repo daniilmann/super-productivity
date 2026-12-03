@@ -1,14 +1,31 @@
 const assert = require('node:assert/strict');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { test } = require('node:test');
-const { createAssistantDialogue } = require('./assistant-exchange/assistant-dialogue.js');
+
+require('ts-node').register({ transpileOnly: true, preferTsExts: true });
+
+const { createAssistantDialogue } = require('./assistant-exchange/assistant-dialogue.ts');
 const {
   CHATGPT_RECIPIENT,
   postChatGptTurn,
   prepareChatGptTurn,
-} = require('./assistant-exchange/chatgpt-responses.js');
+} = require('./assistant-exchange/chatgpt-responses.ts');
 
 const TEXT = 'Синтетическое измерение 12.5.';
+const KR = 'synthetic-kr';
+const START = TEXT.indexOf('12.5');
+const MEASUREMENT = JSON.stringify({
+  observations: [],
+  assumptions: [],
+  proposals: [
+    {
+      kind: 'kr-measurement',
+      value: 12.5,
+      krRef: KR,
+      quoteRef: { start: START, end: START + 4 },
+    },
+  ],
+});
 const REPLY = JSON.stringify({ observations: [], assumptions: [], proposals: [] });
 const frame = {};
 const surface = {
@@ -33,7 +50,10 @@ const fixture = (t, stream) => {
     oauth: { getAccount: () => account },
     prepareTurn: prepareChatGptTurn,
     post: postChatGptTurn,
-    readSource: async () => undefined,
+    readSource: async (_scope, ref) =>
+      ref === KR
+        ? { kind: 'key-result', text: 'Synthetic KR', parentRefs: [] }
+        : undefined,
     registerOffered: async (offer) => {
       offers.push(offer);
     },
@@ -48,7 +68,8 @@ const fixture = (t, stream) => {
     changeAccount: () => {
       account = { binding: 'second', label: 'Второй тестовый аккаунт' };
     },
-    preview: () => dialogue.updateDraft(frame, { text: TEXT }),
+    preview: (krRef) =>
+      dialogue.updateDraft(frame, { text: TEXT, ...(krRef && { krRef }) }),
   };
 };
 
@@ -112,27 +133,35 @@ test('ChatGPT OAuth binds the visible account and exact preview to one POST', as
   assert.equal(dialogue.getDialogue(frame).turns.length, 1);
 });
 
-test('ChatGPT stream closing after text preserves input without a turn, offer, or retry', async (t) => {
-  const { dialogue, requests, offers, preview } = fixture(
-    t,
-    event({ type: 'response.output_text.delta', delta: REPLY }),
-  );
-  const { bindingId } = await preview();
-  assert.deepEqual(await dialogue.send(frame, bindingId), { status: 'pending' });
-  assert.deepEqual(await settled(dialogue, bindingId), {
-    status: 'failed',
-    reason: 'incomplete-response',
+for (const ending of ['EOF', 'stream error']) {
+  test(`ChatGPT ${ending} after a plausible measurement preserves input without a turn, offer, or retry`, async (t) => {
+    const delta = event({ type: 'response.output_text.delta', delta: MEASUREMENT });
+    let emitted = false;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (!emitted) {
+          controller.enqueue(Buffer.from(delta));
+          emitted = true;
+        } else if (ending === 'EOF') {
+          controller.close();
+        } else {
+          controller.error(new Error('synthetic connection reset'));
+        }
+      },
+    });
+    const { dialogue, requests, offers, preview } = fixture(t, stream);
+    const { bindingId } = await preview(KR);
+    assert.deepEqual(await dialogue.send(frame, bindingId), { status: 'pending' });
+    const result = { status: 'failed', reason: 'incomplete-response' };
+    assert.deepEqual(await settled(dialogue, bindingId), result);
+    assert.deepEqual(await dialogue.send(frame, bindingId), result);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(offers, []);
+    const view = dialogue.getDialogue(frame);
+    assert.deepEqual(view.turns, []);
+    assert.equal(view.draft, TEXT);
   });
-  assert.deepEqual(await dialogue.send(frame, bindingId), {
-    status: 'failed',
-    reason: 'incomplete-response',
-  });
-  assert.equal(requests.length, 1);
-  assert.deepEqual(offers, []);
-  const view = dialogue.getDialogue(frame);
-  assert.deepEqual(view.turns, []);
-  assert.equal(view.draft, TEXT);
-});
+}
 
 test('local drafting and restoration can prepare while signed out', async (t) => {
   const { dialogue, requests, preview, signOut } = fixture(t, completed);

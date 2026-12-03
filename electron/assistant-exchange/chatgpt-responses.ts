@@ -85,8 +85,9 @@ const readCompletion = async (
   let pending = '';
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return undefined;
+      const next = await reader.read().catch(() => undefined);
+      if (!next || next.done) return undefined;
+      const { value } = next;
       bytes += value.byteLength;
       if (bytes > 8 * MAX_TURN_BYTES)
         throw new Error('ChatGPT response exceeded size limit');
