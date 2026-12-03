@@ -104,6 +104,7 @@ journal. Reopening the assistant from the key result restores eligible proposals
 selection cleared. Recording a deferred measurement requires a new package confirmation
 linked to that decision. The fork uses the existing desktop host and journal format.
 | 35 | Preserve assistant setup admission to the stock Electron profile during journal startup | `electron/main.ts`; `electron/start-app.ts` | permanent | `electron/assistant-startup-profile.fork.test.cjs` |
+| 36 | Wait for web startup before enabling the advanced controls in the idle-time browser fixture | `e2e/tests/settings/idle-min-time-9349.spec.ts` | permanent test | Chromium validation of the minimum value and persistence after reload |
 
 ## Upstream change budget
 

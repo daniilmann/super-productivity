@@ -29,6 +29,8 @@ const enableAdvancedFeatures = async (page: Page): Promise<void> => {
 const openIdleSection = async (page: Page): Promise<void> => {
   await page.goto('/#/config?tab=2');
   await page.waitForURL(/config/);
+  // Web bootstrap sets the platform classes again after a reload.
+  await page.locator('body.isWeb').waitFor({ state: 'attached' });
   await enableAdvancedFeatures(page);
 
   const collapsible = page.locator(`${IDLE_SECTION} collapsible`);
