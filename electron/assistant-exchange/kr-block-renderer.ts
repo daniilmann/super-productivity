@@ -37,11 +37,8 @@
     section.scrollTop = 0;
     clip(offset);
     if (overlay) close.focus({ preventScroll: true });
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (current === ticket) port.action(ticket, 'painted');
-      });
-    });
+    // Main waits for this ACK before showing the view. A hidden view may not run rAF.
+    port.action(ticket, 'draw-applied');
   });
   port.offset((ticket, offset) => {
     if (ticket === current) clip(offset);

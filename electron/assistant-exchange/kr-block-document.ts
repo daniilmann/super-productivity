@@ -163,13 +163,13 @@ export const createKrBlockView = (
   let closed = false;
   let zoomFactor = 1;
   let displayed: { content: KrBlockContent; ticket: string; offset: number } | undefined;
-  let paintTimeout: ReturnType<typeof setTimeout> | undefined;
+  let drawAckTimeout: ReturnType<typeof setTimeout> | undefined;
   let previousBounds: Rectangle | undefined;
 
   const hide = (): void => {
     if (closed) return;
     displayed = undefined;
-    clearTimeout(paintTimeout);
+    clearTimeout(drawAckTimeout);
     view.setVisible(false);
   };
   const close = (): void => {
@@ -237,8 +237,8 @@ export const createKrBlockView = (
         ticket !== displayed.ticket
       )
         return;
-      if (action === 'painted') {
-        clearTimeout(paintTimeout);
+      if (action === 'draw-applied') {
+        clearTimeout(drawAckTimeout);
         view.setVisible(true);
         if (displayed.content.kind === 'journal' && displayed.content.overlay)
           contents.focus();
@@ -305,8 +305,8 @@ export const createKrBlockView = (
       if (content !== displayed?.content) {
         view.setVisible(false);
         displayed = { content, ticket: randomUUID(), offset };
-        clearTimeout(paintTimeout);
-        paintTimeout = setTimeout(fail, 3_000);
+        clearTimeout(drawAckTimeout);
+        drawAckTimeout = setTimeout(fail, 3_000);
         draw();
       } else if (displayed.offset !== offset) {
         displayed.offset = offset;

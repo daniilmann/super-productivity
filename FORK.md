@@ -194,8 +194,12 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `src/app/plugins/util/watch-assistant-kr-projection.ts` — display protected
   rows and the proposal journal in local sandboxed WebContentsViews attached to
   the existing stock window. The stock and Telos documents receive layout only.
+  Main reveals the view after its renderer applies the draw to the DOM and
+  acknowledges the current ticket.
   C1 selects the journal entry by the original proposal ID in Main.
   See [the Telos placement contract](#telos-protected-block-placement).
+- `packages/plugin-api/src/assistant-kr-blocks.ts` — the optional KR block watcher
+  signature used by `PluginAPI`.
 - `electron/assistant-exchange/draft-channel.ts`, `c1-drafts.ts`, `host.ts`, `surface-api.ts`,
   `preload.ts`, `renderer.ts`, `surface-view.ts`, and `index.html` in the same directory connect C1 to the
   verified Telos DraftStore. The private channel carries only admitted owner input and

@@ -17,7 +17,7 @@ interface KrBlockRendererPort {
   action(
     ticket: string,
     action:
-      | 'painted'
+      | 'draw-applied'
       | 'dismiss'
       | {
           kind: 'wheel';

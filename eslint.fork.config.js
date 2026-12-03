@@ -1,13 +1,17 @@
 // CommonJS can export a promise; dynamic imports keep this config under the
 // same strict no-require-imports rule as every other new JavaScript file.
 module.exports = (async () => {
-  const { defineConfig } = await import('eslint/config');
+  const { defineConfig, globalIgnores } = await import('eslint/config');
   const { default: tseslint } = await import('typescript-eslint');
   const { default: upstream } = await import('./eslint.config.js');
   const files = ['**/*.{ts,tsx,js,mjs}'];
 
   return defineConfig(
     ...upstream,
+    globalIgnores([
+      '!packages/plugin-api/src/',
+      '!packages/plugin-api/src/assistant-kr-blocks.ts',
+    ]),
     {
       files,
       // Preserve tseslint.config's file override; defineConfig intersects file globs.

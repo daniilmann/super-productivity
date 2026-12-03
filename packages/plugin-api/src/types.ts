@@ -1,6 +1,7 @@
 // Types for Super Productivity Plugin API
 // This package provides TypeScript types for developing plugins
 
+import type { AssistantKrBlocksApi } from './assistant-kr-blocks';
 import {
   IssueProviderManifestConfig,
   IssueProviderPluginDefinition,
@@ -697,22 +698,7 @@ export interface PluginAPI {
    */
   openAssistant?(krRef?: string): Promise<boolean>;
   /** Reserve space for desktop-rendered protected KR rows in the live Telos view. */
-  watchAssistantKrBlocks?(
-    list: {
-      krKey: string;
-      kind: 'card' | 'quarter';
-      manual: readonly { key: string; at: number }[];
-    },
-    receive: (layout: {
-      state: 'checking' | 'incomplete' | 'ready';
-      rows: readonly { id: string; before: number; height: number }[];
-      journal?: { id: string; height: number };
-    }) => void,
-  ): {
-    update: (manual: readonly { key: string; at: number }[]) => void;
-    close: () => void;
-  };
-
+  watchAssistantKrBlocks?: AssistantKrBlocksApi['watchAssistantKrBlocks'];
   /**
    * Start tracking time on a task. Rejects for an unknown or done task (the play
    * button would reopen it) and for a parent whose subtasks are all done. For a
