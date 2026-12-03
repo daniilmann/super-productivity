@@ -225,12 +225,6 @@ const checkC1Status = async (bindingId: string, version: number): Promise<void> 
     return;
   }
   showC1SendStatus(status);
-  if (status?.status === 'denied' && !c1ChatGpt.hidden) {
-    clearC1Preview();
-    await refreshC1Availability();
-    if (version !== c1Version) return;
-    if (c1Available) showC1SendStatus(status);
-  }
   if (c1HasDialogue && status?.status === 'pending') {
     scheduleC1Status(bindingId, version);
   } else if (c1HasDialogue) {
@@ -337,8 +331,11 @@ c1Send.addEventListener('click', (event) => {
   const receipt = c1Api
     .send(bindingId)
     .then(async (result) => {
-      if (version !== c1Version && !c1ChatGpt.hidden && result?.status === 'denied')
+      if (!c1ChatGpt.hidden && result?.status === 'denied') {
+        if (version === c1Version) clearC1Preview();
         await refreshC1Availability();
+        if (version === c1Version && c1Available) showC1SendStatus(result);
+      }
       return result;
     })
     .catch(() => undefined);
