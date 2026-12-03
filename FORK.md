@@ -103,6 +103,7 @@ The Electron assistant can reject or defer an offered measurement through the pr
 journal. Reopening the assistant from the key result restores eligible proposals with
 selection cleared. Recording a deferred measurement requires a new package confirmation
 linked to that decision. The fork uses the existing desktop host and journal format.
+| 35 | Preserve assistant setup admission to the stock Electron profile during journal startup | `electron/main.ts`; `electron/start-app.ts` | permanent | `electron/assistant-startup-profile.fork.test.cjs` |
 
 ## Upstream change budget
 

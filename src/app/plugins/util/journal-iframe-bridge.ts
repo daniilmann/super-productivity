@@ -239,24 +239,37 @@ export const isBoundIframeCall = (method: unknown): boolean =>
   isPersistenceCall(method) || documentBoundPluginCall.matches(method);
 
 export const handleBoundIframeCall = async (
-  event: MessageEvent,
+  event: MessageEvent<unknown>,
   config: PluginIframeConfig,
   isCurrent: () => boolean,
 ): Promise<void> => {
-  const method: unknown = event.data.method;
+  const data = event.data;
+  if (typeof data !== 'object' || data === null || !('method' in data)) return;
+  const method = data.method;
   if (isPersistenceCall(method)) {
     await handleIframePersistenceCall(event, config, isCurrent);
     return;
   }
   if (documentBoundPluginCall.matches(method)) {
+    if (
+      !('callId' in data) ||
+      (typeof data.callId !== 'string' && typeof data.callId !== 'number') ||
+      ('args' in data && data.args !== undefined && !Array.isArray(data.args))
+    )
+      return;
+    const boundEvent = event as MessageEvent<{
+      method: typeof method;
+      callId: string | number;
+      args?: unknown[];
+    }>;
     try {
-      await documentBoundPluginCall.reply(event, config, isCurrent);
+      await documentBoundPluginCall.reply(boundEvent, config, isCurrent);
     } catch (error) {
       if (isCurrent())
-        (event.source as Window)?.postMessage(
+        (event.source as Window | null)?.postMessage(
           {
             type: PluginIframeMessageType.API_ERROR,
-            callId: event.data.callId,
+            callId: data.callId,
             error: error instanceof Error ? error.message : 'Unknown error',
           },
           '*',

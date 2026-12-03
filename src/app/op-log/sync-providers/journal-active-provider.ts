@@ -21,7 +21,7 @@ export const journalActiveProvider =
     if (
       profile &&
       (provider?.id !== activeId.value ||
-        !profile.canExchangeWith(provider?.id === SyncProviderId.SuperSync))
+        !profile.canExchangeWith(provider.id === SyncProviderId.SuperSync))
     )
       return null;
     return provider;
