@@ -57,6 +57,7 @@ const PLUGIN_API_MEMBERS: Record<keyof PluginAPIInterface, true> = {
   getJournalProfileCapability: true,
   getJournalCaptureState: true,
   getJournalSaveReceipt: true,
+  isJournalReceiptBindingCurrent: true,
   openJournalDraftConnection: true,
   reserveJournalDraftGrant: true,
   consumeJournalDraftGrant: true,

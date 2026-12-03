@@ -39,6 +39,7 @@ interface DocumentConnection {
   document: Document;
   bridgeToken: string;
   documentBinding: string;
+  isReceiptBindingCurrent?: (binding: JournalProfileBindingV1) => boolean;
   consume?: (
     binding: JournalProfileBindingV1,
     grant: JournalDraftGrantV1,
@@ -89,6 +90,8 @@ export const mountJournalIframe = async (
       triggerSync: () => origin.triggerSync(),
     });
     current = { registration, binding: detail.documentBinding };
+    detail.isReceiptBindingCurrent = (binding) =>
+      registration.api.isJournalReceiptBindingCurrent(binding);
     detail.consume = (binding, grant) =>
       registration.api.consumeJournalDraftGrant(binding, grant);
   };
@@ -122,6 +125,8 @@ export const journalIframeMethodsScript = (): string => `
   ...Object.fromEntries(${JSON.stringify(API_METHODS)}.map((method) => [
     method, (...args) => callApi(method, args, true)
   ])),
+  isJournalReceiptBindingCurrent: (binding) =>
+    connection.isReceiptBindingCurrent?.(binding) ?? false,
   consumeJournalDraftGrant: (binding, grant) =>
     connection.consume?.(binding, grant) ?? null,
 `;

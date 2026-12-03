@@ -72,6 +72,8 @@ export interface JournalViewApiV1 {
     binding: JournalProfileBindingV1,
     address: JournalCaptureAddressV1,
   ): Promise<JournalReceiptV1>;
+  /** Recheck the receipt's original binding in the editor before using the receipt. */
+  isJournalReceiptBindingCurrent(binding: JournalProfileBindingV1): boolean;
   openJournalDraftConnection(
     binding: JournalProfileBindingV1,
   ): Promise<JournalDraftConnectionV1 | null>;

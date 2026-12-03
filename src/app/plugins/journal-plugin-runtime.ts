@@ -134,6 +134,13 @@ export class JournalPluginRuntime {
             ? current.capture.getJournalSaveReceipt(current.token, address, respond)
             : this._unknownReceipt(address, respond);
         },
+        isJournalReceiptBindingCurrent: (binding) => {
+          const current = findView(binding);
+          return (
+            current !== undefined &&
+            this._profile?.captureGeneration === current.generation
+          );
+        },
         openJournalDraftConnection: (binding) => drafts.open(binding),
         reserveJournalDraftGrant: (binding, connection, operation) =>
           drafts.reserve(binding, connection, operation),

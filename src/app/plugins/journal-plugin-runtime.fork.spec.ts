@@ -7,6 +7,7 @@ import type {
   JournalProfileBindingV1,
   JournalViewApiV1,
 } from '../../../packages/plugin-api/src/journal-profile';
+import { WEB_JOURNAL_PROFILE } from '../imex/sync/web-journal-profile';
 import { uuidv7 } from '../util/uuid-v7';
 import { JournalPluginRuntime } from './journal-plugin-runtime';
 import { JOURNAL_PLUGIN_ID } from './journal-profile-value';
@@ -39,6 +40,58 @@ const captureRequest = (text: string): JournalCaptureRequestV1 => {
 };
 
 describe('JournalPluginRuntime through the installed editor', () => {
+  it('checks the receipt binding synchronously in the registered editor document', async () => {
+    const editor = await bootJournalEditor();
+    const profile = TestBed.inject(WEB_JOURNAL_PROFILE);
+    const original = await editor.open();
+    let checkReceipt: JournalViewApiV1['isJournalReceiptBindingCurrent'];
+    let binding: JournalProfileBindingV1;
+    try {
+      const originalBinding = await ready(original.api);
+      expect(original.api.isJournalReceiptBindingCurrent(originalBinding)).toBe(true);
+
+      const current = await original.reload();
+      binding = await ready(current.api);
+      checkReceipt = (candidate) => current.api.isJournalReceiptBindingCurrent(candidate);
+      expect(original.api.isJournalReceiptBindingCurrent(originalBinding)).toBe(false);
+      expect(checkReceipt(originalBinding)).toBe(false);
+      expect(checkReceipt(binding)).toBe(true);
+
+      Object.assign(profile, { captureGeneration: 'next-journal-test-generation' });
+      expect(checkReceipt(binding)).toBe(false);
+      binding = await ready(current.api);
+      expect(checkReceipt(binding)).toBe(true);
+
+      Object.assign(profile, {
+        captureGeneration: undefined,
+        pausedDraftGeneration: 'paused-journal-test-generation',
+      });
+      expect(checkReceipt(binding)).toBe(false);
+      const pausedBinding = await ready(current.api);
+      expect(checkReceipt(pausedBinding)).toBe(false);
+
+      Object.assign(profile, { captureGeneration: 'resumed-journal-test-generation' });
+      binding = await ready(current.api);
+      expect(checkReceipt(binding)).toBe(true);
+      Object.assign(profile, {
+        captureGeneration: undefined,
+        pausedDraftGeneration: undefined,
+        isReplacingState: true,
+      });
+      expect(checkReceipt(binding)).toBe(false);
+
+      Object.assign(profile, {
+        captureGeneration: 'replaced-journal-test-generation',
+        isReplacingState: false,
+      });
+      binding = await ready(current.api);
+      expect(checkReceipt(binding)).toBe(true);
+    } finally {
+      original.close();
+    }
+    expect(checkReceipt(binding)).toBe(false);
+  });
+
   it('passes a marked message to the executor and reads its capture and receipt in each opened form', async () => {
     expect(JournalPluginRuntime).toBeDefined();
     const editor = await bootJournalEditor();

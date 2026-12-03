@@ -155,6 +155,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/journal-plugin-{executor,runtime}.ts`, `src/app/plugins/journal-draft-grants.ts`, and
   `src/app/plugins/util/{journal-iframe-bridge,setup-plugin-iframe}.ts` cover editor registration,
   journal messages, capture and receipt routing, and draft transactions.
+  `isJournalReceiptBindingCurrent` rechecks the original receipt binding synchronously through the
+  same-origin document connection.
 - `src/app/plugins/journal-profile-{adapter,capture,reconciliation,storage}.fork.spec.ts`
 - `src/app/plugins/testing/journal-profile-adapter.fixtures.fork.spec.ts` — synthetic journal writes, receipts and transaction aborts for the adapter checks.
 - `src/app/plugins/journal-plugin-{runtime,legacy}.fork.spec.ts` and
