@@ -2,6 +2,7 @@ import { inject, Injectable } from '@angular/core';
 import type { KrHostEnvelope } from '../../../electron/assistant-exchange/kr-host-protocol';
 import type { KrProjectionPreload } from '../../../electron/assistant-exchange/kr-projection-protocol';
 import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
+import { AssistantKrJournalHostService } from './assistant-kr-journal-host.service';
 import { createKrEvidenceHost } from './assistant-kr-evidence-host';
 import { bindKrSessionAuthority } from './assistant-kr-session-authority';
 import { AssistantKrReadbackService } from './assistant-kr-readback.service';
@@ -21,6 +22,7 @@ interface DisplayRead {
 @Injectable({ providedIn: 'root' })
 export class AssistantKrDisplayHost {
   private readonly _reader = inject(AssistantKrAuthenticatedReadService);
+  private readonly _journal = inject(AssistantKrJournalHostService);
   private readonly _readback = inject(AssistantKrReadbackService);
   private _opening?: string;
   private _revision = 0;
@@ -89,6 +91,13 @@ export class AssistantKrDisplayHost {
         return read.evidence.observe(isLive);
       case 'checkObservation':
         return read.evidence.check(command.observationId, isLive);
+      case 'readDecision':
+        return this._journal.readDecision(
+          read.line,
+          read.authority,
+          command.expected,
+          isLive,
+        );
       case 'confirmRead':
         return this._readback.confirmDisplay(
           command.attemptId,

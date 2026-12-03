@@ -1,4 +1,5 @@
 import { extractEntityFromPayload } from '@sp/sync-core';
+import type { Action } from '@ngrx/store';
 import {
   ActionType,
   isMultiEntityPayload,
@@ -15,6 +16,16 @@ import type {
   AssistantAttemptRecovery,
   AssistantOperationRef,
 } from './assistant-journal.types';
+
+// Keep the reservation on the local action instance and out of the replay payload.
+const decisionOperationIds = new WeakMap<Action, string>();
+
+export const reserveKrDecisionOperationId = (action: Action, opId: string): void => {
+  decisionOperationIds.set(action, opId);
+};
+
+export const getKrDecisionOperationId = (action: Action): string | undefined =>
+  decisionOperationIds.get(action);
 
 const matchesPluginWrite = (
   op: Operation,

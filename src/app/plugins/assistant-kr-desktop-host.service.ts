@@ -1,5 +1,4 @@
 import { inject, Injectable } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
 import type { KrRecord } from '../../../electron/assistant-exchange/kr-document';
 import type {
@@ -12,17 +11,16 @@ import type {
   KrHostStatus,
   KrTarget,
 } from '../../../electron/assistant-exchange/kr-host-protocol';
-import { DataInitStateService } from '../core/data-init/data-init-state.service';
-import { OperationCaptureService } from '../op-log/capture/operation-capture.service';
-import { HydrationStateService } from '../op-log/apply/hydration-state.service';
-import type { AssistantAttemptPlan } from '../op-log/persistence/assistant-journal.types';
+import type {
+  AssistantAttemptPlan,
+  AssistantAttemptStatus,
+} from '../op-log/persistence/assistant-journal.types';
 import { CURRENT_SCHEMA_VERSION } from '../op-log/persistence/schema-migration.service';
-import { ImmediateUploadService } from '../op-log/sync/immediate-upload.service';
-import { OperationWriteFlushService } from '../op-log/sync/operation-write-flush.service';
 import { AssistantCommitHostService } from './assistant-commit-host.service';
 import { AssistantKrDisplayHost } from './assistant-kr-display-host';
 import { checkKrPairing, createKrEvidenceHost } from './assistant-kr-evidence-host';
 import { AssistantKrAuthenticatedReadService } from './assistant-kr-authenticated-read.service';
+import { AssistantKrJournalHostService } from './assistant-kr-journal-host.service';
 import { AssistantKrLinkProofService } from './assistant-kr-link-proof.service';
 import { AssistantKrReadbackService } from './assistant-kr-readback.service';
 import type {
@@ -30,15 +28,16 @@ import type {
   Admission,
   DesktopSession,
 } from './assistant-kr-desktop-session';
-import { bindKrSessionAuthority } from './assistant-kr-session-authority';
+import {
+  bindKrSessionAuthority,
+  createKrWriteAuthority,
+} from './assistant-kr-session-authority';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
-import { upsertPluginUserData } from './store/plugin.actions';
 import { selectPluginUserDataFeatureState } from './store/plugin-user-data.reducer';
 
 import {
+  isLegacyKrAppend,
   localOperation,
-  prepareKrJournalAppend,
-  readExactKrProjection,
   readKrJournal,
   readKrSnapshot,
 } from './assistant-kr-journal-projection';
@@ -49,24 +48,15 @@ const PREFIX = 'sp-telos:';
 
 @Injectable({ providedIn: 'root' })
 export class AssistantKrDesktopHostService {
+  private readonly _journal = inject(AssistantKrJournalHostService);
   private readonly _display = inject(AssistantKrDisplayHost);
   private readonly _store = inject(Store);
-  private readonly _write = inject(OperationWriteFlushService);
   private readonly _ordinary = inject(PluginUserPersistenceService);
   private readonly _commit = inject(AssistantCommitHostService);
   private readonly _proof = inject(AssistantKrLinkProofService);
   private readonly _reader = inject(AssistantKrAuthenticatedReadService);
   private readonly _readback = inject(AssistantKrReadbackService);
-  private readonly _capture = inject(OperationCaptureService);
-  private readonly _hydration = inject(HydrationStateService);
-  private readonly _upload = inject(ImmediateUploadService);
   private readonly _entities = this._store.selectSignal(selectPluginUserDataFeatureState);
-  private readonly _ready = toSignal(
-    inject(DataInitStateService).isAllDataLoadedInitially$,
-    {
-      initialValue: false,
-    },
-  );
   private _session?: DesktopSession;
   private _opening?: string;
 
@@ -107,62 +97,74 @@ export class AssistantKrDesktopHostService {
       case 'checkObservation':
         return session.evidence.check(command.observationId, isLive);
       case 'snapshot':
-        return this._canRead()
+        return this._journal.canRead()
           ? readKrSnapshot(
               command.krRef,
-              (key) => this._raw(key),
-              (exact) => isLive() && this._matches(exact),
+              (key) => this._journal.raw(key),
+              (exact) => isLive() && this._journal.matches(exact),
             )
           : undefined;
       case 'journal': {
-        if (!this._canRead()) return undefined;
+        if (!this._journal.canRead()) return undefined;
         const entities = this._entities();
         return readKrJournal(
           command.proposalId,
           (key) => entities.find(({ id }) => id === PREFIX + key)?.data,
-          (exact) => isLive() && this._matches(exact),
+          (exact) => isLive() && this._journal.matches(exact),
         );
       }
       case 'recoveryCandidates':
         return session.recovery.candidates(
           command.krRef,
-          () => isLive() && this._canRead(),
+          () => isLive() && this._journal.canRead(),
         );
       case 'recover':
-        return session.recovery.recover(command, () => isLive() && this._canRead());
+        return session.recovery.recover(
+          command,
+          () => isLive() && this._journal.canRead(),
+        );
+      case 'authorizeKrWrite':
+        return session.write.authorize(command.scope);
+      case 'revokeKrWrite':
+        return session.write.revoke(command.scope);
       case 'append':
-        return this._append(session, command.append, isLive);
-      case 'links':
+        return this._appendLegacy(session, command.append, isLive);
+      case 'appendDecision': {
+        const { expected, scope } = command;
+        const canWrite = (): boolean =>
+          isLive() && session.write.permitsScoped(expected.target.krRef, scope);
+        return this._journal.appendDecision(
+          session.line,
+          session.authority,
+          expected,
+          canWrite,
+          isLive,
+        );
+      }
+      case 'readDecision':
+        return this._journal.readDecision(
+          session.line,
+          session.authority,
+          command.expected,
+          isLive,
+        );
+      case 'links': {
+        const { offered, decision, target, scope } = command;
+        const permitsWrite = (): boolean => session.write.permits(target.krRef, scope);
         return this._links(
           session,
           deadline,
-          command.offered,
-          command.decision,
-          command.target,
+          offered,
+          decision,
+          target,
           isLive,
+          permitsWrite,
         );
+      }
       case 'begin':
         return this._begin(session, command.proofId, command.plan, isLive);
-      case 'commit': {
-        const attempt = session.attempts.get(command.attemptId);
-        if (!attempt) return this._commit.status(command.attemptId, session.line);
-        session.attempts.delete(command.attemptId);
-        const fact = localOperation(command.pair.fact);
-        const outcome = localOperation(command.pair.outcome);
-        if (!fact || !outcome || !(await attempt.admission.evidence.refreshHead()))
-          return this._refuse(attempt);
-        return this._commit.commit(attempt.owner, {
-          pair: { fact, outcome },
-          prepareEvidence: attempt.admission.evidence.prepareLocalCheck,
-          recheck: () =>
-            this._admissible(attempt.admission, isLive) &&
-            ![fact, outcome].some(({ entityId }) =>
-              this._ordinary.hasPendingWrite(entityId),
-            )
-              ? 'admitted'
-              : 'refused',
-        });
-      }
+      case 'commit':
+        return this._commitAttempt(session, command, isLive);
       case 'refuse': {
         const attempt = session.attempts.get(command.attemptId);
         if (!attempt) return this._commit.status(command.attemptId, session.line);
@@ -174,8 +176,8 @@ export class AssistantKrDesktopHostService {
           command.attemptId,
           session.line,
           isLive,
-          (exact) => this._matches(exact),
-          (key) => this._raw(key),
+          (exact) => this._journal.matches(exact),
+          (key) => this._journal.raw(key),
           session.authority,
           publishStatus,
         );
@@ -202,6 +204,7 @@ export class AssistantKrDesktopHostService {
       id: documentId,
       line,
       ...binding,
+      write: createKrWriteAuthority(),
       evidence: createKrEvidenceHost(
         this._reader,
         line,
@@ -232,6 +235,43 @@ export class AssistantKrDesktopHostService {
     previous?.proofs.clear();
   }
 
+  private async _commitAttempt(
+    session: DesktopSession,
+    command: KrHostOperations['commit'][0],
+    isLive: () => boolean,
+  ): Promise<AssistantAttemptStatus> {
+    const attempt = session.attempts.get(command.attemptId);
+    if (!attempt) return this._commit.status(command.attemptId, session.line);
+    session.attempts.delete(command.attemptId);
+    const fact = localOperation(command.pair.fact);
+    const outcome = localOperation(command.pair.outcome);
+    if (!fact || !outcome || !(await attempt.admission.evidence.refreshHead()))
+      return this._refuse(attempt);
+    return this._commit.commit(attempt.owner, {
+      pair: { fact, outcome },
+      prepareEvidence: attempt.admission.evidence.prepareLocalCheck,
+      recheck: () =>
+        this._admissible(attempt.admission, isLive) &&
+        ![fact, outcome].some(({ entityId }) => this._ordinary.hasPendingWrite(entityId))
+          ? 'admitted'
+          : 'refused',
+    });
+  }
+
+  private async _appendLegacy(
+    session: DesktopSession,
+    append: KrAppend,
+    isLive: () => boolean,
+  ): Promise<boolean> {
+    const canWrite = (): boolean =>
+      isLive() && session.write.permits(append.target?.krRef, append.scope);
+    return (
+      isLegacyKrAppend(append) &&
+      (await this._journal.append(session.line, session.authority, append, canWrite)) &&
+      isLive()
+    );
+  }
+
   private _refuse({
     plan,
   }: ActiveAttempt): ReturnType<AssistantCommitHostService['recordRefusal']> {
@@ -242,49 +282,6 @@ export class AssistantKrDesktopHostService {
     );
   }
 
-  private _canRead(): boolean {
-    return (
-      this._ready() &&
-      !this._hydration.isInSyncWindow() &&
-      !this._capture.hasUnrecoveredPersistFailure()
-    );
-  }
-
-  private _raw(key: string): string | undefined {
-    return this._entities().find(({ id }) => id === PREFIX + key)?.data;
-  }
-
-  private async _append(
-    session: DesktopSession,
-    append: KrAppend,
-    isLive: () => boolean,
-  ): Promise<boolean> {
-    const { insert, parents, target } = append;
-    const before = this._raw(insert.key);
-    const wrapper = await prepareKrJournalAppend(append, before);
-    if (wrapper === undefined || !isLive()) return false;
-    const exact = await this._exact(target, parents);
-    if (!exact) return false;
-    const admitted = await this._reader.admit(session.line, isLive, session.authority);
-    if (!admitted) return false;
-    const written = await this._write.flushThenRunExclusive(() => {
-      const expected = new Map(exact).set(insert.key, before);
-      if (!admitted() || !this._matches(expected)) return Promise.resolve(false);
-      if (before === undefined) {
-        this._store.dispatch(
-          upsertPluginUserData({
-            pluginUserData: { id: PREFIX + insert.key, data: wrapper },
-          }),
-        );
-      }
-      return Promise.resolve(true);
-    });
-    if (!written) return false;
-    await this._write.flushPendingWrites();
-    this._upload.trigger();
-    return isLive() && this._canRead() && this._raw(insert.key) === wrapper;
-  }
-
   private async _links(
     session: DesktopSession,
     deadline: number,
@@ -292,8 +289,10 @@ export class AssistantKrDesktopHostService {
     decision: KrRecord,
     target: KrTarget,
     isLive: () => boolean,
+    permitsWrite: () => boolean,
   ): Promise<KrLinks | undefined> {
-    const exact = await this._exact(target, [offered, decision]);
+    if (!permitsWrite()) return undefined;
+    const exact = await this._journal.exact(target, [offered, decision]);
     const offeredWrapper = exact?.get(offered.key);
     const decisionWrapper = exact?.get(decision.key);
     if (
@@ -316,17 +315,18 @@ export class AssistantKrDesktopHostService {
     const offeredProof = evidence?.links.at(0);
     const decisionProof = evidence?.links.at(1);
     if (
+      !permitsWrite() ||
       !evidence?.isCurrent() ||
       !offeredProof ||
       !decisionProof ||
-      !this._matches(exact)
+      !this._journal.matches(exact)
     )
       return undefined;
     for (const [id, proof] of session.proofs) {
       if (Date.now() >= proof.deadline) session.proofs.delete(id);
     }
     const proofId = crypto.randomUUID();
-    session.proofs.set(proofId, { deadline, exact, evidence });
+    session.proofs.set(proofId, { deadline, exact, evidence, permitsWrite });
     return {
       proofId,
       clientId: evidence.clientId,
@@ -346,7 +346,7 @@ export class AssistantKrDesktopHostService {
     session.proofs.delete(proofId);
     const { lineId, profileId, generation } = session.line;
     if (
-      !admission ||
+      !admission?.permitsWrite() ||
       plan.lineId !== lineId ||
       plan.profileId !== profileId ||
       plan.generation !== generation ||
@@ -382,35 +382,21 @@ export class AssistantKrDesktopHostService {
     });
     if (result.state !== 'begin') return result;
     const attempt = { admission, plan, owner: result.owner };
-    if (!isLive()) return this._refuse(attempt);
+    if (!isLive() || !admission.permitsWrite()) return this._refuse(attempt);
     session.attempts.set(result.attemptId, attempt);
     return { state: 'begin', attemptId: result.attemptId };
   }
 
-  private async _exact(
-    target: KrTarget | undefined,
-    records: readonly KrRecord[],
-  ): Promise<ReadonlyMap<string, string | undefined> | undefined> {
-    const exact = await readExactKrProjection(target, records, (key) => this._raw(key));
-    return exact && this._matches(exact) ? exact : undefined;
-  }
-
-  private _matches(exact: ReadonlyMap<string, string | undefined>): boolean {
-    return (
-      this._canRead() &&
-      Array.from(exact).every(
-        ([key, raw]) =>
-          !this._ordinary.hasPendingWrite(PREFIX + key) && this._raw(key) === raw,
-      )
-    );
-  }
-
   private _admissible(
-    { deadline, exact, evidence }: Admission,
+    { deadline, exact, evidence, permitsWrite }: Admission,
     isLive: () => boolean,
   ): boolean {
     return (
-      Date.now() < deadline && isLive() && evidence.isCurrent() && this._matches(exact)
+      Date.now() < deadline &&
+      isLive() &&
+      permitsWrite() &&
+      evidence.isCurrent() &&
+      this._journal.matches(exact)
     );
   }
 }

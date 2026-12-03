@@ -39,11 +39,29 @@ export interface KrTarget {
   readonly snapshot: AssistantMeasurementSnapshot;
 }
 
+/** Selection generation within one owner-bound host document. */
+export interface KrWriteScope {
+  readonly krRef: string;
+  readonly selectionGeneration: number;
+}
+
 export interface KrAppend {
   readonly insert: KrRecord;
   readonly parents: readonly KrRecord[];
   readonly target?: KrTarget;
+  readonly scope?: KrWriteScope;
 }
+
+/** The prepared decision's v7 version also identifies its local operation. */
+export interface KrDecisionExpectation {
+  readonly proposalId: string;
+  readonly target: KrTarget;
+  readonly offered: KrRecord;
+  readonly decision: KrRecord;
+  readonly previousDecision?: KrRecord;
+}
+
+export type KrDecisionResult = 'rejected' | 'deferred' | 'unknown';
 
 type KrWireOperation = Omit<AssistantPreparedPair['fact'], 'actionType' | 'opType'> & {
   actionType: `${AssistantPreparedPair['fact']['actionType']}`;
@@ -104,7 +122,17 @@ export interface KrHostOperations {
     readonly AssistantAttemptStatus[],
   ];
   append: [{ append: KrAppend }, boolean];
-  links: [{ offered: KrRecord; decision: KrRecord; target: KrTarget }, KrLinks];
+  authorizeKrWrite: [{ scope: KrWriteScope }, boolean];
+  revokeKrWrite: [{ scope: KrWriteScope }, boolean];
+  appendDecision: [
+    { scope: KrWriteScope; expected: KrDecisionExpectation },
+    KrDecisionResult,
+  ];
+  readDecision: [{ expected: KrDecisionExpectation }, KrDecisionResult];
+  links: [
+    { offered: KrRecord; decision: KrRecord; target: KrTarget; scope?: KrWriteScope },
+    KrLinks,
+  ];
   begin: [{ plan: AssistantAttemptPlan; proofId: string }, KrHostBegin];
   commit: [{ attemptId: string; pair: KrWirePair }, AssistantAttemptStatus];
   refuse: [{ attemptId: string }, AssistantAttemptStatus];

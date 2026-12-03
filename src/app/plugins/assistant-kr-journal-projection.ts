@@ -1,6 +1,8 @@
 import type { AssistantMeasurementSnapshot } from '../../../electron/assistant-exchange/measurement-package';
 import type {
   KrAppend,
+  KrDecisionExpectation,
+  KrDecisionResult,
   KrTarget,
   KrWirePair,
 } from '../../../electron/assistant-exchange/kr-host-protocol';
@@ -25,6 +27,123 @@ export const isJournalKey = (key: string): boolean =>
   [OFFERED, DECISION].some(
     (prefix) => key.startsWith(prefix) && isUuid(key.slice(prefix.length)),
   );
+
+const readBoundedRecord = (record: KrRecord): Record<string, unknown> | undefined => {
+  if (new Blob([record.value]).size > MAX_PLUGIN_DATA_SIZE) return undefined;
+  try {
+    const body: unknown = JSON.parse(record.value);
+    if (body && typeof body === 'object' && !Array.isArray(body))
+      return body as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+};
+
+export const isLegacyKrAppend = ({ insert }: KrAppend): boolean => {
+  const body = readBoundedRecord(insert);
+  return insert.key.startsWith(OFFERED)
+    ? body?.['kind'] === 'offered'
+    : insert.key.startsWith(DECISION) &&
+        body?.['kind'] === 'decision' &&
+        body['status'] === 'approved';
+};
+
+const isUuidValue = (value: unknown): value is string =>
+  typeof value === 'string' && isUuid(value);
+
+const previousDecisionMatches = (
+  previous: KrRecord,
+  offeredVer: string,
+  proposalId: string,
+  lineId: string,
+  previousVer: string,
+): boolean => {
+  const body = readBoundedRecord(previous);
+  const preceding = body?.['previousDecisionVer'];
+  return (
+    body?.['kind'] === 'decision' &&
+    body['v'] === 2 &&
+    body['lineId'] === lineId &&
+    body['proposalId'] === proposalId &&
+    body['offeredVer'] === offeredVer &&
+    body['status'] === 'deferred' &&
+    body['ver'] === previousVer &&
+    (preceding === undefined || isUuidValue(preceding)) &&
+    previous.key === DECISION + (preceding ?? proposalId)
+  );
+};
+
+const offeredVersion = (
+  { proposalId, target, offered }: KrDecisionExpectation,
+  lineId: string,
+): string | undefined => {
+  const offer = readBoundedRecord(offered);
+  const ver = offer?.['ver'];
+  return isUuid(proposalId) &&
+    offered.key === OFFERED + proposalId &&
+    offer?.['kind'] === 'offered' &&
+    offer['v'] === 2 &&
+    offer['proposalId'] === proposalId &&
+    offer['lineId'] === lineId &&
+    offer['krRef'] === target.krRef &&
+    isKrKey(target.krRef) &&
+    isUuidValue(ver)
+    ? ver
+    : undefined;
+};
+
+export const prepareKrDecisionExpectation = (
+  expected: KrDecisionExpectation,
+  lineId: string,
+):
+  | { append: KrAppend; opId: string; status: Exclude<KrDecisionResult, 'unknown'> }
+  | undefined => {
+  const { proposalId, target, offered, decision, previousDecision } = expected;
+  const offeredVer = offeredVersion(expected, lineId);
+  const body = readBoundedRecord(decision);
+  const opId = body?.['ver'];
+  const status = body?.['status'];
+  const previousVer = body?.['previousDecisionVer'];
+  if (
+    !offeredVer ||
+    body?.['kind'] !== 'decision' ||
+    body['v'] !== 2 ||
+    body['proposalId'] !== proposalId ||
+    body['lineId'] !== lineId ||
+    body['offeredVer'] !== offeredVer ||
+    !Number.isSafeInteger(body['at']) ||
+    Object.hasOwn(body, 'approvedValue') ||
+    !isUuidValue(opId) ||
+    opId[14] !== '7' ||
+    (status !== 'rejected' && status !== 'deferred')
+  )
+    return undefined;
+  if (previousDecision) {
+    if (
+      status !== 'rejected' ||
+      !isUuidValue(previousVer) ||
+      !previousDecisionMatches(
+        previousDecision,
+        offeredVer,
+        proposalId,
+        lineId,
+        previousVer,
+      )
+    )
+      return undefined;
+  } else if (previousVer !== undefined) return undefined;
+  if (decision.key !== DECISION + (previousVer ?? proposalId)) return undefined;
+  return {
+    append: {
+      insert: decision,
+      parents: previousDecision ? [offered, previousDecision] : [offered],
+      target,
+    },
+    opId,
+    status,
+  };
+};
 
 export const readJournalHead = (
   bytes: string,
