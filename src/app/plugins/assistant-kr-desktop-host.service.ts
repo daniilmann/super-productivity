@@ -71,10 +71,10 @@ export class AssistantKrDesktopHostService {
   private _opening?: string;
 
   connect(): void {
-    const { plannerAssistantKrHost } = window as Window & {
-      plannerAssistantKrHost?: KrHostPreload;
-    };
-    plannerAssistantKrHost?.connect((request, publishStatus) =>
+    const host = (window as { plannerAssistantKrHost?: KrHostPreload })
+      .plannerAssistantKrHost;
+    if (host?.capture) this._reader.connectCapture(host.capture);
+    host?.connect((request, publishStatus) =>
       this._display.handles(request)
         ? this._display.receive(request)
         : this._receive(request, publishStatus),

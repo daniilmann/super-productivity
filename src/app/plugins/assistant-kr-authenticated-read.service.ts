@@ -14,6 +14,7 @@ import {
 } from 'rxjs';
 import { SUPER_SYNC_DEFAULT_BASE_URL } from '@sp/sync-providers/super-sync';
 import type { KrLine } from '../../../electron/assistant-exchange/kr-host-protocol';
+import type { KrCapturePreload } from '../../../electron/assistant-exchange/kr-capture-protocol';
 import { ClientIdService } from '../core/util/client-id.service';
 import { DataInitStateService } from '../core/data-init/data-init-state.service';
 import { HydrationStateService } from '../op-log/apply/hydration-state.service';
@@ -32,11 +33,13 @@ import type { SuperSyncPrivateCfg } from '../op-log/sync-providers/super-sync/su
 import { WrappedProviderService } from '../op-log/sync-providers/wrapped-provider.service';
 import { OperationEncryptionService } from '../op-log/sync/operation-encryption.service';
 import {
+  hasExactKrHead,
   hasSameKrHead,
   readAuthenticatedKrHistory,
   readKrGenesis,
 } from './assistant-kr-authenticated-reader';
-import type { KrOwnPageCheck } from './assistant-kr-authenticated-reader';
+import { connectKrCapture } from './assistant-kr-capture-background';
+import type { KrCapturePage, KrOwnPageCheck } from './assistant-kr-authenticated-reader';
 import type { PluginUserDataState } from './plugin-persistence.model';
 import { krReadbackLine, sameKrReadbackLine } from './assistant-kr-readback-format';
 import type {
@@ -108,6 +111,65 @@ export class AssistantKrAuthenticatedReadService {
     shareReplay({ bufferSize: 1, refCount: true }),
   );
   private readonly _stock = toSignal(this._stockChanges, { initialValue: [] });
+
+  connectCapture(port: KrCapturePreload): void {
+    connectKrCapture(port, {
+      watch: (wake, invalidate, reset) => {
+        let active = this._providers.getActiveProvider();
+        const cursorChanged = (): void => {
+          invalidate(true);
+        };
+        let stopCursor = active && watchSuperSyncCursor(active, cursorChanged);
+        const refreshCursor = (): void => {
+          const provider = this._providers.getActiveProvider();
+          if (provider === active) return;
+          stopCursor?.();
+          active = provider;
+          stopCursor = active && watchSuperSyncCursor(active, cursorChanged);
+        };
+        merge(this._providers.epochChanges$, this._client.cacheCleared$).subscribe(() => {
+          refreshCursor();
+          reset();
+        });
+        combineLatest([
+          this._initialData,
+          this._hydration.isInSyncWindow$,
+          this._providers.isProviderReady$,
+          this._providers.syncStatus$.pipe(distinctUntilChanged()),
+        ]).subscribe(([ready, hydrating, providerReady, status]) => {
+          refreshCursor();
+          if (ready && !hydrating && providerReady && status !== 'SYNCING') wake();
+          else invalidate();
+        });
+      },
+      ready: () => this._stockReady() && !this._capture.hasUnrecoveredPersistFailure(),
+      client: () => this._client.loadCommittedClientId(),
+      read: (scope, isCurrent, authority, page) =>
+        this._read(scope, isCurrent, authority, undefined, page),
+      confirm: async (scope, head, isLive, authority) => {
+        try {
+          const active = this._providers.getActiveProvider();
+          const access = await this._access(scope, isLive, authority);
+          if (
+            !active ||
+            !access ||
+            (await access.provider.getLastServerSeq()) !== head.serverSeq
+          )
+            return false;
+          const pinned = pinSuperSyncCursor(active, head.serverSeq);
+          return (
+            !!pinned &&
+            access.isCurrent() &&
+            (await hasExactKrHead(access.provider, head)) &&
+            pinned() &&
+            access.isCurrent()
+          );
+        } catch {
+          return false;
+        }
+      },
+    });
+  }
 
   watchDisplaySource(invalidate: () => void): { isCurrent(): boolean; close(): void } {
     let current = true;
@@ -228,6 +290,7 @@ export class AssistantKrAuthenticatedReadService {
     isLive: () => boolean,
     authorityPort: KrReadAuthorityPort,
     checkOwnPage?: KrOwnPageCheck,
+    capturePage?: KrCapturePage,
   ): Promise<KrHostObservation | undefined> {
     const active = this._providers.getActiveProvider();
     const stock = this._stock();
@@ -263,13 +326,20 @@ export class AssistantKrAuthenticatedReadService {
           decrypt,
         },
         checkOwnPage,
+        capturePage,
       );
       if (!readback || !isCurrent()) return undefined;
       const current = await readKrStockValues(stock);
+      const expected = capturePage && readback.operations.at(-1);
       const refreshHead = async (): Promise<boolean> => {
         if (!isCurrent()) return false;
         try {
-          if (await hasSameKrHead(provider, applied)) return isCurrent();
+          if (
+            await (expected
+              ? hasExactKrHead(provider, expected)
+              : hasSameKrHead(provider, applied))
+          )
+            return isCurrent();
         } catch {
           // A failed observation ends this lifetime.
         }

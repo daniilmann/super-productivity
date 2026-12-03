@@ -9,6 +9,8 @@ import {
   createMacKrAttestation,
   createMacKrProfilePresence,
 } from './mac-keychain';
+import { installKrCapture } from './kr-capture-main';
+import { createKrCaptureStore, KR_CAPTURE_DIRECTORY } from './kr-capture-store';
 import { createKrOwnerProfile } from './kr-profile';
 import type { KrProfilePresencePort } from './kr-profile';
 import { verifyAssistantPluginArchive } from './plugin-archive';
@@ -29,6 +31,7 @@ export const createPackagedAssistantPluginEntry = (
   const ownerProfile = presence && createKrOwnerProfile(presence);
   const source = profile ?? ownerProfile;
   let ports: AssistantPluginPorts | undefined;
+  const capture = createKrCaptureStore(join(stockUserData, KR_CAPTURE_DIRECTORY));
   if (source) {
     registerAssistantPluginScheme();
     const runtime = transport && createMacAssistantRuntime(transport);
@@ -53,9 +56,12 @@ export const createPackagedAssistantPluginEntry = (
     };
   }
   return (parent) => {
-    installAssistantPluginEntry(
-      parent,
-      ownerProfile && app.getPath('userData') !== stockUserData ? undefined : ports,
-    );
+    const admitted =
+      ownerProfile && app.getPath('userData') !== stockUserData ? undefined : ports;
+    installAssistantPluginEntry(parent, admitted);
+    if (admitted?.stockPage && ownerProfile)
+      installKrCapture(parent, admitted.stockPage, ownerProfile, capture, () => {
+        ownerProfile.refresh();
+      });
   };
 };

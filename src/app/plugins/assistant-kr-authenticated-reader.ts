@@ -1,3 +1,8 @@
+import type { KrCapturedWire } from '../../../electron/assistant-exchange/kr-capture-protocol';
+import {
+  KR_CAPTURE_MAX_BYTES,
+  KR_CAPTURE_MAX_ROWS,
+} from '../../../electron/assistant-exchange/kr-capture-protocol';
 import { isFullStateOpType } from '../op-log/core/operation.types';
 import type {
   OperationSyncCapable,
@@ -5,9 +10,16 @@ import type {
 } from '../op-log/sync-providers/provider.interface';
 import { isKrInitialImport, readPositionedKrOps } from './assistant-kr-contiguous-read';
 import { isUuid } from './assistant-kr-journal-projection';
-import { krWirePosition, verifyKrInitialStock } from './assistant-kr-readback-format';
+import {
+  canonicalKrWire,
+  digestKrText,
+  krWirePosition,
+  verifyKrInitialStock,
+  sameKrPosition,
+} from './assistant-kr-readback-format';
 import type {
   KrInitialStock,
+  KrPosition,
   KrReadbackLine,
   KrServerOperation,
   KrServerReadback,
@@ -67,6 +79,11 @@ export interface KrOwnPageCheck {
   ): boolean;
 }
 
+export type KrCapturePage = (
+  wire: readonly KrCapturedWire[],
+  operations: readonly KrServerOperation[],
+) => Promise<boolean>;
+
 export const readAuthenticatedKrHistory = async (
   provider: Download,
   context: {
@@ -77,11 +94,14 @@ export const readAuthenticatedKrHistory = async (
     decrypt(ops: SyncOperation[]): Promise<SyncOperation[]>;
   },
   checkOwnPage?: KrOwnPageCheck,
+  capturePage?: KrCapturePage,
 ): Promise<KrServerReadback | undefined> => {
   const { applied, initial, line } = context;
   if (!Number.isSafeInteger(applied) || applied < 1) return undefined;
   try {
     let initialSeen = false;
+    let capturedBytes = 0;
+    const encoder = new TextEncoder();
     const operations: KrServerOperation[] = [];
     const head = await readPositionedKrOps(provider, context.isCurrent, async (wire) => {
       if (
@@ -96,14 +116,39 @@ export const readAuthenticatedKrHistory = async (
       )
         return false;
 
-      const positions = await Promise.all(wire.map(krWirePosition));
+      const captured: KrCapturedWire[] = [];
+      if (capturePage) {
+        for (const { op, serverSeq } of wire) {
+          const canonical = canonicalKrWire(op);
+          capturedBytes += encoder.encode(canonical).byteLength;
+          if (capturedBytes > KR_CAPTURE_MAX_BYTES || serverSeq > KR_CAPTURE_MAX_ROWS)
+            return false;
+          captured.push({
+            position: {
+              serverSeq,
+              opId: op.id,
+              wireDigest: await digestKrText(canonical),
+            },
+            clientId: op.clientId,
+            wire: canonical,
+          });
+        }
+      }
+      const positions = capturePage
+        ? captured.map(({ position }) => position)
+        : await Promise.all(wire.map(krWirePosition));
       if (!context.isCurrent()) return false;
       const decoded = await context.decrypt(wire.map(({ op }) => op));
       if (!context.isCurrent() || decoded.length !== positions.length) return false;
       const page: KrServerOperation[] = [];
       for (const [index, op] of decoded.entries()) {
         const position = positions[index];
-        if (op.id !== position.opId || op.isPayloadEncrypted !== false) return false;
+        if (
+          op.id !== position.opId ||
+          op.isPayloadEncrypted !== false ||
+          (capturePage && op.clientId !== captured[index].clientId)
+        )
+          return false;
         if (isFullStateOpType(op.opType)) {
           const values = await readKrStockValues(initialPluginData(op.payload));
           if (!(await verifyKrInitialStock(initial, line, position, values)))
@@ -136,6 +181,8 @@ export const readAuthenticatedKrHistory = async (
         }
         if (!checkOwnPage.verify(page, own)) return false;
       }
+      if (capturePage && (!(await capturePage(captured, page)) || !context.isCurrent()))
+        return false;
       for (const operation of page) operations.push(operation);
       return true;
     });
@@ -158,5 +205,24 @@ export const hasSameKrHead = async (
     page.snapshotVectorClock === undefined &&
     !page.hasMore &&
     page.ops.length === 0
+  );
+};
+
+export const hasExactKrHead = async (
+  provider: Download,
+  expected: KrPosition,
+): Promise<boolean> => {
+  const { serverSeq } = expected;
+  const page = await provider.downloadOps(serverSeq - 1, undefined, 1);
+  const row = page.ops.at(0);
+  return (
+    !!row &&
+    page.ops.length === 1 &&
+    page.latestSeq === serverSeq &&
+    !page.gapDetected &&
+    !page.hasMore &&
+    (page.snapshotVectorClock === undefined ||
+      (serverSeq === 1 && isKrInitialImport(row.op))) &&
+    sameKrPosition(await krWirePosition(row), expected)
   );
 };

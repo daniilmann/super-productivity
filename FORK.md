@@ -80,6 +80,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 17 | Observe the applied cursor in the Angular SuperSync storage binding for protected KR readback | `src/app/op-log/sync-providers/super-sync/super-sync.ts` | permanent | cursor reset and advance during the host's local recheck |
 | 18 | Offer the original SP Telos ZIP from the ordinary desktop upload to the pin verifier in Main | `src/app/plugins/plugin.service.ts`; `electron/preload.ts` | permanent | exact ZIP, cancelled selection and invalid replacement through desktop IPC |
 | 19 | Mount isolated KR blocks alongside Telos manual rows and revoke them on source or admission changes | `packages/plugin-api/src/types.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/plugin-data-reader.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts`; `src/app/core/util/client-id.service.ts` | permanent | desktop display, local source revocation and strict type checks |
+| 20 | Keep the private KR capture binding out of the generic Electron listener | `electron/preload.ts` | permanent | main-frame IPC and fork type checks |
 
 ## Upstream change budget
 
@@ -278,8 +279,15 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   frame-bound KR host session. Angular checks the authenticated position 1 before
   appending to the proposal journal. The originating receipt check uses the same
   document-scoped authority for the full history. `bindKrLiveCut` maps SQL coordinates to the
-  authenticated live cut and observed head. `KrOperatorTailPort` specifies the separate
-  authorized native tail reader for B6. B3/B6 supply its verified capture or archive.
+  authenticated cut and observed head.
+- `assistant-kr-capture-{background,descriptors}.ts` and
+  `electron/assistant-exchange/kr-{capture-*,live-cut,operator-tail}.ts` publish an
+  independent local capture from the ordinary desktop main frame. Applied-cursor,
+  sync completion and admission changes wake one serialized reader. Main stages verified
+  pages, compares the physical protected stock and retains the exact line minimum across
+  restarts and registry changes. Only a complete and current capture is selected.
+  The private operator reader binds SQL coordinates and streams the exact interval
+  after the cut. The archive and the reader contract are described below.
   The Angular specs cover stock pagination, exact canonical bytes, independent
   stock commitments, protected effects and refusal at unsupported boundaries.
 - `src/app/plugins/assistant-kr-journal-projection.ts` — exact Telos journal and persisted value reading.
@@ -294,6 +302,48 @@ Upstream composite actions in `.github/actions/` are reused as they are.
 
 Android Lint runs against `fork/android-lint-baseline.xml`, taken on the pinned upstream tag and applied by
 the Gradle init script `fork/android-lint.init.gradle` (no change to `build.gradle`). New error-level issues fail the gate.
+
+## Local KR capture
+
+The trusted desktop installation owns `<stock userData>/assistant-kr-capture-v1`
+with directory mode 0700 and file mode 0600. A pinned local adapter can read it
+with the application closed. Its expected identity comes from the independently
+admitted profile and registry. The adapter checks the exact `scope` (lineId,
+httpsOrigin, accountId, profileId, generation), `registryRevision`, SHA-256
+`registryDigest` of the canonical public registry, and `authorityUntil` (the
+earliest registry or active signer expiry).
+
+- `selection.json` is canonical JSON with `{format: 1, identity, checkpoint, publicationId, ready}`.
+  A ready selection and the independently held `line-<sha256(JCS(line))>.json`
+  must name the same checkpoint `{format: 1, captureDigest, minimum}`. Here
+  `line` has the three service coordinates and `minimum` has
+  `{serverSeq, opId, wireDigest}`. An interrupted or invalidated capture leaves
+  the prior checkpoint on disk and closes readiness until the boundary is proven.
+- `capture-<captureDigest>.json` is UTF-8 JCS, addressed by SHA-256 of those
+  bytes. Its format is `planner.assistant-kr.wire-capture.v1`. It includes the
+  identity, clean `initial` anchor, exact `head`, every `rows` entry in server
+  order, sorted `physical` stock, and the last `wipe` position or null.
+  Each entry has `position`, original `clientId`, UTF-8 JCS `wire` of stock
+  `op`, `kind` and ordered `changes`. A put carries
+  `{key, ver, kind, valueDigest, wrapperDigest}`; a delete carries the key.
+  The physical inventory includes records still present after a wipe. Replay
+  applies the wipe at its original position. Ordinary operations have an empty
+  change list and retain their original ciphertext.
+- `openKrOperatorCut(root, identity, {serverSeq, opId})` loads and verifies
+  the retained capture and returns exact `cut`, `observedHead`, `captureDigest`
+  and the immutable capture. `createKrOperatorTailPort` verifies both endpoints
+  and streams `(cut, observedHead]`. The sink stages its results and uses them
+  after the port returns true. While the selection is pending or revoked, an
+  absent result means the protected range is unproven.
+
+For `planner.supersync-backup.reader.v2`, the local adapter uses `sqlRow`
+to bind the cut for capture and keeps the reader's reference and tail checkpoints
+in its independent trusted storage. During verify it obtains official wire rows
+from the isolated SQL endpoint. It may reuse a protected descriptor only at an
+archive position with identical server sequence, operation ID and canonical
+wire, including ciphertext. Main proves the stock read and descriptor provenance.
+The adapter owns the isolated target, the SQL digest and the Telos restoration
+semantics. The archive stores protected metadata and ciphertext.
 
 ## Running the Full gate
 

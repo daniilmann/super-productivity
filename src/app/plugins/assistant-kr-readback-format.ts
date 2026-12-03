@@ -1,10 +1,13 @@
+import { sameKrPosition } from '../../../electron/assistant-exchange/kr-live-cut';
+export {
+  bindKrLiveCut,
+  sameKrPosition,
+} from '../../../electron/assistant-exchange/kr-live-cut';
 import type { SyncOperation } from '../op-log/sync-providers/provider.interface';
 import { isUuid } from './assistant-kr-journal-projection';
 import type { KrWireRow } from './assistant-kr-contiguous-read';
 import type {
-  KrHostObservation,
   KrInitialStock,
-  KrLiveCut,
   KrPosition,
   KrReadbackLine,
   KrStockValue,
@@ -87,9 +90,6 @@ const exactPosition = ({ serverSeq, opId, wireDigest }: KrPosition): KrPosition 
   wireDigest,
 });
 
-export const sameKrPosition = (a: KrPosition, b: KrPosition): boolean =>
-  a.serverSeq === b.serverSeq && a.opId === b.opId && a.wireDigest === b.wireDigest;
-
 export const verifyKrInitialStock = async (
   expected: KrInitialStock | undefined,
   line: KrReadbackLine,
@@ -134,28 +134,4 @@ export const verifyKrInitialStock = async (
       ]),
     )) === anchor.stockDigest
   );
-};
-
-/** The SQL row supplies only the cut coordinates. All digest evidence comes from C1. */
-export const bindKrLiveCut = async (
-  observation: KrHostObservation,
-  sqlRow: Pick<KrPosition, 'serverSeq' | 'opId'>,
-): Promise<KrLiveCut | undefined> => {
-  const { readback } = observation;
-  if (!Number.isSafeInteger(sqlRow.serverSeq) || sqlRow.serverSeq < 1) return undefined;
-  const cut = readback.operations.at(sqlRow.serverSeq - 1);
-  const head = readback.operations.at(readback.head - 1);
-  if (
-    cut?.serverSeq !== sqlRow.serverSeq ||
-    cut.opId !== sqlRow.opId ||
-    head?.serverSeq !== readback.head
-  )
-    return undefined;
-  if (!(await observation.refreshHead()) || !observation.isCurrent()) return undefined;
-  return {
-    cut: exactPosition(cut),
-    initial: observation.initial,
-    observedHead: exactPosition(head),
-    readback,
-  };
 };

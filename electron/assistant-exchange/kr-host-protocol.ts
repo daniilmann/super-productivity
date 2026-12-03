@@ -6,6 +6,7 @@ import type {
 } from '../../src/app/op-log/persistence/assistant-journal.types';
 import type { KrReadAuthorityCapture } from '../../src/app/plugins/assistant-kr-readback-ports';
 import type { KrM7Observation } from './kr-evidence-protocol';
+import type { KrCapturePreload } from './kr-capture-protocol';
 import type { KrRecord } from './kr-document';
 import type {
   AssistantMeasurementScope,
@@ -124,6 +125,7 @@ export interface KrHostEnvelope {
 }
 
 export interface KrHostPreload {
+  readonly capture?: KrCapturePreload;
   connect(
     handler: (
       request: KrHostEnvelope,

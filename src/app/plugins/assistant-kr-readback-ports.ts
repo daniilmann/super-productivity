@@ -97,9 +97,8 @@ export interface KrLiveCut {
   readonly readback: KrServerReadback;
 }
 
-// B3/B6 must authorize and fence this separate native operator port. A sink receives
-// the ordered interval (cut, observedHead] only from a complete, verified capture
-// or independently retained archive. Neither UI observations nor SQL supply the wire.
+// The trusted local operator binds this port to the admitted identity. Sink output
+// stays provisional until the ordered interval (cut, observedHead] succeeds.
 export interface KrOperatorTailPort {
   readVerifiedTail(
     request: {
