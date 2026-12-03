@@ -215,7 +215,6 @@ const verifyRecordedDecision = async (
   );
   const version = readRecord(decision.value)?.['ver'];
   const legacy = isUuid(version) && version[14] === '4';
-  const journal = row.review === 'deferred' || legacy ? await observe() : undefined;
   if (!isLive()) return { complete: false };
   if (proof?.result === 'unknown') {
     const result = await host
@@ -223,12 +222,20 @@ const verifyRecordedDecision = async (
       .catch(() => undefined);
     if (result === proof.action) proof.result = result;
   }
-  if (proof && isLive() && receipts.get(proposalId) === existing)
+  const local = proof?.result === row.review;
+  const journal = !local || row.review === 'deferred' ? await observe() : undefined;
+  if (!isLive()) return { complete: false };
+  const stock =
+    journal?.onStock(offered) &&
+    (legacy
+      ? journal.onStock(decision)
+      : !!proof && isUuid(version) && journal.onStock(decision, version));
+  if (proof && receipts.get(proposalId) === existing) {
+    if (stock) proof.result = proof.action;
     receipts.set(proposalId, proof);
+  }
 
-  const confirmed =
-    proof?.result === row.review ||
-    (legacy && journal?.onStock(offered) && journal.onStock(decision));
+  const confirmed = local || stock;
   if (!confirmed)
     return {
       complete: false,

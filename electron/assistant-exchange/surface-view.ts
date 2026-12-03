@@ -68,7 +68,8 @@ const createC1RecoveryView = (
           (await showDecisions().catch(() => undefined)) ?? visibleProposals;
       const complete = result?.completeness === 'complete';
       const hiddenReceipt = result?.receipts.find(
-        ({ proposalId, saved }) => !saved && !visibleProposals?.has(proposalId),
+        ({ proposalId, status }) =>
+          status !== 'committed' && !visibleProposals?.has(proposalId),
       );
       const needsReview = !complete || hiddenReceipt !== undefined;
       const item = document.createElement('li');
