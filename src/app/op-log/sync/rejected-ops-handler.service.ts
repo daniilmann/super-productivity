@@ -10,12 +10,15 @@ import { handleStorageQuotaError } from './sync-error-utils';
 import {
   MAX_CONCURRENT_RESOLUTION_ATTEMPTS,
   REPAIR_STALE_ERROR_CODE,
+  LOCK_NAMES,
 } from '../core/operation-log.const';
 import { toEntityKey } from '../util/entity-key.util';
 import { compareVectorClocks, VectorClockComparison } from '../../core/util/vector-clock';
 import { RepairOperationService } from '../validation/repair-operation.service';
 import { getRepairSummary } from '../validation/repair-summary.util';
 import { OperationLogDownloadService } from './operation-log-download.service';
+import { LockService } from './lock.service';
+import { rebaseProjectBatchRejections } from './project-batch-conflict';
 
 const MAX_LOGGED_REJECTION_CLOCK_SAMPLES = 5;
 
@@ -75,6 +78,7 @@ export class RejectedOpsHandlerService {
   private supersededOperationResolver = inject(SupersededOperationResolverService);
   private repairOperationService = inject(RepairOperationService);
   private downloadService = inject(OperationLogDownloadService);
+  private lockService = inject(LockService);
 
   /**
    * Tracks resolution attempts per entity key (entityType:entityId) to prevent infinite loops.
@@ -430,6 +434,16 @@ export class RejectedOpsHandlerService {
           opsToResolve,
           assertFence,
         );
+      const projectBatchIds = await rebaseProjectBatchRejections(
+        opsToResolve,
+        this.opLogStore,
+        (work) =>
+          this.lockService.request(LOCK_NAMES.UPLOAD, () =>
+            this.lockService.request(LOCK_NAMES.OPERATION_LOG, work),
+          ),
+        assertFence,
+      );
+      projectBatchIds.forEach((id) => rebasedOpIds.add(id));
       mergedOpsCreated += rebasedOpIds.size;
 
       // Helper to check which ops are still pending, preserving existingClock from rejection

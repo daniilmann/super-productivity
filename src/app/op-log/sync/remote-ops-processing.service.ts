@@ -41,6 +41,7 @@ import { BackupService } from '../backup/backup.service';
 import { RecoveryPointBannerService } from '../../imex/local-backup/recovery-point-banner.service';
 import { countAllTasks } from '../../imex/local-backup/backup-ring.util';
 import { SupersededOperationResolverService } from './superseded-operation-resolver.service';
+import { canApplyBatchPair } from './project-batch-conflict';
 
 /** The state that ends up applied when a batch carries several full-state ops. */
 const lastFullStateOp = (ops: Operation[]): Operation | undefined =>
@@ -900,8 +901,10 @@ export class RemoteOpsProcessingService {
         hasNoSnapshotClock,
       });
 
-      if (result.conflicts.length > 0) {
-        conflicts.push(...result.conflicts);
+      const { conflicts: crossings } = result;
+      const applyBoth = canApplyBatchPair(crossings, localPendingOpsByEntity, remoteOps);
+      if (crossings.length > 0 && !applyBoth) {
+        conflicts.push(...crossings);
       } else if (!result.isSupersededOrDuplicate) {
         nonConflicting.push(remoteOp);
       }

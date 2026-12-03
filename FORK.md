@@ -108,6 +108,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 42 | Capture archive moves before their flush and replay tagged restores through ordinary title edits | `src/app/features/archive/archive.service.ts`; `src/app/features/tasks/task.service.ts`; `src/app/features/tasks/task.service.spec.ts` | permanent | `weekly-archive-cold-tail-causal.fork.spec.ts`; `weekly-archive-cold-tail-controls.fork.spec.ts` |
 | 43 | Give copied project tasks their own weekly state and reopen copies of cancelled tasks | `src/app/features/project/project.service.ts` | permanent | `project-duplicate-weekly.fork.spec.ts`; `project.service.spec.ts`; `task-duplicate.service.spec.ts` |
 | 44 | Acknowledge the original weekly plan and priority rows after verifying the snapshot accepted by SuperSync Force Upload | `src/app/op-log/sync/operation-log-upload.service.ts` | permanent | `weekly-active-upload.fork.spec.ts` with the loopback SuperSync provider and direct OPS control |
+| 45 | Apply both original project batches when a captured completion crosses an independent title edit | `src/app/op-log/sync/{remote-ops-processing,rejected-ops-handler}.service.ts` | permanent | Loopback SuperSync project batch transport in both upload orders with a fresh reader |
 
 ## Upstream change budget
 
@@ -223,6 +224,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/plugins/{weekly-task-priority,weekly-priority-native-replay}.fork.spec.ts` — ordinary priority capture, replay, full task replacement and exact save receipts.
 - `src/app/features/tasks/weekly-planning/weekly-task-merge.ts` — captured lifecycle, branch-bound analytics dates, independent field and return-note reconciliation.
 - `src/app/op-log/sync/weekly-priority-conflict.ts` — independent priority selection and exact transport patches during TASK conflict resolution.
+- `src/app/op-log/sync/project-batch-conflict.ts` — admit an isolated completion and title crossing and rebase its confirmed pending upload in place.
 - `src/app/features/tasks/weekly-planning/weekly-restore-action.ts` — internal replay result carrier and diagnostic codes for accepted restores.
 - `src/app/features/tasks/weekly-planning/{accept-weekly-task-write,prepare-weekly-archive-reopen,weekly-restore-outcome}.ts` — shared write admission, archive reopen preparation, and validation of the captured restore.
 - `src/app/op-log/apply/archive-move-{reparent,writer}.ts` and `src/app/op-log/persistence/weekly-archive-move-evidence.ts` — preserve confirmed reparenting through archive replay, archive writes and retries of the original operation.
