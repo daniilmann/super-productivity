@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_TURN_BYTES } from './assistant-binding';
 import { hasOnlyFields } from './dialogue-response';
+import { receiptFor } from './measurement-model';
 import type {
   AssistantMeasurementConsent,
   AssistantMeasurementPorts,
   AssistantMeasurementPreview,
   AssistantMeasurementReceipt,
+  AssistantMeasurementReview,
+  AssistantReviewAction,
   AssistantMeasurementRow,
   AssistantMeasurementScope,
   AssistantMeasurementSnapshot,
@@ -26,6 +29,10 @@ interface MeasurementPackage {
   preview: (choices: unknown) => Promise<AssistantMeasurementPreview | undefined>;
   apply: (preview: unknown) => Promise<AssistantMeasurementReceipt[] | undefined>;
   status: (attemptId: string) => Promise<AssistantMeasurementReceipt | undefined>;
+  review: (
+    proposalId: string,
+    action: AssistantReviewAction,
+  ) => Promise<AssistantMeasurementReview | undefined>;
   invalidate: () => void;
   listAttempts: () => AssistantMeasurementReceipt[];
 }
@@ -56,18 +63,10 @@ const rowsMatch = (expected: AssistantMeasurementPreview, shown: unknown): boole
   });
 };
 
-const receiptFor = (
-  { proposalId, attemptId }: AssistantMeasurementReceipt,
-  receipt: AssistantMeasurementReceipt | undefined,
-): AssistantMeasurementReceipt =>
-  receipt?.proposalId === proposalId && receipt.attemptId === attemptId
-    ? { ...receipt }
-    : { proposalId, attemptId, status: 'unknown' };
-
 export const createMeasurementPackage = (
   scope: AssistantMeasurementScope,
   ports: AssistantMeasurementPorts,
-  offered: ReadonlyMap<string, AssistantVerifiedMeasurement>,
+  offered: Map<string, AssistantVerifiedMeasurement>,
   isLive: () => boolean,
 ): MeasurementPackage => {
   const {
@@ -80,6 +79,8 @@ export const createMeasurementPackage = (
   } = ports;
   const attempts = new Map<string, Attempt>();
   const attemptedProposals = new Set<string>();
+  const reviewing = new Set<string>();
+  let reviewEpoch = 0;
   const consumed = new Map<
     string,
     { shown: AssistantMeasurementPreview; attempts: Attempt[] }
@@ -92,6 +93,43 @@ export const createMeasurementPackage = (
     revision++;
     pending?.reserved.forEach(({ attemptId }) => releaseMeasurement?.(attemptId));
     pending = undefined;
+  };
+
+  const review: MeasurementPackage['review'] = async (proposalId, action) => {
+    const row = offered.get(proposalId);
+    if (
+      !row ||
+      !ports.reviewMeasurement ||
+      !isLive() ||
+      checking ||
+      reviewing.has(proposalId) ||
+      attemptedProposals.has(proposalId) ||
+      (action === 'reconsider'
+        ? row.review !== 'deferred'
+        : row.review !== undefined &&
+          !(row.review === 'reconsidered' && action === 'rejected'))
+    )
+      return undefined;
+    invalidate();
+    reviewing.add(proposalId);
+    const epoch = reviewEpoch;
+    const isCurrent = (): boolean => isLive() && epoch === reviewEpoch;
+    try {
+      const result = await ports.reviewMeasurement(scope, proposalId, action, isCurrent);
+      if (!result || !isLive()) return undefined;
+      // Preserve the write outcome if the view lost its selection during the request.
+      const nextReview = isCurrent()
+        ? result
+        : result === 'reconsidered'
+          ? row.review
+          : 'unknown';
+      if (nextReview) offered.set(proposalId, { ...row, review: nextReview });
+      return isCurrent() ? nextReview : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      reviewing.delete(proposalId);
+    }
   };
 
   const readSnapshot = async (
@@ -147,7 +185,11 @@ export const createMeasurementPackage = (
         return undefined;
       }
       const proposal = offered.get(choice.proposalId);
-      if (!proposal) {
+      if (
+        !proposal ||
+        reviewing.has(choice.proposalId) ||
+        (proposal.review !== undefined && proposal.review !== 'reconsidered')
+      ) {
         return undefined;
       }
       seen.add(proposal.proposalId);
@@ -366,5 +408,16 @@ export const createMeasurementPackage = (
   const listAttempts = (): AssistantMeasurementReceipt[] =>
     Array.from(attempts.values(), ({ result }) => ({ ...result }));
 
-  return { available, preview, apply, status, invalidate, listAttempts };
+  return {
+    available,
+    preview,
+    apply,
+    status,
+    review,
+    invalidate: () => {
+      reviewEpoch++;
+      invalidate();
+    },
+    listAttempts,
+  };
 };

@@ -10,6 +10,20 @@ export interface AssistantVerifiedMeasurement {
   readonly krRef: string;
   readonly quoteRef: Readonly<AssistantQuoteRef>;
   readonly value: number;
+  readonly review?: AssistantMeasurementReview;
+  readonly recovered?: true;
+}
+
+export type AssistantDecisionStatus = 'rejected' | 'deferred';
+export type AssistantReviewAction = AssistantDecisionStatus | 'reconsider';
+export type AssistantMeasurementReview =
+  | AssistantDecisionStatus
+  | 'reconsidered'
+  | 'unknown';
+
+export interface AssistantMeasurementRecovery {
+  readonly receipts: AssistantRecoveredMeasurement[];
+  readonly decisions: AssistantVerifiedMeasurement[];
 }
 
 export type AssistantMeasurementScope = Readonly<AssistantScope> & {
@@ -67,6 +81,12 @@ export interface AssistantRecoveredMeasurement extends AssistantMeasurementRecei
 }
 
 export interface AssistantMeasurementPorts {
+  reviewMeasurement?: (
+    scope: AssistantMeasurementScope,
+    proposalId: string,
+    action: AssistantReviewAction,
+    isCurrent: () => boolean,
+  ) => Promise<AssistantMeasurementReview | undefined>;
   /** Read-only preflight for the exact decision. */
   validateMeasurementChoice?: (
     scope: AssistantMeasurementScope,
@@ -125,3 +145,11 @@ export const registerMeasurementOffer = async (
     ? { proposalId, turnId, krRef, quoteRef: { ...quoteRef }, value }
     : undefined;
 };
+
+export const receiptFor = (
+  { proposalId, attemptId }: AssistantMeasurementReceipt,
+  receipt: AssistantMeasurementReceipt | undefined,
+): AssistantMeasurementReceipt =>
+  receipt?.proposalId === proposalId && receipt.attemptId === attemptId
+    ? { ...receipt }
+    : { proposalId, attemptId, status: 'unknown' };

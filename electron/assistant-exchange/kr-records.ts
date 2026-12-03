@@ -1,5 +1,10 @@
 import type { AssistantOfferedMeasurement } from './dialogue-api';
-import type { KrOffer, KrPreparedDecision } from './kr-document';
+import type {
+  KrDecisionInput,
+  KrOffer,
+  KrPreparedDecision,
+  KrProposal,
+} from './kr-document';
 import {
   DECISION,
   OFFERED,
@@ -10,10 +15,7 @@ import {
   sha256,
 } from './kr-format';
 import type { KrLine } from './kr-host-protocol';
-import type {
-  AssistantMeasurementRequest,
-  AssistantMeasurementSnapshot,
-} from './measurement-package';
+import type { AssistantMeasurementSnapshot } from './measurement-package';
 
 export const sameSnapshot = (
   expected: AssistantMeasurementSnapshot,
@@ -74,34 +76,38 @@ export const exactOffered = (
   );
 };
 
-export const validApprovedDecision = (
+export const validPreparedDecision = (
   line: KrLine,
   prepared: KrPreparedDecision,
-  offered: KrOffer,
-  request: AssistantMeasurementRequest,
-  at: number,
+  current: KrProposal,
+  input: KrDecisionInput,
 ): boolean => {
-  const previous =
-    prepared.previousDecision && readRecord(prepared.previousDecision.value);
-  const ver = previous?.['ver'];
-  const previousVer = isUuid(ver) ? ver : undefined;
-  const offeredVer = readRecord(offered.offered.value)?.['ver'];
+  const { proposalId, status, ver, at } = input;
+  const previous = current.decision && readRecord(current.decision.value);
+  const previousVer = previous?.['ver'];
+  const offeredVer = readRecord(current.offered.value)?.['ver'];
   return (
-    prepared.proposalId === request.proposalId &&
-    sameRecord(prepared.offered, offered.offered) &&
-    sameSnapshot(request.snapshot, prepared.snapshot) &&
-    (!prepared.previousDecision ||
-      (previousVer !== undefined && previous?.['status'] === 'deferred')) &&
-    prepared.decision.key === DECISION + (previousVer ?? request.proposalId) &&
+    prepared.proposalId === proposalId &&
+    sameRecord(prepared.offered, current.offered) &&
+    sameRecord(prepared.previousDecision, current.decision) &&
+    (!current.decision ||
+      (isUuid(previousVer) &&
+        previous?.['status'] === 'deferred' &&
+        status !== 'deferred')) &&
+    prepared.decision.key ===
+      DECISION + (isUuid(previousVer) ? previousVer : proposalId) &&
+    (input.status === 'approved'
+      ? sameSnapshot(input.snapshot, prepared.snapshot)
+      : prepared.snapshot === undefined) &&
     prepared.decision.value ===
       jcs({
         kind: 'decision',
         v: 2,
-        ver: request.attemptId,
+        ver,
         at,
-        status: 'approved',
-        approvedValue: request.approvedValue,
-        proposalId: request.proposalId,
+        status,
+        ...(input.status === 'approved' && { approvedValue: input.approvedValue }),
+        proposalId,
         lineId: line.lineId,
         offeredVer,
         ...(previousVer !== undefined && { previousDecisionVer: previousVer }),

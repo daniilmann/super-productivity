@@ -17,6 +17,8 @@ import type {
   AssistantMeasurementPorts,
   AssistantMeasurementPreview,
   AssistantMeasurementReceipt,
+  AssistantMeasurementReview,
+  AssistantReviewAction,
   AssistantMeasurementSnapshot,
   AssistantVerifiedMeasurement,
 } from './measurement-package';
@@ -35,6 +37,7 @@ export interface AssistantDialogueView {
   measurements: AssistantVerifiedMeasurement[];
   measurementState?: {
     available: boolean;
+    canReview?: true;
     attempts: AssistantMeasurementReceipt[];
   };
 }
@@ -101,6 +104,15 @@ export interface AssistantDialogue {
     senderFrame: object,
     attemptId: string,
   ) => Promise<AssistantMeasurementReceipt | undefined> | undefined;
+  reviewMeasurement: (
+    senderFrame: object,
+    proposalId: string,
+    action: AssistantReviewAction,
+  ) => Promise<AssistantMeasurementReview | undefined> | undefined;
+  restoreMeasurementDecisions: (
+    senderFrame: object,
+    decisions: readonly AssistantVerifiedMeasurement[],
+  ) => void;
   invalidateMeasurementPreview: (senderFrame: object) => void;
   cancel: (senderFrame: object, bindingId?: string) => void;
   revoke: () => void;

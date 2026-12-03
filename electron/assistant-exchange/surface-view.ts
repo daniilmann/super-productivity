@@ -26,6 +26,7 @@ const createC1RecoveryView = (
   api: C1RecoveryApi,
   manual: string,
   { section, list, check: checkAll }: C1RecoveryElements,
+  showDecisions: () => Promise<void>,
 ): C1RecoveryView => {
   let selected = false;
   const isSelected = (): boolean => selected;
@@ -68,6 +69,8 @@ const createC1RecoveryView = (
         item.textContent = `Не удалось сверить предыдущие внесения. ${manual}`;
         list.replaceChildren(item);
       }
+      if (receipts) await showDecisions();
+      if (!isSelected()) return;
       section.hidden = items?.length === 0;
       checkAll.hidden = !!receipts;
       if (checked) {
@@ -256,10 +259,118 @@ const initializeC1Profile = async (
   return state.setupOnly;
 };
 
+const renderC1Text = (tag: 'p' | 'li', text: string): HTMLElement => {
+  const element = document.createElement(tag);
+  element.className = 'dialogue-text';
+  element.textContent = text;
+  return element;
+};
+
+const renderC1Turns = (
+  { turns, measurementState }: C1MeasurementView,
+  container: HTMLElement,
+): void => {
+  const articles = turns.map(({ turnId, input, response }) => {
+    const article = document.createElement('article');
+    article.dataset.testid = 'assistant-dialogue-turn';
+    article.append(renderC1Text('p', input));
+    if (!response) {
+      return article;
+    }
+    const observations = document.createElement('ul');
+    observations.dataset.testid = 'assistant-dialogue-observations';
+    observations.setAttribute('aria-label', 'Наблюдения');
+    for (const [index, { text, sourceRef }] of response.observations.entries()) {
+      const item = renderC1Text('li', text);
+      const citation = document.createElement('span');
+      citation.id = `source-${turnId}-${String(index)}`;
+      citation.hidden = true;
+      citation.textContent = ` ${sourceRef}`;
+      const link = document.createElement('a');
+      link.href = `#${citation.id}`;
+      link.textContent = 'Источник';
+      link.dataset.sourceRef = sourceRef;
+      link.setAttribute('aria-controls', citation.id);
+      link.setAttribute('aria-expanded', 'false');
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        citation.hidden = !citation.hidden;
+        link.setAttribute('aria-expanded', String(!citation.hidden));
+      });
+      item.append(' ', link, citation);
+      observations.append(item);
+    }
+    const assumptions = document.createElement('ul');
+    assumptions.dataset.testid = 'assistant-dialogue-assumptions';
+    assumptions.setAttribute('aria-label', 'Предположения');
+    for (const { text } of response.assumptions) {
+      assumptions.append(renderC1Text('li', text));
+    }
+    if (observations.childElementCount) {
+      article.append(observations);
+    }
+    if (assumptions.childElementCount) {
+      article.append(assumptions);
+    }
+    for (const { krRef, value } of measurementState ? [] : response.proposals) {
+      const proposal = renderC1Text('p', `Предложенное измерение · ${String(value)}`);
+      proposal.dataset.testid = 'assistant-dialogue-proposal';
+      proposal.dataset.krRef = krRef;
+      article.append(proposal);
+    }
+    return article;
+  });
+  container.replaceChildren(...articles);
+};
+
+type C1DecisionButtons = Record<C1ReviewAction, HTMLButtonElement>;
+
+const createC1DecisionButtons = (
+  run: (action: C1ReviewAction) => void,
+): C1DecisionButtons => {
+  const button = (action: C1ReviewAction, label: string): HTMLButtonElement => {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.textContent = label;
+    element.hidden = true;
+    element.addEventListener('click', (event) => {
+      if (event.isTrusted) run(action);
+    });
+    return element;
+  };
+  return {
+    rejected: button('rejected', 'Отклонить'),
+    deferred: button('deferred', 'Отложить'),
+    reconsider: button('reconsider', 'Рассмотреть снова'),
+  };
+};
+
+const updateC1DecisionButtons = (
+  buttons: C1DecisionButtons,
+  review: C1Review | undefined,
+  pending: boolean,
+  available: boolean,
+): string | undefined => {
+  buttons.rejected.hidden =
+    !available || (review !== undefined && review !== 'reconsidered');
+  buttons.deferred.hidden = !available || review !== undefined;
+  buttons.reconsider.hidden = !available || review !== 'deferred';
+  for (const button of Object.values(buttons)) button.disabled = pending;
+  if (pending) return 'Проверяем решение.';
+  if (review === 'rejected') return 'Отклонено.';
+  if (review === 'deferred') return 'Отложено.';
+  if (review === 'unknown')
+    return 'Решение не подтверждено. Откройте ассистента из карточки КР для сверки.';
+  return undefined;
+};
+
 const c1SurfacePresentation = {
   initializeProfile: initializeC1Profile,
   createRecovery: createC1RecoveryView,
   bindClipboard: bindC1Clipboard,
+  renderTurns: renderC1Turns,
+  createDecisionButtons: createC1DecisionButtons,
+  updateDecisionButtons: updateC1DecisionButtons,
 };
 type C1SurfaceWindow = Window & { c1SurfaceView?: typeof c1SurfacePresentation };
 (window as C1SurfaceWindow).c1SurfaceView = c1SurfacePresentation;

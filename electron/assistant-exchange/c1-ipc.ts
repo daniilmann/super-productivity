@@ -1,10 +1,12 @@
 import type { BrowserWindow, WebFrameMain } from 'electron';
 import type { AssistantDialogue } from './assistant-dialogue';
 import type { C1Drafts } from './c1-drafts';
+import { assistantUnavailable } from './consent-broker';
 import type { AssistantConsentBroker, AssistantSurface } from './consent-broker';
 import type { KrProfileSetup } from './kr-profile-setup';
 import type { OpenKrJournal } from './kr-projection-watch';
 import { isUuid } from './kr-format';
+import type { AssistantMeasurementRecovery } from './measurement-model';
 import { hasOnlyFields } from './dialogue-response';
 import type {
   AssistantC1Api,
@@ -22,7 +24,7 @@ interface C1CommandPorts {
     attemptId?: string,
   ) => ReturnType<AssistantC1Api['recoverMeasurements']>;
   openJournal?: (sender: WebFrameMain, proposalId: string) => boolean;
-  getAvailability: () => Promise<AssistantC1Availability>;
+  credentialAvailable: () => boolean;
   setCredential: (credential: string) => Promise<boolean>;
 }
 
@@ -40,10 +42,15 @@ export const createC1Commands = ({
   profile,
   recoverMeasurements,
   openJournal,
-  getAvailability,
+  credentialAvailable,
   setCredential,
 }: C1CommandPorts): C1CommandHandler => {
   const exchange = dialogue ?? broker;
+  const getAvailability = async (): Promise<AssistantC1Availability> => ({
+    ...((await exchange?.getAvailability()) ??
+      assistantUnavailable('adapter-unavailable')),
+    canSetCredential: credentialAvailable(),
+  });
   const preview = (
     sender: WebFrameMain,
     text: string,
@@ -138,6 +145,18 @@ export const createC1Commands = ({
         hasNoExtra ? dialogue?.applyMeasurements(sender, value) : undefined,
     ],
     [
+      'review-measurement',
+      (sender, value, hasNoExtra) =>
+        hasNoExtra &&
+        hasOnlyFields(value, ['proposalId', 'action']) &&
+        isUuid(value.proposalId) &&
+        (value.action === 'rejected' ||
+          value.action === 'deferred' ||
+          value.action === 'reconsider')
+          ? dialogue?.reviewMeasurement(sender, value.proposalId, value.action)
+          : undefined,
+    ],
+    [
       'measurement-status',
       (sender, value, hasNoExtra) =>
         hasNoExtra && typeof value === 'string'
@@ -165,6 +184,28 @@ type C1CommandHandler = (
   value: unknown,
   hasNoExtra: boolean,
 ) => unknown;
+
+export const bindC1Recovery =
+  (
+    krRef: string | undefined,
+    recover:
+      | ((krRef: string) => Promise<AssistantMeasurementRecovery | undefined>)
+      | undefined,
+    drafts: C1Drafts | undefined,
+    getSurface: () => AssistantSurface | undefined,
+    dialogue: AssistantDialogue | undefined,
+  ): C1CommandPorts['recoverMeasurements'] =>
+  async (sender, attemptId) => {
+    if (!krRef || !drafts?.hasKeyResult() || !recover) return [];
+    const result = await recover(krRef).catch(() => undefined);
+    if (getSurface()?.senderFrame !== sender || !drafts.hasKeyResult()) return [];
+    if (!result) return undefined;
+    dialogue?.restoreMeasurementDecisions(sender, result.decisions);
+    return !attemptId ||
+      result.receipts.some((receipt) => receipt.attemptId === attemptId)
+      ? result.receipts
+      : undefined;
+  };
 
 export const bindC1Journal =
   (

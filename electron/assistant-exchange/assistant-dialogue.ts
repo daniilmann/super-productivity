@@ -10,11 +10,13 @@ import {
 } from './assistant-binding';
 import type { AssistantSurface } from './consent-broker';
 import {
+  getDialogueHistory,
   matchesDialogueSources,
   readDialogueSources,
   readDraftInput,
   type AssistantDraftInput,
   type AssistantSource,
+  type SentTurn,
 } from './dialogue-provenance';
 import { readDialogueReply, type AssistantDialogueResponse } from './dialogue-response';
 
@@ -29,7 +31,6 @@ import type {
   AssistantDialogue,
   AssistantDialoguePorts,
   AssistantDialogueStatus,
-  AssistantDialogueTurn,
 } from './dialogue-api';
 export type {
   AssistantDialogue,
@@ -47,11 +48,6 @@ interface PreparedTurn {
   sources: Map<string, AssistantSource>;
   stop?: () => void;
   dispatched: boolean;
-}
-
-interface SentTurn {
-  turn: AssistantDialogueTurn;
-  sources: Map<string, AssistantSource>;
 }
 
 interface DialogueSession {
@@ -79,21 +75,6 @@ const revokeCurrent = (session: DialogueSession): void => {
   session.outcomes.set(current.binding.shown.bindingId, {
     status: current.dispatched ? 'unknown' : 'denied',
   });
-};
-
-const getHistory = (
-  session: DialogueSession,
-  ids: readonly string[],
-): SentTurn[] | undefined => {
-  const history: SentTurn[] = [];
-  for (const id of new Set(ids)) {
-    const previous = session.turns.get(id);
-    if (!previous?.turn.response) {
-      return undefined;
-    }
-    history.push(previous);
-  }
-  return history;
 };
 
 export const createAssistantDialogue = (
@@ -158,7 +139,7 @@ export const createAssistantDialogue = (
     if (!draft || !recipient || Buffer.byteLength(draft.text) > MAX_TURN_BYTES) {
       return undefined;
     }
-    const history = getHistory(active, draft.historyTurnIds ?? []);
+    const history = getDialogueHistory(active.turns, draft.historyTurnIds ?? []);
     if (!history) {
       return undefined;
     }
@@ -395,6 +376,7 @@ export const createAssistantDialogue = (
         ...(active.measurements && {
           measurementState: {
             available: active.measurements.available,
+            ...(ports.reviewMeasurement && { canReview: true as const }),
             attempts: active.measurements.listAttempts(),
           },
         }),
@@ -406,6 +388,16 @@ export const createAssistantDialogue = (
       sessionFor(senderFrame)?.measurements?.apply(preview),
     measurementStatus: (senderFrame, attemptId) =>
       sessionFor(senderFrame)?.measurements?.status(attemptId),
+    reviewMeasurement: (senderFrame, proposalId, action) =>
+      sessionFor(senderFrame)?.measurements?.review(proposalId, action),
+    restoreMeasurementDecisions: (senderFrame, decisions) => {
+      const active = sessionFor(senderFrame);
+      if (!active?.measurements) return;
+      for (const offer of decisions) {
+        if (!active.offered.has(offer.proposalId))
+          active.offered.set(offer.proposalId, offer);
+      }
+    },
     invalidateMeasurementPreview: (senderFrame) =>
       sessionFor(senderFrame)?.measurements?.invalidate(),
     cancel: (senderFrame, bindingId) => {

@@ -82,6 +82,13 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 19 | Mount isolated KR blocks alongside Telos manual rows and revoke them on source or admission changes | `packages/plugin-api/src/types.ts`; `src/app/plugins/util/plugin-iframe.util.ts`; `src/app/plugins/util/unknown-plugin-api-member.util.ts`; `src/app/plugins/plugin-data-reader.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts`; `src/app/core/util/client-id.service.ts` | permanent | desktop display, local source revocation and strict type checks |
 | 20 | Keep the private KR capture binding out of the generic Electron listener | `electron/preload.ts` | permanent | main-frame IPC and fork type checks |
 
+## Assistant measurement decisions
+
+The Electron assistant can reject or defer an offered measurement through the protected
+journal. Reopening the assistant from the key result restores eligible proposals with
+selection cleared. Recording a deferred measurement requires a new package confirmation
+linked to that decision. The fork uses the existing desktop host and journal format.
+
 ## Upstream change budget
 
 In the fast gate, each changed upstream file may add at most this many lines against the pinned upstream base; deleted lines do not count, and new fork files are not counted. Binary changes to upstream files and replacements with symbolic links cannot be measured by this budget and fail the gate. Edit the number below to change the budget; the gate reads it from here. Raising the budget requires the repository owner's approval.

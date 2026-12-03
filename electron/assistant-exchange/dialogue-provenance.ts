@@ -1,3 +1,4 @@
+import type { AssistantDialogueTurn } from './dialogue-api';
 import { assistantScope } from './assistant-binding';
 import type { AssistantMeasurementSnapshot } from './measurement-package';
 import type { AssistantScope } from './consent-broker';
@@ -178,3 +179,23 @@ export const matchesDialogueSources = (
   return true;
 };
 import { randomUUID } from 'node:crypto';
+
+export interface SentTurn {
+  turn: AssistantDialogueTurn;
+  sources: Map<string, AssistantSource>;
+}
+
+export const getDialogueHistory = (
+  turns: ReadonlyMap<string, SentTurn>,
+  ids: readonly string[],
+): SentTurn[] | undefined => {
+  const history: SentTurn[] = [];
+  for (const id of new Set(ids)) {
+    const previous = turns.get(id);
+    if (!previous?.turn.response) {
+      return undefined;
+    }
+    history.push(previous);
+  }
+  return history;
+};

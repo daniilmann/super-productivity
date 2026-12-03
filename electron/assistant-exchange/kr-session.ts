@@ -9,29 +9,25 @@ import { createKrAttemptQueue } from './kr-attempt-queue';
 import { createKrCommitFlow } from './kr-commit-flow';
 import type { KrPrepared } from './kr-commit-flow';
 import { createKrTransfer, type ReadAssistantSource } from './dialogue-provenance';
-import type { KrDocumentExit, KrOffer, RequestKrDocument } from './kr-document';
-import { fitsRecord, isKrRef, jcs, readRecord, sameRecord, sha256 } from './kr-format';
+import type { KrDecisionInput, KrDocumentExit, RequestKrDocument } from './kr-document';
+import { isKrRef, jcs, readRecord, sha256 } from './kr-format';
 import type { KrHostChannel } from './kr-host-channel';
 import type { KrLine } from './kr-host-protocol';
 import {
   exactOffered,
   offeredId,
   sameSnapshot,
-  validApprovedDecision,
+  validPreparedDecision,
 } from './kr-records';
 import { canPrepareKrOutcome, prepareKrFact, reserveKrPair } from './kr-pair';
 import type { KrAttestation } from './kr-pair';
-import { readKrMeasurementReceipts } from './kr-recovery';
+import { readKrMeasurementRecovery } from './kr-recovery';
+import { createKrDecisionJournal, type RegisteredOffer } from './kr-decision';
 import type {
   AssistantMeasurementPorts,
   AssistantMeasurementSnapshot,
-  AssistantRecoveredMeasurement,
+  AssistantMeasurementRecovery,
 } from './measurement-package';
-
-interface RegisteredOffer {
-  readonly offer: AssistantOfferedMeasurement;
-  readonly exact: KrOffer;
-}
 
 interface RegisteringOffer {
   readonly origin: AssistantOfferOrigin;
@@ -40,7 +36,7 @@ interface RegisteringOffer {
 
 interface KrSession {
   readonly measurements: AssistantMeasurementPorts;
-  recover: (krRef: string) => Promise<AssistantRecoveredMeasurement[] | undefined>;
+  recover: (krRef: string) => Promise<AssistantMeasurementRecovery | undefined>;
   readonly registerOffered: AssistantDialogueRuntime['registerOffered'];
   readonly readSource: ReadAssistantSource;
   readonly transferRef: ReturnType<typeof createKrTransfer>['register'];
@@ -65,7 +61,6 @@ export const createKrSession = (
   const owners = new Map<string, RegisteringOffer>();
   const offered = new Map<string, RegisteredOffer>();
   const previews = new Map<string, KrPrepared>();
-  const appending = new Map<string, KrPrepared>();
   const attempts = createKrAttemptQueue(host, isLive, signal);
   const recovering = new Set<string>();
   const transfer = createKrTransfer(isLive);
@@ -77,6 +72,14 @@ export const createKrSession = (
     isLive() && isKrRef(krRef)
       ? document({ operation: 'kr-read-measurement-snapshot', krRef })
       : Promise.resolve(undefined);
+
+  const decisionJournal = createKrDecisionJournal(
+    line,
+    host,
+    document,
+    readSnapshot,
+    offered,
+  );
 
   const readSource: ReadAssistantSource = async (scope, ref) => {
     if (scope.profileId !== line.profileId || scope.generation !== line.generation)
@@ -124,7 +127,9 @@ export const createKrSession = (
         !exactOffered(line, proposalId, offer, exact.offered)
       )
         return undefined;
-      offered.set(proposalId, { offer, exact });
+      if (!offered.has(proposalId)) {
+        offered.set(proposalId, { krRef: offer.krRef, exact, snapshot: origin.snapshot });
+      }
       return proposalId;
     } finally {
       owners.delete(proposalId);
@@ -139,27 +144,28 @@ export const createKrSession = (
       !isLive() ||
       !key ||
       !isSameAssistantScope(line, request.scope) ||
-      current?.offer.krRef !== request.krRef
+      current?.krRef !== request.krRef ||
+      (current.exact.decision &&
+        current.snapshot.wipeBytes !== request.snapshot.wipeBytes)
     )
       return undefined;
     const at = Date.now();
     const fact = prepareKrFact(request, at);
     if (!fact) return undefined;
-    const decision = await document({
-      operation: 'kr-prepare-decision',
-      input: {
-        proposalId: request.proposalId,
-        status: 'approved',
-        approvedValue: request.approvedValue,
-        ver: request.attemptId,
-        at,
-        snapshot: request.snapshot,
-      },
-    });
+    const input: KrDecisionInput = {
+      proposalId: request.proposalId,
+      status: 'approved',
+      approvedValue: request.approvedValue,
+      ver: request.attemptId,
+      at,
+      snapshot: request.snapshot,
+    };
+    const decision = await document({ operation: 'kr-prepare-decision', input });
     if (
       !isLive() ||
       !decision ||
-      !validApprovedDecision(line, decision, current.exact, request, at)
+      offered.get(input.proposalId) !== current ||
+      !validPreparedDecision(line, decision, current.exact, input)
     )
       return undefined;
     const reservation = reserveKrPair(fact);
@@ -194,16 +200,15 @@ export const createKrSession = (
       isLive,
       signal,
       readSnapshot,
-      appendDecision: async (proposalId, prepared) => {
-        appending.set(proposalId, prepared);
-        try {
-          await document({
-            operation: 'kr-append-decision',
-            prepared: prepared.decision,
-          });
-        } finally {
-          appending.delete(proposalId);
-        }
+      appendDecision: async (request, prepared) => {
+        await decisionJournal.append(
+          prepared.decision,
+          {
+            krRef: request.krRef,
+            snapshot: request.snapshot,
+          },
+          isLive,
+        );
       },
     });
 
@@ -263,6 +268,14 @@ export const createKrSession = (
         proposalId,
         approvedValue,
       })) === true,
+    ...(key && {
+      reviewMeasurement: (scope, proposalId, action, isCurrent) =>
+        attempts.runInOrder(() =>
+          isSameAssistantScope(line, scope) && isLive() && isCurrent()
+            ? decisionJournal.review(proposalId, action, () => isLive() && isCurrent())
+            : Promise.resolve(undefined),
+        ),
+    }),
     prepareMeasurement,
     releaseMeasurement,
     applyMeasurement,
@@ -308,28 +321,7 @@ export const createKrSession = (
             },
           });
         }
-        const prepared = appending.get(append.proposalId)?.decision;
-        const current = offered.get(append.proposalId);
-        if (
-          !prepared?.snapshot ||
-          !current ||
-          !sameSnapshot(prepared.snapshot, append.snapshot) ||
-          !sameRecord(prepared.offered, append.offered) ||
-          !sameRecord(prepared.decision, append.decision) ||
-          !sameRecord(prepared.previousDecision, append.previousDecision) ||
-          !fitsRecord(append.decision.value)
-        )
-          return false;
-        return host.request({
-          operation: 'append',
-          append: {
-            insert: prepared.decision,
-            parents: prepared.previousDecision
-              ? [prepared.offered, prepared.previousDecision]
-              : [prepared.offered],
-            target: { krRef: current.offer.krRef, snapshot: prepared.snapshot },
-          },
-        });
+        return decisionJournal.write(append);
       }
     }
   };
@@ -337,15 +329,22 @@ export const createKrSession = (
   return {
     measurements,
     recover: (krRef) =>
-      (recovery ??= readKrMeasurementReceipts(
-        krRef,
-        host,
-        document,
-        recovering,
-        isLive,
-      ).finally(() => {
-        recovery = undefined;
-      })),
+      (recovery ??= readKrMeasurementRecovery(krRef, host, document, recovering, isLive)
+        .then((result) => {
+          if (!result || !isLive()) return undefined;
+          for (const { exact, row, snapshot } of result.decisions) {
+            if (!offered.has(row.proposalId)) {
+              offered.set(row.proposalId, { krRef, exact, snapshot });
+            }
+          }
+          return {
+            receipts: result.receipts,
+            decisions: result.decisions.map(({ row }) => row),
+          };
+        })
+        .finally(() => {
+          recovery = undefined;
+        })),
     registerOffered,
     readSource,
     transferRef: transfer.register,
@@ -353,7 +352,6 @@ export const createKrSession = (
     close: (): void => {
       owners.clear();
       previews.clear();
-      appending.clear();
       offered.clear();
       attempts.clear();
       recovering.clear();

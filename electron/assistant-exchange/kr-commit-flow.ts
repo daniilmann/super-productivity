@@ -32,7 +32,10 @@ interface KrCommitPorts {
   isLive: () => boolean;
   signal: AbortSignal;
   readSnapshot: (krRef: string) => Promise<AssistantMeasurementSnapshot | undefined>;
-  appendDecision: (proposalId: string, prepared: KrPrepared) => Promise<void>;
+  appendDecision: (
+    request: AssistantMeasurementRequest,
+    prepared: KrPrepared,
+  ) => Promise<void>;
 }
 
 type KrCommit = (
@@ -87,7 +90,7 @@ export const createKrCommitFlow = ({
     prepared: KrPrepared,
   ): Promise<{ plan: ReturnType<typeof prepareKrPlan>; links: KrLinks } | undefined> => {
     const { proposalId } = request;
-    await appendDecision(proposalId, prepared);
+    await appendDecision(request, prepared);
     const current = await document({ operation: 'kr-read-proposal', proposalId });
     if (
       !isLive() ||

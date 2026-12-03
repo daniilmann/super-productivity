@@ -9,6 +9,8 @@ import type {
   AssistantMeasurementChoice,
   AssistantMeasurementPreview,
   AssistantMeasurementReceipt,
+  AssistantMeasurementReview,
+  AssistantReviewAction,
   AssistantRecoveredMeasurement,
 } from './measurement-package';
 
@@ -58,6 +60,10 @@ export interface AssistantC1Api {
   applyMeasurements: (
     preview: AssistantMeasurementPreview,
   ) => Promise<AssistantMeasurementReceipt[] | undefined>;
+  reviewMeasurement: (
+    proposalId: string,
+    action: AssistantReviewAction,
+  ) => Promise<AssistantMeasurementReview | undefined>;
   measurementStatus: (
     attemptId: string,
   ) => Promise<AssistantMeasurementReceipt | undefined>;

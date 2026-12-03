@@ -39,20 +39,32 @@ const c1SaveCredential = getC1Element('save-credential', HTMLButtonElement);
 
 const c1Manual = 'Ручная работа доступна в основном окне.';
 const { c1SurfaceView } = window as C1SurfaceWindow;
-const c1Recovery = c1SurfaceView?.createRecovery(c1Api, c1Manual, {
-  section: getC1Element('measurement-recovery', HTMLElement),
-  list: getC1Element('recovered-measurements', HTMLElement),
-  check: getC1Element('check-recovered-measurements', HTMLButtonElement),
-});
+const c1Recovery = c1SurfaceView?.createRecovery(
+  c1Api,
+  c1Manual,
+  {
+    section: getC1Element('measurement-recovery', HTMLElement),
+    list: getC1Element('recovered-measurements', HTMLElement),
+    check: getC1Element('check-recovered-measurements', HTMLButtonElement),
+  },
+  () => refreshC1Dialogue(c1Version),
+);
 const { c1DialogueView } = window as C1DialogueWindow;
 const c1Measurements =
   c1DialogueView &&
-  new c1DialogueView.MeasurementList(c1Api, c1Manual, {
-    section: getC1Element('measurements', HTMLElement),
-    list: getC1Element('measurement-rows', HTMLOListElement),
-    message: getC1Element('measurement-message', HTMLElement),
-    apply: getC1Element('apply-measurements', HTMLButtonElement),
-  });
+  c1SurfaceView &&
+  new c1DialogueView.MeasurementList(
+    c1Api,
+    c1Manual,
+    {
+      section: getC1Element('measurements', HTMLElement),
+      list: getC1Element('measurement-rows', HTMLOListElement),
+      message: getC1Element('measurement-message', HTMLElement),
+      apply: getC1Element('apply-measurements', HTMLButtonElement),
+    },
+    c1SurfaceView.createDecisionButtons,
+    c1SurfaceView.updateDecisionButtons,
+  );
 const c1SessionUnavailable = 'Сессия ассистента недоступна.';
 const c1AvailabilityMessages = new Map([
   ['adapter-unavailable', 'Адаптер ассистента пока недоступен.'],
@@ -220,8 +232,8 @@ const showC1SendStatus = (result: C1SendStatus | undefined): void => {
 
 const refreshC1Dialogue = async (version: number): Promise<void> => {
   const view = await c1Api.dialogue();
-  if (view && version === c1Version && c1DialogueView) {
-    c1DialogueView.renderTurns(view, c1Turns);
+  if (view && version === c1Version) {
+    c1SurfaceView?.renderTurns(view, c1Turns);
     c1Measurements?.render(view);
     c1Dialogue.hidden = view.turns.length === 0 && view.measurements.length === 0;
   }

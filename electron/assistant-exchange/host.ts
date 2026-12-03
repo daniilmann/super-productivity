@@ -6,7 +6,6 @@ import type { BrowserWindowConstructorOptions, WebFrameMain } from 'electron';
 import { getIsLocked, getIsQuiting } from '../shared-state';
 import { assertSecureWebPreferences } from '../web-preferences-guard';
 import {
-  assistantUnavailable,
   createAssistantConsentBroker,
   createAssistantDialogue,
   isSameAssistantScope,
@@ -18,7 +17,12 @@ import type {
 } from './consent-broker';
 import type { AssistantDialogueRuntime } from './assistant-dialogue';
 import { createC1Drafts } from './c1-drafts';
-import { bindC1Journal, createC1Commands, createC1ProfileCommands } from './c1-ipc';
+import {
+  bindC1Journal,
+  bindC1Recovery,
+  createC1Commands,
+  createC1ProfileCommands,
+} from './c1-ipc';
 import {
   bindAssistantCredentialRead,
   createAssistantCredentialSetup,
@@ -28,8 +32,10 @@ import type { AssistantDraftStore } from './draft-channel';
 import type { ReadAssistantSource } from './dialogue-provenance';
 import type { KrProfileSetup } from './kr-profile-setup';
 import type { OpenKrJournal } from './kr-projection-watch';
-import type { AssistantMeasurementSnapshot } from './measurement-model';
-import type { AssistantC1Api, AssistantC1Availability } from './surface-api';
+import type {
+  AssistantMeasurementRecovery,
+  AssistantMeasurementSnapshot,
+} from './measurement-model';
 
 export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntime) & {
   credentialSetup?: AssistantCredentialSetup;
@@ -43,7 +49,7 @@ interface AssistantDialogueContext {
     runtime?: AssistantRuntime;
     getTrustBinding?: () => string | undefined;
     openJournal?: OpenKrJournal;
-    recover?: (krRef: string) => ReturnType<AssistantC1Api['recoverMeasurements']>;
+    recover?: (krRef: string) => Promise<AssistantMeasurementRecovery | undefined>;
     readSource?: ReadAssistantSource;
     transferRef?: (
       krRef: string,
@@ -304,30 +310,21 @@ export const createAssistantExchange = (
         },
       });
 
-    const getAvailability = async (): Promise<AssistantC1Availability> => ({
-      ...((await (dialogue ?? broker)?.getAvailability()) ??
-        assistantUnavailable('adapter-unavailable')),
-      canSetCredential: credentials?.available() ?? false,
-    });
-
     const openJournal = verifiedDocument?.openJournal;
     const runCommand = createC1Commands({
       dialogue,
       broker,
       drafts,
       profile: profileCommands,
-      recoverMeasurements: async (sender, attemptId) => {
-        const recover = verifiedDocument?.recover;
-        if (!krRef || !drafts?.hasKeyResult() || !recover) return [];
-        const result = await recover(krRef).catch(() => undefined);
-        if (getAvailableSurface()?.senderFrame !== sender || !drafts.hasKeyResult())
-          return [];
-        return !attemptId || result?.some((receipt) => receipt.attemptId === attemptId)
-          ? result
-          : undefined;
-      },
+      recoverMeasurements: bindC1Recovery(
+        krRef,
+        verifiedDocument?.recover,
+        drafts,
+        getAvailableSurface,
+        dialogue,
+      ),
       openJournal: bindC1Journal(window, openJournal, getAvailableSurface, dialogue),
-      getAvailability,
+      credentialAvailable: () => credentials?.available() ?? false,
       setCredential: (credential) =>
         credentials?.set(credential) ?? Promise.resolve(false),
     });

@@ -60,6 +60,11 @@ const api: AssistantC1Api = {
       'apply-measurements',
       preview,
     ) as ReturnType<AssistantC1Api['applyMeasurements']>,
+  reviewMeasurement: (proposalId, action) =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'review-measurement', {
+      proposalId,
+      action,
+    }) as ReturnType<AssistantC1Api['reviewMeasurement']>,
   measurementStatus: (attemptId) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',

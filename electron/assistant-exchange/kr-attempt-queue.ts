@@ -20,6 +20,7 @@ interface KrAttemptQueue {
     run: () => Promise<KrHostStatus | undefined>,
   ): AssistantMeasurementReceipt;
   read(attemptId: string): Promise<AssistantMeasurementReceipt | undefined>;
+  runInOrder<T>(run: () => Promise<T>): Promise<T>;
   clear(): void;
 }
 
@@ -99,7 +100,17 @@ export const createKrAttemptQueue = (
     }
   };
 
+  const runInOrder = <T>(run: () => Promise<T>): Promise<T> => {
+    const result = execution.then(run);
+    execution = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+
   return {
+    runInOrder,
     get: (attemptId: string): AssistantMeasurementReceipt | undefined =>
       attempts.get(attemptId)?.result,
     enqueue: (
@@ -113,7 +124,7 @@ export const createKrAttemptQueue = (
         reservation,
       };
       attempts.set(attemptId, attempt);
-      execution = execution.then(async () => {
+      void runInOrder(async () => {
         const status = isLive()
           ? await run().catch(() => undefined)
           : { state: 'failed' as const, attemptId };

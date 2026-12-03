@@ -4,6 +4,8 @@ type C1MeasurementView = import('./assistant-dialogue').AssistantDialogueView;
 type C1MeasurementOffer = import('./measurement-package').AssistantVerifiedMeasurement;
 type C1MeasurementPreview = import('./measurement-package').AssistantMeasurementPreview;
 type C1MeasurementReceipt = import('./measurement-package').AssistantMeasurementReceipt;
+type C1ReviewAction = import('./measurement-model').AssistantReviewAction;
+type C1Review = import('./measurement-model').AssistantMeasurementReview;
 
 interface C1MeasurementElements {
   section: HTMLElement;
@@ -19,6 +21,9 @@ interface C1MeasurementControl {
   outcome: HTMLElement;
   check: HTMLButtonElement;
   journal: HTMLButtonElement;
+  decisions: C1DecisionButtons;
+  review?: C1Review;
+  reviewing: boolean;
   receipt?: C1MeasurementReceipt;
   submitted?: 'pending' | 'unknown';
 }
@@ -32,12 +37,15 @@ class C1MeasurementList {
   private revision = 0;
   private available = false;
   private applying = false;
+  private canReview = false;
   private statusPoll?: number;
 
   constructor(
     private readonly api: C1MeasurementApi,
     private readonly manual: string,
     private readonly elements: C1MeasurementElements,
+    private readonly createDecisionButtons: typeof createC1DecisionButtons,
+    private readonly updateDecisionButtons: typeof updateC1DecisionButtons,
   ) {
     elements.apply.addEventListener('click', (event) => {
       if (!event.isTrusted || !this.preview || this.applying) {
@@ -63,7 +71,9 @@ class C1MeasurementList {
   render(view: C1MeasurementView): void {
     const { measurements, measurementState, turns } = view;
     const available = measurementState?.available ?? false;
-    let changed = available !== this.available;
+    const canReview = measurementState?.canReview ?? false;
+    let changed = available !== this.available || canReview !== this.canReview;
+    this.canReview = canReview;
     this.available = available;
     const live = new Set(measurements.map(({ proposalId }) => proposalId));
     for (const [id, row] of this.rows) {
@@ -78,6 +88,14 @@ class C1MeasurementList {
       if (!this.rows.has(offer.proposalId)) {
         const input = ownerInput.get(offer.turnId) ?? '';
         this.addRow(offer, input.slice(offer.quoteRef.start, offer.quoteRef.end));
+        changed = true;
+      }
+    }
+    for (const offer of measurements) {
+      const row = this.rows.get(offer.proposalId);
+      if (row && !row.reviewing && row.review !== offer.review) {
+        row.review = offer.review;
+        row.include.checked = false;
         changed = true;
       }
     }
@@ -132,7 +150,11 @@ class C1MeasurementList {
 
   private getChoices(): C1MeasurementChoice[] {
     return [...this.rows].flatMap(([proposalId, row]) =>
-      row.include.checked && !row.receipt && !row.submitted
+      row.include.checked &&
+      !row.receipt &&
+      !row.submitted &&
+      !row.reviewing &&
+      (!row.review || row.review === 'reconsidered')
         ? [{ proposalId, approvedValue: row.value.value }]
         : [],
     );
@@ -149,14 +171,14 @@ class C1MeasurementList {
     sourceLabel.textContent = 'Источник измерения';
     const citation = document.createElement('p');
     citation.className = 'dialogue-text';
-    citation.textContent = `«${quote}» · ${krRef}`;
+    citation.textContent = quote ? `«${quote}» · ${krRef}` : krRef;
     source.append(sourceLabel, citation);
 
     const includeLabel = document.createElement('label');
     const include = document.createElement('input');
     include.type = 'checkbox';
     include.setAttribute('aria-describedby', original.id);
-    include.checked = true;
+    include.checked = !offer.recovered && offer.review === undefined;
     includeLabel.append(include, ' Выбрать для внесения');
     const valueLabel = document.createElement('label');
     const approved = document.createElement('input');
@@ -200,7 +222,19 @@ class C1MeasurementList {
       this.prepare();
     });
 
-    item.append(original, source, includeLabel, valueLabel, outcome, check, journal);
+    const decisions = this.createDecisionButtons((action) => {
+      void this.review(proposalId, action);
+    });
+    item.append(
+      original,
+      source,
+      includeLabel,
+      valueLabel,
+      outcome,
+      ...Object.values(decisions),
+      check,
+      journal,
+    );
     this.elements.list.append(item);
     this.rows.set(proposalId, {
       item,
@@ -209,6 +243,9 @@ class C1MeasurementList {
       outcome,
       check,
       journal,
+      decisions,
+      review: offer.review,
+      reviewing: false,
     });
   }
 
@@ -216,12 +253,22 @@ class C1MeasurementList {
     const ready = new Set(this.preview?.rows.map(({ proposalId }) => proposalId));
     for (const [proposalId, row] of this.rows) {
       const status = row.receipt?.status ?? row.submitted;
-      const unlocked = this.available && !this.applying && !status;
+      const open = !row.review || row.review === 'reconsidered';
+      const unlocked =
+        this.available && !this.applying && !status && !row.reviewing && open;
+      const decision = this.updateDecisionButtons(
+        row.decisions,
+        row.review,
+        row.reviewing,
+        this.canReview && !this.applying && !status,
+      );
       row.include.disabled = !unlocked;
       row.value.disabled = !unlocked;
       row.check.hidden = !awaitsStatus(status) && status !== 'unknown';
-      row.journal.hidden = !status;
-      if (status === 'pending') {
+      row.journal.hidden = !status && row.review === undefined;
+      if (decision) {
+        row.outcome.textContent = decision;
+      } else if (status === 'pending') {
         row.outcome.textContent = 'Внесение ожидает подтверждения.';
       } else if (status === 'committed') {
         row.outcome.textContent = row.receipt?.saved
@@ -238,6 +285,39 @@ class C1MeasurementList {
           ? 'Открыто.'
           : 'Открыто · исключено из внесения.';
       }
+    }
+  }
+
+  private async review(proposalId: string, action: C1ReviewAction): Promise<void> {
+    const row = this.rows.get(proposalId);
+    if (!row || row.reviewing || this.applying) return;
+    row.reviewing = true;
+    const hadFocus = document.activeElement === row.decisions[action];
+    this.clearPreview();
+    const result = await this.api
+      .reviewMeasurement(proposalId, action)
+      .catch(() => 'unknown' as const);
+    if (this.rows.get(proposalId) !== row) return;
+    row.reviewing = false;
+    if (result) {
+      row.review = result;
+      row.include.checked = false;
+    }
+    this.prepare();
+    if (!result) {
+      row.outcome.textContent =
+        'Не удалось подтвердить действие. Проверьте текущее состояние.';
+    }
+    if (hadFocus && document.activeElement === document.body) {
+      const next =
+        result === 'reconsidered'
+          ? row.include
+          : result === 'deferred'
+            ? row.decisions.reconsider
+            : result
+              ? row.journal
+              : row.decisions[action];
+      next.focus();
     }
   }
 
@@ -328,73 +408,8 @@ class C1MeasurementList {
   }
 }
 
-const renderC1Text = (tag: 'p' | 'li', text: string): HTMLElement => {
-  const element = document.createElement(tag);
-  element.className = 'dialogue-text';
-  element.textContent = text;
-  return element;
-};
-
-const renderC1Turns = (
-  { turns, measurementState }: C1MeasurementView,
-  container: HTMLElement,
-): void => {
-  const articles = turns.map(({ turnId, input, response }) => {
-    const article = document.createElement('article');
-    article.dataset.testid = 'assistant-dialogue-turn';
-    article.append(renderC1Text('p', input));
-    if (!response) {
-      return article;
-    }
-    const observations = document.createElement('ul');
-    observations.dataset.testid = 'assistant-dialogue-observations';
-    observations.setAttribute('aria-label', 'Наблюдения');
-    for (const [index, { text, sourceRef }] of response.observations.entries()) {
-      const item = renderC1Text('li', text);
-      const citation = document.createElement('span');
-      citation.id = `source-${turnId}-${String(index)}`;
-      citation.hidden = true;
-      citation.textContent = ` ${sourceRef}`;
-      const link = document.createElement('a');
-      link.href = `#${citation.id}`;
-      link.textContent = 'Источник';
-      link.dataset.sourceRef = sourceRef;
-      link.setAttribute('aria-controls', citation.id);
-      link.setAttribute('aria-expanded', 'false');
-      link.addEventListener('click', (event) => {
-        event.preventDefault();
-        citation.hidden = !citation.hidden;
-        link.setAttribute('aria-expanded', String(!citation.hidden));
-      });
-      item.append(' ', link, citation);
-      observations.append(item);
-    }
-    const assumptions = document.createElement('ul');
-    assumptions.dataset.testid = 'assistant-dialogue-assumptions';
-    assumptions.setAttribute('aria-label', 'Предположения');
-    for (const { text } of response.assumptions) {
-      assumptions.append(renderC1Text('li', text));
-    }
-    if (observations.childElementCount) {
-      article.append(observations);
-    }
-    if (assumptions.childElementCount) {
-      article.append(assumptions);
-    }
-    for (const { krRef, value } of measurementState ? [] : response.proposals) {
-      const proposal = renderC1Text('p', `Предложенное измерение · ${String(value)}`);
-      proposal.dataset.testid = 'assistant-dialogue-proposal';
-      proposal.dataset.krRef = krRef;
-      article.append(proposal);
-    }
-    return article;
-  });
-  container.replaceChildren(...articles);
-};
-
 const c1DialoguePresentation = {
   MeasurementList: C1MeasurementList,
-  renderTurns: renderC1Turns,
 };
 type C1DialogueWindow = Window & { c1DialogueView?: typeof c1DialoguePresentation };
 
