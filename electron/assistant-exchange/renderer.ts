@@ -134,7 +134,7 @@ const showC1DraftWarning = (warning?: C1DraftWarning): void => {
 };
 
 const showC1Preview = (preview: C1Preview): void => {
-  c1Status.textContent = '';
+  if (c1Available) c1Status.textContent = '';
   c1Binding = preview.bindingId;
   c1Recipient.textContent = `${preview.recipient.providerId} · ${preview.recipient.model} · ${preview.recipient.method} ${preview.recipient.url}${preview.accountLabel ? ` · ${preview.accountLabel}` : ''}`;
   c1Body.textContent = preview.body;

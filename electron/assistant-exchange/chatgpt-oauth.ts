@@ -32,7 +32,7 @@ interface Grant {
 }
 
 type JsonObject = Record<string, unknown>;
-const asObject = (value: unknown): JsonObject => {
+export const readChatGptObject = (value: unknown): JsonObject => {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new Error('Invalid ChatGPT response');
   return value as JsonObject;
@@ -44,7 +44,12 @@ const random = (): string => randomBytes(32).toString('base64url');
 const readJson = async (url: string, init: RequestInit): Promise<JsonObject> => {
   const response = await fetch(url, { ...init, redirect: 'error' });
   if (!response.ok) throw new Error('ChatGPT request failed');
-  return asObject(await response.json());
+  return readChatGptObject(await response.json());
+};
+
+const expiresAtFromSeconds = (seconds: number): number => {
+  const millis = seconds * 1000;
+  return Date.now() + millis;
 };
 
 const grant = async (
@@ -57,13 +62,15 @@ const grant = async (
     signal,
   });
   const { access_token, refresh_token, token_type, expires_in, scope, id_token } = reply;
+  const expiresAt =
+    typeof expires_in === 'number' ? expiresAtFromSeconds(expires_in) : NaN;
   if (
     !nonempty(access_token) ||
     !nonempty(refresh_token) ||
     typeof token_type !== 'string' ||
     token_type.toLowerCase() !== 'bearer' ||
     typeof expires_in !== 'number' ||
-    !Number.isFinite(Date.now() + expires_in * 1000) ||
+    !Number.isFinite(expiresAt) ||
     expires_in <= 0 ||
     typeof scope !== 'string' ||
     !scope.split(/\s+/).includes(DIRECT_SCOPE)
@@ -72,9 +79,28 @@ const grant = async (
   return {
     accessToken: access_token,
     refreshToken: refresh_token,
-    expiresAt: Date.now() + expires_in * 1000,
+    expiresAt,
     idToken: nonempty(id_token) ? id_token : undefined,
   };
+};
+
+const identityKey = async (
+  kid: string,
+  signal: AbortSignal,
+): Promise<JsonObject | undefined> => {
+  const discovery = await readJson(`${AUTH_ORIGIN}/.well-known/openid-configuration`, {
+    signal,
+  });
+  if (discovery.issuer !== AUTH_ORIGIN || !nonempty(discovery.jwks_uri))
+    throw new Error('Invalid ChatGPT issuer');
+  const keyUrl = new URL(discovery.jwks_uri);
+  if (keyUrl.origin !== AUTH_ORIGIN || keyUrl.username || keyUrl.password || keyUrl.hash)
+    throw new Error('Invalid ChatGPT key origin');
+  const { keys } = await readJson(keyUrl.href, { signal });
+  const candidates: unknown[] = Array.isArray(keys) ? keys : [];
+  return candidates
+    .map(readChatGptObject)
+    .find((key) => key.kid === kid && key.kty === 'RSA');
 };
 
 const identity = async (
@@ -83,11 +109,12 @@ const identity = async (
   signal: AbortSignal,
   nonce?: string,
 ): Promise<Pick<ChatGptCredential, 'subject' | 'label'>> => {
-  const [header, payload, signature, extra] = token.split('.');
-  if (!header || !payload || !signature || extra !== undefined)
+  const segments = token.split('.');
+  const [header, payload, signature] = segments;
+  if (segments.length !== 3 || !header || !payload || !signature)
     throw new Error('Invalid ChatGPT identity');
   const decode = (segment: string): JsonObject =>
-    asObject(JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')));
+    readChatGptObject(JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')));
   const { alg, kid } = decode(header);
   const claims = decode(payload);
   const { iss, exp, aud, azp, sub, email, name } = claims;
@@ -106,23 +133,15 @@ const identity = async (
   )
     throw new Error('Invalid ChatGPT identity');
 
-  const discovery = await readJson(`${AUTH_ORIGIN}/.well-known/openid-configuration`, {
-    signal,
-  });
-  if (discovery.issuer !== AUTH_ORIGIN || !nonempty(discovery.jwks_uri))
-    throw new Error('Invalid ChatGPT issuer');
-  const keyUrl = new URL(discovery.jwks_uri);
-  if (keyUrl.origin !== AUTH_ORIGIN || keyUrl.username || keyUrl.password || keyUrl.hash)
-    throw new Error('Invalid ChatGPT key origin');
-  const { keys } = await readJson(keyUrl.href, { signal });
-  const jwk =
-    Array.isArray(keys) && keys.find((key) => key?.kid === kid && key.kty === 'RSA');
+  const jwk = await identityKey(kid, signal);
   if (
     !jwk ||
+    !nonempty(jwk.n) ||
+    !nonempty(jwk.e) ||
     !verify(
       'RSA-SHA256',
       Buffer.from(`${header}.${payload}`),
-      createPublicKey({ key: jwk, format: 'jwk' }),
+      createPublicKey({ key: { kty: 'RSA', n: jwk.n, e: jwk.e }, format: 'jwk' }),
       Buffer.from(signature, 'base64url'),
     )
   )
@@ -138,11 +157,17 @@ interface Callback {
   clientId: string;
 }
 
+interface OAuthListener {
+  redirect: string;
+  result: Promise<Callback>;
+  close: () => void;
+}
+
 const listen = async (
   state: string,
   savedClient: string | undefined,
   signal: AbortSignal,
-) => {
+): Promise<OAuthListener> => {
   signal.throwIfAborted();
   let resolveCallback!: (value: Callback) => void;
   let rejectCallback!: (reason: unknown) => void;
@@ -177,12 +202,11 @@ const listen = async (
       clientId !== DYNAMIC_CLIENT &&
       /^[a-zA-Z0-9_-]{1,200}$/.test(clientId) &&
       (!savedClient || clientId === savedClient);
+    response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Referrer-Policy', 'no-referrer');
     response
-      .writeHead(accepted ? 200 : 400, {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer',
-      })
+      .writeHead(accepted ? 200 : 400)
       .end(
         accepted
           ? 'Authorization received. Return to SP Telos.'
@@ -191,7 +215,9 @@ const listen = async (
     if (accepted) resolveCallback({ code, clientId });
     else rejectCallback(new Error('ChatGPT authorization declined'));
   });
-  const abort = (): void => rejectCallback(signal.reason);
+  const abort = (): void => {
+    rejectCallback(signal.reason);
+  };
   signal.addEventListener('abort', abort, { once: true });
   const close = (): void => {
     signal.removeEventListener('abort', abort);
@@ -206,7 +232,7 @@ const listen = async (
     if (!address || typeof address === 'string')
       throw new Error('ChatGPT callback unavailable');
     return {
-      redirect: `http://127.0.0.1:${address.port}${CALLBACK_PATH}`,
+      redirect: `http://127.0.0.1:${String(address.port)}${CALLBACK_PATH}`,
       result,
       close,
     };

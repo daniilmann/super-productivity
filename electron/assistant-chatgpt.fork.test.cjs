@@ -42,6 +42,9 @@ const fixture = (t, stream) => {
     dialogue,
     requests,
     offers,
+    signOut: () => {
+      account = undefined;
+    },
     changeAccount: () => {
       account = { binding: 'second', label: 'Второй тестовый аккаунт' };
     },
@@ -129,4 +132,15 @@ test('ChatGPT stream closing after text preserves input without a turn, offer, o
   const view = dialogue.getDialogue(frame);
   assert.deepEqual(view.turns, []);
   assert.equal(view.draft, TEXT);
+});
+
+test('local drafting and restoration can prepare while signed out', async (t) => {
+  const { dialogue, requests, preview, signOut } = fixture(t, completed);
+  signOut();
+  const restored = await preview();
+  assert.equal(restored.accountLabel, undefined);
+  assert.equal(dialogue.getDialogue(frame).draft, TEXT);
+  assert.equal((await dialogue.getAvailability()).status, 'unavailable');
+  assert.deepEqual(await dialogue.send(frame, restored.bindingId), { status: 'denied' });
+  assert.equal(requests.length, 0);
 });

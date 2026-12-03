@@ -61,8 +61,9 @@ export const createChatGptRuntime = (userData: string): AssistantProviderTranspo
     return undefined;
   };
 
-  const write = (key: string, account: SavedAccount): void =>
+  const write = (key: string, account: SavedAccount): void => {
     writeAtomically(accountPath(key), safeStorage.encryptString(JSON.stringify(account)));
+  };
 
   const getHostId = (): string => {
     const file = join(directory, 'installation');

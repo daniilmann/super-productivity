@@ -28,13 +28,13 @@ interface PreparedPreview {
 
 interface PreviewPorts extends Pick<
   AssistantDialoguePorts,
-  'getRecipient' | 'readSource' | 'oauth' | 'prepareTurn'
+  'getRecipient' | 'readSource' | 'prepareTurn'
 > {
   getAccount: () => Account;
 }
 
 export const prepareDialoguePreview = async (
-  { getRecipient, readSource, oauth, prepareTurn, getAccount }: PreviewPorts,
+  { getRecipient, readSource, prepareTurn, getAccount }: PreviewPorts,
   { surface, turns }: { surface: AssistantSurface; turns: ReadonlyMap<string, SentTurn> },
   input: AssistantDraftInput,
   isCurrent: () => boolean,
@@ -87,9 +87,7 @@ export const prepareDialoguePreview = async (
     history: history.map(({ turn }) => turn),
   });
   const account = getAccount();
-  const binding =
-    (!oauth || account) &&
-    createAssistantBinding(prepareTurn?.(payload) ?? payload, recipient);
+  const binding = createAssistantBinding(prepareTurn?.(payload) ?? payload, recipient);
   if (!binding) return undefined;
   return { draft, sources, binding, account };
 };

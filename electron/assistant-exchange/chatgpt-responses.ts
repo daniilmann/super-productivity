@@ -1,7 +1,7 @@
 import type { AssistantDialogueRuntime } from './dialogue-api';
 import type { AssistantRecipient } from './consent-broker';
 import { MAX_TURN_BYTES } from './assistant-binding';
-import { CHATGPT_RESOURCE } from './chatgpt-oauth';
+import { CHATGPT_RESOURCE, readChatGptObject } from './chatgpt-oauth';
 
 export const CHATGPT_RECIPIENT: AssistantRecipient = Object.freeze({
   providerId: 'OpenAI',
@@ -31,28 +31,26 @@ export const prepareChatGptTurn = (input: string): string =>
   });
 
 const completeText = (event: unknown): Uint8Array => {
-  const entry = event as {
-    response?: {
-      status?: unknown;
-      output?: {
-        type?: unknown;
-        role?: unknown;
-        content?: { type?: unknown; text?: unknown }[];
-      }[];
-    };
-  };
-  const response = entry?.response;
-  if (response?.status !== 'completed' || !Array.isArray(response.output))
+  const response = readChatGptObject(readChatGptObject(event).response);
+  if (response.status !== 'completed' || !Array.isArray(response.output))
     throw new Error('ChatGPT response incomplete');
-  const messages = response.output.filter((item) => item.type !== 'reasoning');
+  const output: unknown[] = response.output;
+  const messages = output
+    .map(readChatGptObject)
+    .filter((item) => item.type !== 'reasoning');
   const [message] = messages;
-  const [content] = Array.isArray(message?.content) ? message.content : [];
   if (
     messages.length !== 1 ||
     message.type !== 'message' ||
     message.role !== 'assistant' ||
-    message.content?.length !== 1 ||
-    content?.type !== 'output_text' ||
+    !Array.isArray(message.content) ||
+    message.content.length !== 1
+  )
+    throw new Error('Invalid ChatGPT output');
+  const items: unknown[] = message.content;
+  const content = readChatGptObject(items[0]);
+  if (
+    content.type !== 'output_text' ||
     typeof content.text !== 'string' ||
     Buffer.byteLength(content.text) > MAX_TURN_BYTES
   )
@@ -67,12 +65,12 @@ const consumeEvent = (block: string): Uint8Array | undefined => {
     .map((line) => line.slice(5).replace(/^ /, ''))
     .join('\n');
   if (!data) return undefined;
-  const event = JSON.parse(data) as { type?: string };
-  if (event?.type === 'response.completed') return completeText(event);
+  const event = readChatGptObject(JSON.parse(data));
+  if (event.type === 'response.completed') return completeText(event);
   if (
-    event?.type === 'response.failed' ||
-    event?.type === 'response.incomplete' ||
-    event?.type === 'error'
+    event.type === 'response.failed' ||
+    event.type === 'response.incomplete' ||
+    event.type === 'error'
   )
     throw new Error('ChatGPT response incomplete');
   return undefined;
@@ -111,18 +109,17 @@ export const postChatGptTurn: AssistantDialogueRuntime['post'] = async (
 ) => {
   if (
     recipient.url !== CHATGPT_RECIPIENT.url ||
-    recipient.method !== 'POST' ||
     recipient.model !== CHATGPT_RECIPIENT.model ||
     recipient.providerId !== CHATGPT_RECIPIENT.providerId
   )
     throw new Error('Unexpected ChatGPT recipient');
   const response = await fetch(CHATGPT_RECIPIENT.url, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${credential}`,
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
-    },
+    headers: [
+      ['Authorization', `Bearer ${credential}`],
+      ['Content-Type', 'application/json'],
+      ['Accept', 'text/event-stream'],
+    ],
     body: Buffer.from(body),
     redirect: 'error',
     signal,

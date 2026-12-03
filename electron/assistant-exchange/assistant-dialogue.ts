@@ -294,7 +294,7 @@ export const createAssistantDialogue = (
       getSession() === active &&
       active.current === request &&
       request.accountBinding === getAccount()?.binding;
-    if (!isCurrent()) {
+    if ((ports.oauth && !request.accountBinding) || !isCurrent()) {
       revokeCurrent(active);
       return { status: 'denied' };
     }
