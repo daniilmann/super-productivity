@@ -165,9 +165,7 @@ export class WebJournalSaveFixture {
   private readonly _lockRequest = spyOn(navigator.locks, 'request');
   private _readTail!: jasmine.Spy<OperationLogStoreService['getUnsynced']>;
   private _readSnapshot!: jasmine.Spy<OperationLogStoreService['loadStateCache']>;
-  private _readCursor!: jasmine.Spy<
-    ReturnType<typeof createSuperSyncProvider>['getLastServerSeq']
-  >;
+  private _readCursor!: jasmine.Spy<this['superSync']['getLastServerSeq']>;
   private _downloads!: jasmine.Spy<OperationLogSyncService['downloadRemoteOps']>;
   private _uploads!: jasmine.Spy<OperationLogSyncService['uploadPendingOps']>;
   private _getExchangeProvider!: jasmine.Spy<
@@ -303,7 +301,7 @@ export class WebJournalSaveFixture {
         },
         { provide: SnackService, useValue: snack },
         { provide: TranslateService, useValue: {} },
-        { provide: MatDialog, useValue: {} },
+        { provide: MatDialog, useValue: { openDialogs: [] } },
         { provide: ReminderService, useValue: {} },
         { provide: SyncIncompatibleVersionNoticeService, useValue: {} },
         { provide: SyncUploadRejectionNoticeService, useValue: {} },
@@ -412,5 +410,6 @@ export class WebJournalSaveFixture {
     });
     expect(this._downloads).toHaveBeenCalledTimes(1);
     expect(this._uploads).toHaveBeenCalledTimes(1);
+    expect(this._readCursor.calls.count()).withContext('SuperSync cursor reads').toBe(0);
   }
 }

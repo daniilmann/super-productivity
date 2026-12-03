@@ -26,7 +26,7 @@ export const ordinaryExchangeLeafProviders = (): Provider[] => [
   },
   { provide: SnackService, useValue: { open: jasmine.createSpy('open') } },
   { provide: TranslateService, useValue: {} },
-  { provide: MatDialog, useValue: {} },
+  { provide: MatDialog, useValue: { openDialogs: [] } },
   { provide: ReminderService, useValue: {} },
   { provide: SyncIncompatibleVersionNoticeService, useValue: {} },
   { provide: SyncUploadRejectionNoticeService, useValue: {} },
