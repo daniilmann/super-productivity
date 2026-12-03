@@ -125,10 +125,15 @@ export const postChatGptTurn: AssistantDialogueRuntime['post'] = async (
     redirect: 'error',
     signal,
   });
+  const contentType = response.headers
+    .get('content-type')
+    ?.split(';', 1)[0]
+    .trim()
+    .toLowerCase();
   if (
     !response.ok ||
     !response.body ||
-    response.headers.get('content-type')?.split(';')[0].trim() !== 'text/event-stream'
+    (contentType && contentType !== 'text/event-stream')
   ) {
     void response.body?.cancel().catch(() => undefined);
     return { status: response.ok ? 502 : response.status, body: new Uint8Array() };

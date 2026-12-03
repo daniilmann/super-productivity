@@ -173,3 +173,32 @@ test('local drafting and restoration can prepare while signed out', async (t) =>
   assert.deepEqual(await dialogue.send(frame, restored.bindingId), { status: 'denied' });
   assert.equal(requests.length, 0);
 });
+
+test('ChatGPT accepts a completed stream without a Content-Type header', async (t) => {
+  const response = new Response(Buffer.from(completed));
+  assert.equal(response.headers.get('Content-Type'), null);
+  t.mock.method(globalThis, 'fetch', async () => response);
+  const result = await postChatGptTurn(
+    { recipient: CHATGPT_RECIPIENT, body: Buffer.from('{}') },
+    'local-test-value',
+  );
+  assert.equal(result.status, 200);
+  assert.equal(Buffer.from(result.body).toString('utf8'), REPLY);
+});
+
+test('ChatGPT rejects an explicit non-SSE media type even with a completed event', async (t) => {
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(Buffer.from(completed), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  );
+  const result = await postChatGptTurn(
+    { recipient: CHATGPT_RECIPIENT, body: Buffer.from('{}') },
+    'local-test-value',
+  );
+  assert.equal(result.status, 502);
+  assert.equal(result.body.byteLength, 0);
+});
