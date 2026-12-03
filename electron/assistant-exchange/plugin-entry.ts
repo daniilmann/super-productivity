@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
+import { getCanonicalPath } from '../journal-profile';
 import { assistantExchange } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
 import { createChatGptRuntime } from './chatgpt-runtime';
@@ -26,21 +27,22 @@ export const createPackagedAssistantPluginEntry = (
   profile?: AssistantProfilePort,
   transport?: Pick<AssistantDialogueRuntime, 'getRecipient' | 'post'>,
   ownerPresence?: KrProfilePresencePort,
+  stockUserData = getCanonicalPath(app.getPath('userData'), true),
 ): ((parent: BrowserWindow) => void) => {
-  const stockUserData = app.getPath('userData');
+  const userData = app.getPath('userData');
   const presence = profile ? undefined : (ownerPresence ?? createMacKrProfilePresence());
   const ownerProfile = presence && createKrOwnerProfile(presence);
   const source = profile ?? ownerProfile;
   let ports: AssistantPluginPorts | undefined;
-  const capture = createKrCaptureStore(join(stockUserData, KR_CAPTURE_DIRECTORY));
+  const capture = createKrCaptureStore(join(userData, KR_CAPTURE_DIRECTORY));
   if (source) {
     registerAssistantPluginScheme();
     const runtime = transport
       ? createMacAssistantRuntime(transport)
       : process.platform === 'darwin' && app.isPackaged
-        ? createChatGptRuntime(stockUserData)
+        ? createChatGptRuntime(userData)
         : undefined;
-    const archive = createAssistantPluginArchiveStore(stockUserData);
+    const archive = createAssistantPluginArchiveStore(userData);
     ports = {
       profile: source,
       ownerProfile,
@@ -62,7 +64,10 @@ export const createPackagedAssistantPluginEntry = (
   }
   return (parent) => {
     const admitted =
-      ownerProfile && app.getPath('userData') !== stockUserData ? undefined : ports;
+      ownerProfile &&
+      (!stockUserData || getCanonicalPath(app.getPath('userData')) !== stockUserData)
+        ? undefined
+        : ports;
     installAssistantPluginEntry(parent, admitted);
     if (admitted?.stockPage && ownerProfile)
       installKrCapture(parent, admitted.stockPage, ownerProfile, capture, () => {

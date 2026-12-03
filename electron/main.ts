@@ -24,4 +24,4 @@ if (!profile.hasSingleInstanceLock) {
   }
   process.exit(0);
 }
-startApp(profile.getRendererOwnership);
+startApp(profile.getRendererOwnership, profile.stockUserData);

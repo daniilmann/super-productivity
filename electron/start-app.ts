@@ -69,8 +69,14 @@ let idleTimeHandler: IdleTimeHandler;
 
 export const startApp = (
   getJournalProfileOwnership: GetJournalProfileOwnership,
+  stockUserData: string | null,
 ): void => {
-  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry();
+  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry(
+    undefined,
+    undefined,
+    undefined,
+    stockUserData,
+  );
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
   initializeProtocolHandling(IS_DEV, app, () => mainWin);
 
