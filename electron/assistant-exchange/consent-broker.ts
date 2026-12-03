@@ -36,6 +36,7 @@ export interface AssistantRecipient {
 }
 
 export interface AssistantPreview {
+  accountLabel?: string;
   bindingId: string;
   body: string;
   recipient: AssistantRecipient;

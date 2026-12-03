@@ -62,15 +62,34 @@ export interface AssistantOfferOrigin {
   isCurrent(): boolean;
 }
 
+export interface AssistantOAuthPort {
+  canSignIn: (trust: string | undefined) => boolean;
+  getAccount: (
+    trust: string | undefined,
+  ) => { label: string; binding: string } | undefined;
+  signIn: (getTrust: () => string | undefined, signal: AbortSignal) => Promise<boolean>;
+}
+
+export type AssistantProviderTransport = Pick<
+  AssistantDialogueRuntime,
+  'getRecipient' | 'readCredential' | 'post' | 'oauth' | 'prepareTurn'
+>;
+
 export interface AssistantDialogueRuntime
   extends
     Pick<AssistantExchangePorts, 'getRecipient' | 'readCredential'>,
     AssistantMeasurementPorts {
+  oauth?: AssistantOAuthPort;
+  prepareTurn?: (payload: string) => string;
   readSource: ReadAssistantSource;
   post: (
-    request: { recipient: Readonly<AssistantRecipient>; body: Uint8Array },
+    request: {
+      recipient: Readonly<AssistantRecipient>;
+      body: Uint8Array;
+      signal?: AbortSignal;
+    },
     credential: string,
-  ) => Promise<AssistantRawReply>;
+  ) => Promise<AssistantRawReply | { status: 'incomplete' }>;
   registerOffered: (
     offer: AssistantOfferedMeasurement,
     scope: Readonly<AssistantScope>,
@@ -81,6 +100,7 @@ export interface AssistantDialogueRuntime
 
 export interface AssistantDialoguePorts extends AssistantDialogueRuntime {
   getLiveSurface: () => AssistantSurface | undefined;
+  getTrustBinding?: () => string | undefined;
 }
 
 export interface AssistantDialogue {

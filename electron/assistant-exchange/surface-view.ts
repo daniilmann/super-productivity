@@ -368,6 +368,7 @@ const c1FailureMessages = new Map([
   ['redirect', 'Провайдер запросил перенаправление.'],
   ['provider-error', 'Провайдер не принял запрос.'],
   ['invalid-response', 'Ответ не прошёл проверку.'],
+  ['incomplete-response', 'Ответ оборвался. Ввод сохранён.'],
 ]);
 const renderC1SendStatus = (
   statusElement: HTMLElement,
@@ -385,8 +386,33 @@ const renderC1SendStatus = (
   check.hidden = status !== 'pending' && status !== 'unknown';
 };
 
+const c1AvailabilityMessages = new Map([
+  ['adapter-unavailable', 'Адаптер ассистента пока недоступен.'],
+  ['credential-unavailable', 'Ключ недоступен в защищённом хранилище.'],
+  ['session-unavailable', 'Сессия ассистента недоступна.'],
+]);
+type C1Availability = import('./surface-api').AssistantC1Availability;
+const c1AvailabilityMessage = (
+  availability: Extract<C1Availability, { status: 'unavailable' }>,
+): string | undefined =>
+  availability.oauth?.canSignIn
+    ? 'Войдите через ChatGPT.'
+    : c1AvailabilityMessages.get(availability.reason);
+
+const renderC1ChatGptAccount = (
+  button: HTMLButtonElement,
+  oauth: C1Availability['oauth'],
+): void => {
+  button.hidden = !oauth?.canSignIn;
+  button.textContent = oauth?.account
+    ? `Сменить аккаунт ChatGPT · ${oauth.account}`
+    : 'Войти через ChatGPT';
+};
+
 const c1SurfacePresentation = {
   renderSendStatus: renderC1SendStatus,
+  availabilityMessage: c1AvailabilityMessage,
+  renderChatGptAccount: renderC1ChatGptAccount,
   initializeProfile: initializeC1Profile,
   createRecovery: createC1RecoveryView,
   bindClipboard: bindC1Clipboard,

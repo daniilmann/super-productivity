@@ -103,6 +103,10 @@ const api: AssistantC1Api = {
     ipcRenderer.invoke('assistant-exchange:c1', 'create-profile-key') as ReturnType<
       AssistantC1Api['createProfileKey']
     >,
+  signInChatGpt: () =>
+    ipcRenderer.invoke('assistant-exchange:c1', 'chatgpt-sign-in') as ReturnType<
+      AssistantC1Api['signInChatGpt']
+    >,
   setCredential: (credential) =>
     ipcRenderer.invoke(
       'assistant-exchange:c1',

@@ -1,23 +1,21 @@
 import {
-  createAssistantBinding,
+  assistantUnavailable,
   getAssistantAvailability,
   getPinnedAssistantRecipient,
   isSameAssistantRecipient,
   isSameAssistantSurface,
-  MAX_TURN_BYTES,
   readAssistantCredential,
   type PendingPreview,
 } from './assistant-binding';
 import type { AssistantSurface } from './consent-broker';
 import {
-  getDialogueHistory,
   matchesDialogueSources,
   readDialogueSources,
-  readDraftInput,
   type AssistantDraftInput,
   type AssistantSource,
   type SentTurn,
 } from './dialogue-provenance';
+import { prepareDialoguePreview } from './dialogue-preview';
 import { readDialogueReply, type AssistantDialogueResponse } from './dialogue-response';
 
 import {
@@ -49,6 +47,7 @@ interface PreparedTurn {
   sources: Map<string, AssistantSource>;
   stop?: () => void;
   dispatched: boolean;
+  accountBinding?: string;
 }
 
 interface DialogueSession {
@@ -82,6 +81,8 @@ export const createAssistantDialogue = (
   ports: AssistantDialoguePorts,
 ): AssistantDialogue => {
   let session: DialogueSession | undefined;
+  const getAccount = (): ReturnType<NonNullable<typeof ports.oauth>['getAccount']> =>
+    ports.oauth?.getAccount(ports.getTrustBinding?.());
 
   const revoke = (): void => {
     if (session) {
@@ -135,72 +136,27 @@ export const createAssistantDialogue = (
     const revision = active.revision;
     const isCurrent = (): boolean =>
       getSession() === active && active.revision === revision;
-    const draft = readDraftInput(input);
-    const recipient = getPinnedAssistantRecipient(ports.getRecipient);
-    if (!draft || !recipient || Buffer.byteLength(draft.text) > MAX_TURN_BYTES) {
-      return undefined;
-    }
-    const history = getDialogueHistory(active.turns, draft.historyTurnIds ?? []);
-    if (!history) {
-      return undefined;
-    }
-    const refs = new Set<string>();
-    for (const ref of [draft.krRef, draft.transferRef]) {
-      if (ref !== undefined) {
-        refs.add(ref);
-      }
-    }
-    for (const previous of history) {
-      for (const ref of previous.sources.keys()) {
-        refs.add(ref);
-      }
-    }
-    const sources = await readDialogueSources(
-      active.surface,
-      refs,
-      ports.readSource,
+    const prepared = await prepareDialoguePreview(
+      { ...ports, getAccount },
+      active,
+      input,
       isCurrent,
     );
-    if (
-      !sources ||
-      !isCurrent() ||
-      (draft.krRef !== undefined && sources.get(draft.krRef)?.kind !== 'key-result') ||
-      (draft.transferRef !== undefined &&
-        (sources.get(draft.transferRef)?.kind !== 'transfer' ||
-          sources.get(draft.transferRef)?.text !== draft.text)) ||
-      !history.every((previous) => matchesDialogueSources(previous.sources, sources))
-    ) {
-      return undefined;
-    }
-    const currentRecipient = getPinnedAssistantRecipient(ports.getRecipient);
-    if (!currentRecipient || !isSameAssistantRecipient(recipient, currentRecipient)) {
-      return undefined;
-    }
-
-    const context: { ref: string; text: string }[] = [];
-    const keyResult = draft.krRef && sources.get(draft.krRef);
-    if (keyResult && draft.krRef) {
-      context.push({ ref: draft.krRef, text: keyResult.text });
-    }
-    const binding = createAssistantBinding(
-      JSON.stringify({
-        input: draft.text,
-        context,
-        history: history.map(({ turn }) => turn),
-      }),
-      recipient,
-    );
-    if (!binding) {
-      return undefined;
-    }
+    if (!prepared || !isCurrent()) return undefined;
+    const { draft, sources, binding, account } = prepared;
     active.draft = draft.text;
     active.current = {
       draft,
       binding,
       sources,
       dispatched: false,
+      accountBinding: account?.binding,
     };
-    return { ...binding.shown, recipient: { ...recipient } };
+    return {
+      ...binding.shown,
+      recipient: { ...binding.shown.recipient },
+      ...(account && { accountLabel: account.label }),
+    };
   };
 
   const validateSources = async (
@@ -255,17 +211,17 @@ export const createAssistantDialogue = (
   ): Promise<void> => {
     const { bindingId, recipient } = request.binding.shown;
     const turn = { turnId: bindingId, input: request.draft.text };
-    active.turns.set(bindingId, { turn, sources: request.sources });
+    if (!ports.oauth) active.turns.set(bindingId, { turn, sources: request.sources });
     request.dispatched = true;
+    const lifetime = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stopped = new Promise<typeof STOPPED>((resolve) => {
       request.stop = () => {
+        lifetime.abort();
         resolve(STOPPED);
       };
       timer = setTimeout(() => {
-        if (isCurrent()) {
-          revokeCurrent(active);
-        }
+        if (active.current === request) revokeCurrent(active);
       }, ports.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS);
     });
 
@@ -275,7 +231,11 @@ export const createAssistantDialogue = (
       const raw: unknown = await Promise.race([
         stopped,
         ports.post(
-          { recipient: { ...recipient }, body: request.binding.bytes },
+          {
+            recipient: { ...recipient },
+            body: request.binding.bytes,
+            ...(ports.oauth && { signal: lifetime.signal }),
+          },
           credential,
         ),
       ]);
@@ -304,6 +264,7 @@ export const createAssistantDialogue = (
     } finally {
       clearTimeout(timer);
       request.stop = undefined;
+      if (active.current === request && !isCurrent()) revokeCurrent(active);
     }
 
     if (isCurrent()) {
@@ -329,10 +290,16 @@ export const createAssistantDialogue = (
       return { status: 'denied' };
     }
 
+    const isCurrent = (): boolean =>
+      getSession() === active &&
+      active.current === request &&
+      request.accountBinding === getAccount()?.binding;
+    if (!isCurrent()) {
+      revokeCurrent(active);
+      return { status: 'denied' };
+    }
     active.outcomes.set(bindingId, { status: 'pending' });
     const recipient = request.binding.shown.recipient;
-    const isCurrent = (): boolean =>
-      getSession() === active && active.current === request;
     const credential = await readAssistantCredential(
       ports.readCredential,
       active.surface,
@@ -341,6 +308,7 @@ export const createAssistantDialogue = (
     const valid = credential && (await validateSources(active, request, isCurrent));
     const pinned = getPinnedAssistantRecipient(ports.getRecipient);
     if (!isCurrent()) {
+      if (active.current === request) revokeCurrent(active);
       return { status: 'denied' };
     }
     if (
@@ -363,7 +331,14 @@ export const createAssistantDialogue = (
   return {
     updateDraft,
     send,
-    getAvailability: () => getAssistantAvailability(() => getSession()?.surface, ports),
+    getAvailability: async () =>
+      ports.oauth
+        ? !getSession()
+          ? assistantUnavailable('session-unavailable')
+          : getAccount()
+            ? { status: 'available' }
+            : assistantUnavailable('credential-unavailable')
+        : getAssistantAvailability(() => getSession()?.surface, ports),
     getStatus: (senderFrame, bindingId) => ({
       ...(sessionFor(senderFrame)?.outcomes.get(bindingId) ?? { status: 'denied' }),
     }),

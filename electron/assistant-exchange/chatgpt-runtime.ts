@@ -1,0 +1,144 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { safeStorage, shell } from 'electron';
+import type { AssistantOAuthPort, AssistantProviderTransport } from './dialogue-api';
+import { refreshChatGpt, signInChatGpt, type ChatGptCredential } from './chatgpt-oauth';
+import {
+  CHATGPT_RECIPIENT,
+  postChatGptTurn,
+  prepareChatGptTurn,
+} from './chatgpt-responses';
+
+interface SavedAccount extends ChatGptCredential {
+  binding: string;
+}
+
+const writeAtomically = (path: string, data: Buffer | string): void => {
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, data, { mode: 0o600, flag: 'wx' });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+};
+
+export const createChatGptRuntime = (userData: string): AssistantProviderTransport => {
+  const directory = join(userData, 'assistant-chatgpt');
+  const inProgress = new Set<string>();
+  const canSignIn = (): boolean => {
+    try {
+      return safeStorage.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  };
+  const accountPath = (binding: string): string => join(directory, `${binding}.account`);
+  const bindingFor = (trust: string | undefined): string | undefined =>
+    trust && /^[0-9a-f]{64}$/.test(trust) && canSignIn() ? trust : undefined;
+
+  const read = (key: string): SavedAccount | undefined => {
+    try {
+      const data = JSON.parse(
+        safeStorage.decryptString(readFileSync(accountPath(key))),
+      ) as SavedAccount;
+      if (
+        [
+          data.clientId,
+          data.subject,
+          data.label,
+          data.binding,
+          data.accessToken,
+          data.refreshToken,
+        ].every((value) => typeof value === 'string' && value.length > 0) &&
+        Number.isFinite(data.expiresAt)
+      )
+        return data;
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  };
+
+  const write = (key: string, account: SavedAccount): void =>
+    writeAtomically(accountPath(key), safeStorage.encryptString(JSON.stringify(account)));
+
+  const getHostId = (): string => {
+    const file = join(directory, 'installation');
+    try {
+      const hostId = readFileSync(file, 'utf8');
+      if (!/^urn:uuid:[0-9a-f-]{36}$/.test(hostId))
+        throw new Error('Invalid installation ID');
+      return hostId;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const hostId = `urn:uuid:${randomUUID()}`;
+      writeAtomically(file, hostId);
+      return hostId;
+    }
+  };
+
+  const oauth: AssistantOAuthPort = {
+    canSignIn: (trust) => !!bindingFor(trust),
+    getAccount: (trust) => {
+      const key = bindingFor(trust);
+      const account = key && !inProgress.has(key) ? read(key) : undefined;
+      return account && { binding: account.binding, label: account.label };
+    },
+    signIn: async (getTrust, lifetime) => {
+      const key = bindingFor(getTrust());
+      if (!key || inProgress.has(key) || lifetime.aborted) return false;
+      inProgress.add(key);
+      try {
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+        const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180_000)]);
+        const account = await signInChatGpt({
+          clientId: read(key)?.clientId,
+          hostId: getHostId(),
+          open: (url) => shell.openExternal(url),
+          signal,
+        });
+        if (signal.aborted || key !== bindingFor(getTrust())) return false;
+        write(key, { ...account, binding: randomUUID() });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        inProgress.delete(key);
+      }
+    },
+  };
+
+  const readCredential: AssistantProviderTransport['readCredential'] = async (
+    _scope,
+    recipient,
+    trust,
+  ) => {
+    const key = bindingFor(trust);
+    if (!key || inProgress.has(key) || recipient.url !== CHATGPT_RECIPIENT.url)
+      return undefined;
+    const account = read(key);
+    if (!account) return undefined;
+    if (account.expiresAt > Date.now() + 60_000) return account.accessToken;
+    // The active C1 broker serializes consent. A sign-in that finishes during
+    // rotation supersedes the old grant, even when its subject is the same.
+    try {
+      const rotated = await refreshChatGpt(account, AbortSignal.timeout(15_000));
+      if (inProgress.has(key) || read(key)?.refreshToken !== account.refreshToken)
+        return undefined;
+      write(key, { ...rotated, binding: account.binding });
+      return rotated.accessToken;
+    } catch {
+      return undefined;
+    }
+  };
+
+  return {
+    getRecipient: () => CHATGPT_RECIPIENT,
+    readCredential,
+    oauth,
+    prepareTurn: prepareChatGptTurn,
+    post: postChatGptTurn,
+  };
+};

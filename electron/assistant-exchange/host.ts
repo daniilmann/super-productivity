@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, powerMonitor, session } from 'electron';
-import type { BrowserWindowConstructorOptions, WebFrameMain } from 'electron';
+import { app, powerMonitor } from 'electron';
+import type { BrowserWindow, WebFrameMain } from 'electron';
 import { getIsLocked, getIsQuiting } from '../shared-state';
-import { assertSecureWebPreferences } from '../web-preferences-guard';
+import { createC1Window, PAGE, PAGE_URL } from './c1-window';
 import {
   createAssistantConsentBroker,
   createAssistantDialogue,
@@ -15,10 +13,11 @@ import type {
   AssistantScope,
   AssistantSurface,
 } from './consent-broker';
-import type { AssistantDialogueRuntime } from './assistant-dialogue';
+import type { AssistantDialogueRuntime, AssistantOAuthPort } from './dialogue-api';
 import { createC1Drafts } from './c1-drafts';
 import {
   bindC1Journal,
+  bindC1OAuth,
   bindC1Recovery,
   createC1Commands,
   createC1ProfileCommands,
@@ -40,6 +39,7 @@ import type {
 
 export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntime) & {
   credentialSetup?: AssistantCredentialSetup;
+  oauth?: AssistantOAuthPort;
 };
 
 interface AssistantDialogueContext {
@@ -89,16 +89,6 @@ export interface AssistantExchange {
   revoke: () => void;
 }
 
-const PAGE = join(__dirname, 'index.html');
-const PAGE_URL = pathToFileURL(PAGE).href;
-const RESOURCE_URLS = new Set([
-  PAGE_URL,
-  pathToFileURL(join(__dirname, 'renderer.js')).href,
-  pathToFileURL(join(__dirname, 'dialogue-view.js')).href,
-  pathToFileURL(join(__dirname, 'surface-view.js')).href,
-  pathToFileURL(join(__dirname, 'surface.css')).href,
-]);
-
 const canOpenC1 = (parent: BrowserWindow): boolean =>
   app.isReady() &&
   !app.commandLine.hasSwitch('no-sandbox') &&
@@ -142,41 +132,6 @@ const canOpenContext = (
     ? canOpenAssistant(parent, scope)
     : !!context?.profileSetup && canOpenC1(parent));
 
-const createC1Window = (parent: BrowserWindow): BrowserWindow => {
-  const localSession = session.fromPartition('assistant-exchange', { cache: false });
-  localSession.setPermissionCheckHandler(() => false);
-  localSession.setPermissionRequestHandler((_contents, _permission, respond) => {
-    respond(false);
-  });
-  localSession.webRequest.onBeforeRequest(({ url }, respond) => {
-    respond({ cancel: !RESOURCE_URLS.has(url) });
-  });
-  const webPreferences: BrowserWindowConstructorOptions['webPreferences'] = {
-    session: localSession,
-    preload: join(__dirname, 'preload.js'),
-    sandbox: true,
-    contextIsolation: true,
-    nodeIntegration: false,
-    nodeIntegrationInSubFrames: false,
-    nodeIntegrationInWorker: false,
-    webSecurity: true,
-    webviewTag: false,
-    allowRunningInsecureContent: false,
-    disableDialogs: true,
-    devTools: false,
-    spellcheck: false,
-  };
-  assertSecureWebPreferences(webPreferences, 'assistant-exchange');
-  return new BrowserWindow({
-    parent,
-    title: 'Ассистент Planner',
-    show: false,
-    width: 660,
-    height: 650,
-    webPreferences,
-  });
-};
-
 export const createAssistantExchange = (
   defaultRuntime?: AssistantRuntime,
 ): AssistantExchange => {
@@ -213,7 +168,9 @@ export const createAssistantExchange = (
     let revoked = false;
     const profileCommands = createC1ProfileCommands(profileSetup, window, !scope);
 
+    const oauthLifetime = new AbortController();
     const markRevoked = (): void => {
+      oauthLifetime.abort();
       revoked = true;
       frame = undefined;
       profileCommands.cancel();
@@ -266,7 +223,11 @@ export const createAssistantExchange = (
       credentials?.pending() || profileCommands.pending() ? undefined : getLiveSurface();
     const dialogue =
       scope && runtime && 'readSource' in runtime
-        ? createAssistantDialogue({ ...runtime, getLiveSurface: getAvailableSurface })
+        ? createAssistantDialogue({
+            ...runtime,
+            getLiveSurface: getAvailableSurface,
+            getTrustBinding,
+          })
         : undefined;
     const broker =
       scope && runtime && !('readSource' in runtime)
@@ -327,6 +288,13 @@ export const createAssistantExchange = (
         dialogue,
       ),
       openJournal: bindC1Journal(window, openJournal, getAvailableSurface, dialogue),
+      oauth: bindC1OAuth(
+        runtime,
+        getLiveSurface,
+        getTrustBinding,
+        oauthLifetime.signal,
+        dialogue,
+      ),
       credentialAvailable: () => credentials?.available() ?? false,
       setCredential: (credential) =>
         credentials?.set(credential) ?? Promise.resolve(false),

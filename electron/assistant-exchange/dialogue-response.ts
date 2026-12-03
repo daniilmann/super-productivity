@@ -201,7 +201,7 @@ const parseDialogueResponse = (
 
 export type DialogueResponseFailure = {
   status: 'failed';
-  reason: 'redirect' | 'provider-error' | 'invalid-response';
+  reason: 'redirect' | 'provider-error' | 'invalid-response' | 'incomplete-response';
 };
 
 type DialogueReply =
@@ -214,6 +214,9 @@ export const readDialogueReply = (
   krRef: string | undefined,
   ownerInput: boolean,
 ): DialogueReply => {
+  if (hasOnlyFields(raw, ['status']) && raw.status === 'incomplete') {
+    return { failure: { status: 'failed', reason: 'incomplete-response' } };
+  }
   if (
     !hasOnlyFields(raw, ['status', 'body']) ||
     typeof raw.status !== 'number' ||

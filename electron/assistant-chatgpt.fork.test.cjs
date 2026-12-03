@@ -1,0 +1,132 @@
+const assert = require('node:assert/strict');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const { test } = require('node:test');
+const { createAssistantDialogue } = require('./assistant-exchange/assistant-dialogue.js');
+const {
+  CHATGPT_RECIPIENT,
+  postChatGptTurn,
+  prepareChatGptTurn,
+} = require('./assistant-exchange/chatgpt-responses.js');
+
+const TEXT = 'Синтетическое измерение 12.5.';
+const REPLY = JSON.stringify({ observations: [], assumptions: [], proposals: [] });
+const frame = {};
+const surface = {
+  senderFrame: frame,
+  documentSessionId: 'test',
+  profileId: 'test',
+  generation: 1,
+};
+
+const fixture = (t, stream) => {
+  let account = { binding: 'first', label: 'Первый тестовый аккаунт' };
+  const requests = [];
+  const offers = [];
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    requests.push({ url, ...request, body: Buffer.from(request.body) });
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const dialogue = createAssistantDialogue({
+    getLiveSurface: () => surface,
+    getRecipient: () => CHATGPT_RECIPIENT,
+    readCredential: async () => 'local-test-value',
+    oauth: { getAccount: () => account },
+    prepareTurn: prepareChatGptTurn,
+    post: postChatGptTurn,
+    readSource: async () => undefined,
+    registerOffered: async (offer) => {
+      offers.push(offer);
+    },
+  });
+  return {
+    dialogue,
+    requests,
+    offers,
+    changeAccount: () => {
+      account = { binding: 'second', label: 'Второй тестовый аккаунт' };
+    },
+    preview: () => dialogue.updateDraft(frame, { text: TEXT }),
+  };
+};
+
+const settled = async (dialogue, bindingId) => {
+  for (let check = 0; check < 30; check++) {
+    const result = dialogue.getStatus(frame, bindingId);
+    if (result.status !== 'pending') return result;
+    await nextTurn();
+  }
+  assert.fail('The request did not settle');
+};
+
+const event = (data) => `data: ${JSON.stringify(data)}\r\n\r\n`;
+const completed = event({
+  type: 'response.completed',
+  response: {
+    status: 'completed',
+    output: [
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: REPLY }],
+      },
+    ],
+  },
+});
+
+test('ChatGPT OAuth binds the visible account and exact preview to one POST', async (t) => {
+  const split = completed.indexOf('response.completed') + 10;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(completed.slice(0, split)));
+      controller.enqueue(Buffer.from(completed.slice(split)));
+      controller.close();
+    },
+  });
+  const { dialogue, requests, preview, changeAccount } = fixture(t, stream);
+  const stale = await preview();
+  assert.equal(stale.accountLabel, 'Первый тестовый аккаунт');
+  changeAccount();
+  assert.deepEqual(await dialogue.send(frame, stale.bindingId), { status: 'denied' });
+  assert.equal(requests.length, 0);
+
+  const next = await preview();
+  assert.equal(next.accountLabel, 'Второй тестовый аккаунт');
+  const body = JSON.parse(next.body);
+  assert.equal(JSON.parse(body.input[0].content).input, TEXT);
+  assert.equal(body.store, false);
+  assert.equal(body.stream, true);
+  assert.ok(!Object.hasOwn(body, 'tools'));
+  await Promise.all([
+    dialogue.send(frame, next.bindingId),
+    dialogue.send(frame, next.bindingId),
+  ]);
+  assert.deepEqual(await settled(dialogue, next.bindingId), { status: 'sent' });
+  assert.deepEqual(await dialogue.send(frame, next.bindingId), { status: 'sent' });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, CHATGPT_RECIPIENT.url);
+  assert.equal(requests[0].method, 'POST');
+  assert.deepEqual(requests[0].body, Buffer.from(next.body));
+  assert.equal(dialogue.getDialogue(frame).turns.length, 1);
+});
+
+test('ChatGPT stream closing after text preserves input without a turn, offer, or retry', async (t) => {
+  const { dialogue, requests, offers, preview } = fixture(
+    t,
+    event({ type: 'response.output_text.delta', delta: REPLY }),
+  );
+  const { bindingId } = await preview();
+  assert.deepEqual(await dialogue.send(frame, bindingId), { status: 'pending' });
+  assert.deepEqual(await settled(dialogue, bindingId), {
+    status: 'failed',
+    reason: 'incomplete-response',
+  });
+  assert.deepEqual(await dialogue.send(frame, bindingId), {
+    status: 'failed',
+    reason: 'incomplete-response',
+  });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(offers, []);
+  const view = dialogue.getDialogue(frame);
+  assert.deepEqual(view.turns, []);
+  assert.equal(view.draft, TEXT);
+});

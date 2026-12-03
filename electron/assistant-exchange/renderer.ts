@@ -34,6 +34,7 @@ const c1Send = getC1Element('send', HTMLButtonElement);
 const c1Cancel = getC1Element('cancel', HTMLButtonElement);
 const c1Check = getC1Element('check-status', HTMLButtonElement);
 const c1Setup = getC1Element('setup', HTMLDetailsElement);
+const c1ChatGpt = getC1Element('chatgpt-sign-in', HTMLButtonElement);
 const c1Credential = getC1Element('credential', HTMLInputElement);
 const c1SaveCredential = getC1Element('save-credential', HTMLButtonElement);
 
@@ -69,11 +70,6 @@ const c1Measurements =
     c1SurfaceView.focusDecision,
   );
 const c1SessionUnavailable = 'Сессия ассистента недоступна.';
-const c1AvailabilityMessages = new Map([
-  ['adapter-unavailable', 'Адаптер ассистента пока недоступен.'],
-  ['credential-unavailable', 'Ключ недоступен в защищённом хранилище.'],
-  ['session-unavailable', c1SessionUnavailable],
-]);
 const c1DraftMessages = new Map<C1DraftWarning, string>([
   ['unavailable', 'Локальное хранилище черновика недоступно.'],
   ['read-failed', 'Не удалось прочитать черновик на этом устройстве.'],
@@ -104,11 +100,10 @@ const refreshC1Availability = async (): Promise<void> => {
   const availability = await c1Api.availability();
   c1Available = availability?.status === 'available';
   c1Setup.hidden = !availability?.canSetCredential;
+  c1SurfaceView?.renderChatGptAccount(c1ChatGpt, availability?.oauth);
   c1Send.disabled = !c1Available || !c1Binding || !c1SelectionReady;
   if (availability?.status === 'unavailable') {
-    const message =
-      c1AvailabilityMessages.get(availability.reason) ?? c1SessionUnavailable;
-    c1Status.textContent = `${message} ${c1Manual}`;
+    c1Status.textContent = `${c1SurfaceView?.availabilityMessage(availability) ?? c1SessionUnavailable} ${c1Manual}`;
   } else if (c1Available) {
     c1Status.textContent = '';
   } else {
@@ -141,7 +136,7 @@ const showC1DraftWarning = (warning?: C1DraftWarning): void => {
 const showC1Preview = (preview: C1Preview): void => {
   c1Status.textContent = '';
   c1Binding = preview.bindingId;
-  c1Recipient.textContent = `${preview.recipient.providerId} · ${preview.recipient.model} · ${preview.recipient.method} ${preview.recipient.url}`;
+  c1Recipient.textContent = `${preview.recipient.providerId} · ${preview.recipient.model} · ${preview.recipient.method} ${preview.recipient.url}${preview.accountLabel ? ` · ${preview.accountLabel}` : ''}`;
   c1Body.textContent = preview.body;
   c1Preview.hidden = false;
   c1Cancel.disabled = false;
@@ -360,38 +355,39 @@ c1Check.addEventListener('click', () => {
   }
 });
 
-const saveC1Credential = async (): Promise<void> => {
+const changeC1Account = async (button: HTMLButtonElement): Promise<void> => {
+  const oauth = button === c1ChatGpt;
   const credential = c1Credential.value;
   c1Credential.value = '';
   ++c1Version;
   ++c1InputVersion;
   clearC1Preview();
-  c1SaveCredential.disabled = true;
+  button.disabled = true;
   c1Draft.disabled = true;
   c1Measurements?.clearPreview();
   try {
-    const saved = await c1Api.setCredential(credential);
+    const saved = await (oauth ? c1Api.signInChatGpt() : c1Api.setCredential(credential));
     await refreshC1Availability();
     if (c1HasDialogue) {
       await refreshC1Dialogue(c1Version);
     }
     if (!saved) {
-      c1Status.textContent = `Ключ не сохранён. ${c1Manual}`;
+      c1Status.textContent = `${oauth ? 'Вход через ChatGPT не завершён.' : 'Ключ не сохранён.'} ${c1Manual}`;
     }
     if (saved && c1Draft.value.trim()) {
       await prepareC1Preview();
     }
   } finally {
-    c1SaveCredential.disabled = false;
+    button.disabled = false;
     c1Draft.disabled = false;
   }
 };
 
-c1SaveCredential.addEventListener('click', (event) => {
-  if (event.isTrusted) {
-    void saveC1Credential().catch(showC1Error);
-  }
-});
+for (const button of [c1SaveCredential, c1ChatGpt]) {
+  button.addEventListener('click', (event) => {
+    if (event.isTrusted) void changeC1Account(button).catch(showC1Error);
+  });
+}
 const initializeC1 = async (): Promise<void> => {
   const version = c1Version;
   try {

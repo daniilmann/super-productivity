@@ -4,6 +4,7 @@ import { app } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { assistantExchange } from './host';
 import type { AssistantDialogueRuntime } from './dialogue-api';
+import { createChatGptRuntime } from './chatgpt-runtime';
 import {
   createMacAssistantRuntime,
   createMacKrAttestation,
@@ -34,7 +35,11 @@ export const createPackagedAssistantPluginEntry = (
   const capture = createKrCaptureStore(join(stockUserData, KR_CAPTURE_DIRECTORY));
   if (source) {
     registerAssistantPluginScheme();
-    const runtime = transport && createMacAssistantRuntime(transport);
+    const runtime = transport
+      ? createMacAssistantRuntime(transport)
+      : process.platform === 'darwin' && app.isPackaged
+        ? createChatGptRuntime(stockUserData)
+        : undefined;
     const archive = createAssistantPluginArchiveStore(stockUserData);
     ports = {
       profile: source,

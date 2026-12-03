@@ -16,6 +16,7 @@ import type {
 
 export type AssistantC1Availability = AssistantAvailability & {
   canSetCredential: boolean;
+  oauth?: { canSignIn: boolean; account?: string };
 };
 
 export type AssistantC1DraftWarning =
@@ -79,5 +80,6 @@ export interface AssistantC1Api {
   chooseProfile: () => Promise<boolean | undefined>;
   revokeProfile: () => Promise<boolean | undefined>;
   createProfileKey: () => Promise<KrProfilePublicKey | undefined>;
+  signInChatGpt: () => Promise<boolean | undefined>;
   setCredential: (credential: string) => Promise<boolean | undefined>;
 }

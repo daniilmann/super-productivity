@@ -25,7 +25,7 @@ import { createKrSession } from './kr-session';
 import { createKrSelection, type KrSelection } from './kr-selection';
 import type { KrDecisionReceipt } from './kr-decision';
 import type { AssistantRuntime } from './host';
-import type { AssistantDialogueRuntime } from './dialogue-api';
+import type { AssistantProviderTransport } from './dialogue-api';
 import { readAssistantPluginAssets } from './plugin-assets';
 import { installAssistantArchiveOffer } from './plugin-archive-ipc';
 import type { AssistantPluginArchiveStore } from './plugin-archive-store';
@@ -61,8 +61,7 @@ export interface AssistantPluginPorts {
   verifyArchive: (candidate: unknown) => Buffer | undefined;
   exchange: AssistantExchange;
   kr?: {
-    runtime: Pick<AssistantDialogueRuntime, 'getRecipient' | 'readCredential' | 'post'> &
-      Pick<AssistantRuntime, 'credentialSetup'>;
+    runtime: AssistantProviderTransport & Pick<AssistantRuntime, 'credentialSetup'>;
     attestation(binding: AssistantKrBinding): KrAttestation | undefined;
   };
 }

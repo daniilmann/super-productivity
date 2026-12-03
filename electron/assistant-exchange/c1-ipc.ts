@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebFrameMain } from 'electron';
 import type { AssistantDialogue } from './assistant-dialogue';
+import type { AssistantOAuthPort } from './dialogue-api';
 import type { C1Drafts } from './c1-drafts';
 import { assistantUnavailable } from './consent-broker';
 import type { AssistantConsentBroker, AssistantSurface } from './consent-broker';
@@ -27,6 +28,7 @@ interface C1CommandPorts {
     attemptId?: string,
   ) => ReturnType<AssistantC1Api['recoverMeasurements']>;
   openJournal?: (sender: WebFrameMain, proposalId: string) => boolean;
+  oauth?: ReturnType<typeof bindC1OAuth>;
   credentialAvailable: () => boolean;
   setCredential: (credential: string) => Promise<boolean>;
 }
@@ -48,6 +50,7 @@ export const createC1Commands = ({
   recoverMeasurements,
   openJournal,
   credentialAvailable,
+  oauth,
   setCredential,
 }: C1CommandPorts): C1CommandHandler => {
   const exchange = dialogue ?? broker;
@@ -55,6 +58,7 @@ export const createC1Commands = ({
     ...((await exchange?.getAvailability()) ??
       assistantUnavailable('adapter-unavailable')),
     canSetCredential: credentialAvailable(),
+    ...(oauth && { oauth: oauth.status() }),
   });
   const preview = (
     sender: WebFrameMain,
@@ -100,6 +104,10 @@ export const createC1Commands = ({
       }),
     ],
     ['availability', withoutArgs(getAvailability)],
+    [
+      'chatgpt-sign-in',
+      withoutArgs((sender) => isCurrent(sender) && oauth?.signIn(sender)),
+    ],
     [
       'recover-measurements',
       (sender, value, hasNoExtra) => {
@@ -200,6 +208,37 @@ export const createC1Commands = ({
     typeof command === 'string'
       ? handlers.get(command)?.(sender, value, hasNoExtra)
       : undefined;
+};
+
+interface C1OAuth {
+  status(): NonNullable<AssistantC1Availability['oauth']>;
+  signIn(sender: object): boolean | Promise<boolean>;
+}
+
+export const bindC1OAuth = (
+  runtime: { oauth?: AssistantOAuthPort } | undefined,
+  getLiveSurface: () => AssistantSurface | undefined,
+  getTrustBinding: (() => string | undefined) | undefined,
+  signal: AbortSignal,
+  dialogue: AssistantDialogue | undefined,
+): C1OAuth | undefined => {
+  const port = runtime?.oauth;
+  if (!port) return undefined;
+  const trust = (): string | undefined => getLiveSurface() && getTrustBinding?.();
+  return {
+    status: () => {
+      const binding = trust();
+      return {
+        canSignIn: port.canSignIn(binding),
+        account: port.getAccount(binding)?.label,
+      };
+    },
+    signIn: (sender) => {
+      if (!port.canSignIn(trust())) return false;
+      dialogue?.cancel(sender);
+      return port.signIn(trust, signal);
+    },
+  };
 };
 
 type C1CommandHandler = (
