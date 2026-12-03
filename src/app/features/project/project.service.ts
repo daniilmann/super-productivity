@@ -16,6 +16,7 @@ import {
 import { MatDialog } from '@angular/material/dialog';
 import { TaskService } from '../tasks/task.service';
 import { applyTaskLifecyclesInOrder } from '../tasks/weekly-planning/native-task-lifecycle';
+import { createProjectTaskCopy } from './create-project-task-copy';
 import { injectMoveCompletionTask } from './move-completion-task-to-inbox';
 import { addSubTask } from '../tasks/store/task.actions';
 import { Task, TaskState } from '../tasks/task.model';
@@ -539,27 +540,7 @@ export class ProjectService {
         .map((id) => taskState.entities[id])
         .filter((t): t is Task => t !== undefined && t !== null);
 
-      // copy and remove meta fields we don't want to pass as "additional"
-      /* eslint-disable @typescript-eslint/no-unused-vars */
-      const {
-        id,
-        parentId,
-        subTaskIds,
-        projectId,
-        created,
-        timeSpent,
-        timeSpentOnDay,
-        repeatCfgId,
-        ...taskDataToCopy
-      } = p;
-      /* eslint-enable @typescript-eslint/no-unused-vars */
-
-      const newParentTask = this._taskService.createNewTaskWithDefaults({
-        title: p.title,
-        additional: taskDataToCopy,
-        workContextType: WorkContextType.PROJECT,
-        workContextId: newProjectId,
-      });
+      const newParentTask = createProjectTaskCopy(this._taskService, p, newProjectId);
       taskIdMap.set(p.id, newParentTask.id);
 
       // dispatch addTask for the parent task
@@ -579,32 +560,11 @@ export class ProjectService {
       );
 
       // create subtasks
-      if (subTasks && subTasks.length > 0) {
-        for (const st of subTasks) {
-          /* eslint-disable @typescript-eslint/no-unused-vars */
-          const {
-            id: _id,
-            parentId: _parentId,
-            subTaskIds: _subTaskIds,
-            projectId: _projectId,
-            created: _created,
-            timeSpent: _timeSpent,
-            timeSpentOnDay: _timeSpentOnDay,
-            repeatCfgId: _repeatCfgId,
-            ...subTaskDataToCopy
-          } = st;
-          /* eslint-enable @typescript-eslint/no-unused-vars */
+      for (const st of subTasks) {
+        const newSub = createProjectTaskCopy(this._taskService, st, newProjectId);
+        taskIdMap.set(st.id, newSub.id);
 
-          const newSub = this._taskService.createNewTaskWithDefaults({
-            title: st.title,
-            additional: subTaskDataToCopy,
-            workContextType: WorkContextType.PROJECT,
-            workContextId: newProjectId,
-          });
-          taskIdMap.set(st.id, newSub.id);
-
-          this._store$.dispatch(addSubTask({ task: newSub, parentId: newParentTask.id }));
-        }
+        this._store$.dispatch(addSubTask({ task: newSub, parentId: newParentTask.id }));
       }
     }
   }

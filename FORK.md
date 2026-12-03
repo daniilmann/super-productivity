@@ -106,6 +106,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 40 | Restore accepted task trees on cold sync and resume the original archive checkpoint on local boot | `src/app/core/persistence/archive-db-adapter.service.ts`; `src/app/features/archive/archive.service.ts`; `src/app/op-log/apply/{archive-operation-handler.service,bulk-hydration.meta-reducer}.ts`; `src/app/op-log/persistence/{archive-store.service,operation-log-hydrator.service,operation-log-store.service}.ts` | permanent | `weekly-archive-cold-download.fork.spec.ts`; `weekly-archive-cold-restore.fork.spec.ts` |
 | 41 | Preserve an active reparent while replaying an older archive move and its accepted restore | `src/app/op-log/apply/{archive-operation-handler.service,operation-applier.service}.ts`; `src/app/op-log/persistence/archive-store.service.ts`; `src/app/root-store/meta/task-shared-meta-reducers/task-shared-lifecycle.reducer.ts` | permanent | `weekly-archive-reparent.fork.spec.ts` |
 | 42 | Capture archive moves before their flush and replay tagged restores through ordinary title edits | `src/app/features/archive/archive.service.ts`; `src/app/features/tasks/task.service.ts`; `src/app/features/tasks/task.service.spec.ts` | permanent | `weekly-archive-cold-tail-causal.fork.spec.ts`; `weekly-archive-cold-tail-controls.fork.spec.ts` |
+| 43 | Give copied project tasks their own weekly state and reopen copies of cancelled tasks | `src/app/features/project/project.service.ts` | permanent | `project-duplicate-weekly.fork.spec.ts`; `project.service.spec.ts`; `task-duplicate.service.spec.ts` |
 
 ## Upstream change budget
 
@@ -179,6 +180,8 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/features/tasks/weekly-planning/native-auto-close-dispatch.ts` and `native-auto-close.ts` — associate the parent effect with its exact triggering action and confirm its own capture.
 - `src/app/features/tasks/weekly-planning/reminder-completion.ts` and `reminder-removal-focus.ts` — reconcile pending reminders and focus live task rows through removal animations.
 - `src/app/features/project/move-completion-task-to-inbox.ts` — moves a weekly project tree after the parent reopens.
+- `src/app/features/project/create-project-task-copy.ts` — prepare fresh task records for project duplication.
+- `src/app/features/project/project-duplicate-weekly.fork.spec.ts` — project duplication with a planned task and a cancelled child.
 - `src/app/features/tasks/weekly-planning/weekly-native-sources.fork.spec.ts` — bulk selection, reminder and project behavior on the app store and operation log.
 - `src/app/features/tasks/weekly-planning/weekly-native-recovery.fork.spec.ts` with `weekly-native-recovery-fixture.spec.ts` — transaction abort, durable recovery and bulk reporting.
 - `src/app/features/tasks/weekly-planning/weekly-reminder-animation.fork.spec.ts` — focus during the dialog's live Angular leave animation.
