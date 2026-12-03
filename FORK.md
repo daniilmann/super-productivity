@@ -84,6 +84,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 21 | Retire queued work at the journal profile pause, settle active exchange and appends before replacement, and recheck the same profile when the connection returns | `src/app/imex/sync/{background-exit-sync,encryption-password-change,super-sync-devices,super-sync-restore,sync-wrapper}.service.ts`; `src/app/imex/sync/sync.effects.ts`; `src/app/op-log/backup/backup.service.ts`; `src/app/op-log/core/types/sync-results.types.ts`; `src/app/op-log/sync-providers/provider-manager.service.ts`; `src/app/op-log/sync/{immediate-upload,operation-log-download,operation-log-upload,sync-cycle-guard,ws-triggered-download}.service.ts` | permanent | `web-journal-ordinary-exchange.fork.spec.ts`; sync and backup specs |
 | 22 | Resume the saved SuperSync connection from Sync Settings after the owner has checked the backup and local data, then wait for the first confirmed sync before accepting journal entries | `src/app/imex/sync/dialog-sync-cfg/dialog-sync-cfg.component.{ts,html}`; `src/app/imex/sync/sync-config.service.ts`; `src/assets/i18n/en.json`; generated `src/app/t.const.ts` | permanent | `journal-profile-review.fork.spec.ts`; `dialog-sync-cfg.component.spec.ts` |
 | 23 | Share initialization between startup and the plugin route in `PluginService`, which owns discovery and activation, so a second discovery cannot replace the instance held by an open journal iframe | `src/app/plugins/plugin.service.ts` | permanent | `plugin-initialization.fork.spec.ts` |
+| 24 | Restore journal service state for each simulated device and exercise ordinary WebDAV sync after saving settings in an unbound profile | `src/app/op-log/testing/integration/sync-fuzz/sync-fuzz-harness.ts` | permanent | `journal-device-state.fork.spec.ts`; `web-journal-settings.service.fork.spec.ts` |
 
 ## Upstream change budget
 
@@ -160,6 +161,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
   `src/app/plugins/testing/journal-editor.fixtures.fork.spec.ts` — installed editor messaging, receipts and draft recovery.
 - `src/app/plugins/journal-paused-drafts.fork.spec.ts` — draft writes before sync, transaction settlement during an ordinary pause, and recovery after reopening the editor.
 - `src/app/op-log/persistence/operation-log-store.save-confirmation.fork.spec.ts`
+- `src/app/op-log/testing/integration/sync-fuzz/journal-device-state.fork.spec.ts` — pending appends across device turns and restart.
 - `src/app/plugins/util/plugin-iframe.save-confirmation.fork.spec.ts`
 - `e2e/tests/sync/supersync-save-confirmation.fork.spec.ts`
 - `src/app/imex/sync/journal-profile-admission.ts` and `journal-profile-admission.fork.spec.ts`
@@ -168,6 +170,7 @@ The fast gate also requires `packages/shared-schema`, `packages/sync-core`, and 
 - `src/app/imex/sync/journal-profile-review.ts`, `journal-profile-settings.ts`, and `journal-profile-sync-review.service.ts` — keep backup review with the current attempt, commit the saved settings, and wait for confirmed sync before journal capture.
 - `src/app/imex/sync/journal-profile-review.fork.spec.ts`
 - `src/app/imex/sync/web-journal-save-retry.fork.spec.ts` — browser retry after a transient failure during an unchanged Save.
+- `src/app/imex/sync/web-journal-settings.{service,setup}.fork.spec.ts` — durable settings and ordinary WebDAV exchange while the journal remains paused.
 - `src/app/imex/sync/native-journal-profile.setup.ts` — lazy setup of the shared journal settings and profile providers after the packaged Electron renderer confirms ownership.
 - `src/app/imex/sync/web-journal-append-reservations.fork.spec.ts`
 - `src/app/imex/sync/web-journal-config-projection.ts` and `src/app/op-log/sync-providers/journal-credential-transition.ts` — host-only commit and recovery for web sync settings.

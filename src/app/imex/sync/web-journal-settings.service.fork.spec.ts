@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { firstValueFrom } from 'rxjs';
+import { filter, firstValueFrom } from 'rxjs';
 import { SyncConfig } from '../../features/config/global-config.model';
 import { createWebdavProvider } from '../../op-log/sync-providers/file-based/webdav/webdav';
 import { createSuperSyncProvider } from '../../op-log/sync-providers/super-sync/super-sync';
@@ -135,9 +135,9 @@ describe('web journal settings Save', () => {
         .withContext('ordinary private settings are durable')
         .toBeTrue();
       expect(fixture.fetchStatus.calls.count()).toBe(0);
-      await fixture.expectPaused();
 
       if (isBound) {
+        await fixture.expectPaused();
         expect(
           await fixture.settings.updateSettingsFromForm(PREVIOUS_PUBLIC, true),
         ).toBeTrue();
@@ -152,6 +152,19 @@ describe('web journal settings Save', () => {
           .toBeTrue();
         expect(fixture.profile.canExchange).toBeTrue();
         expect(await fixture.superSync.getLastServerSeq()).toBe(37);
+      } else {
+        const providers = fixture.providers;
+        expect(fixture.profile.canExchange).toBeFalse();
+        const ready = await firstValueFrom(
+          providers.isProviderReady$.pipe(filter(Boolean)),
+        );
+        expect(ready).toBeTrue();
+        expect(providers.getActiveProvider()?.id).toBe(WEBDAV);
+        spyOn(providers, 'getLastSyncedProviderId').and.returnValue(null);
+        const rememberProvider = spyOn(providers, 'setLastSyncedProviderId');
+        await fixture.expectOrdinaryWebdavSync();
+        expect(rememberProvider).toHaveBeenCalledOnceWith(WEBDAV);
+        expect(fixture.fetchStatus).not.toHaveBeenCalled();
       }
     });
   }

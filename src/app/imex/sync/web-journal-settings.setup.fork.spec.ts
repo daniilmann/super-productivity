@@ -5,7 +5,6 @@ import { Action, provideStore } from '@ngrx/store';
 import { TranslateService } from '@ngx-translate/core';
 import { BehaviorSubject, firstValueFrom, of } from 'rxjs';
 import { DataInitStateService } from '../../core/data-init/data-init-state.service';
-import { LegacyPfDbService } from '../../core/persistence/legacy-pf-db.service';
 import { SnackService } from '../../core/snack/snack.service';
 import { DEFAULT_GLOBAL_CONFIG } from '../../features/config/default-global-config.const';
 import { SyncConfig } from '../../features/config/global-config.model';
@@ -23,8 +22,11 @@ import { ActionType, OperationLogEntry, OpType } from '../../op-log/core/operati
 import { OperationLogStoreService } from '../../op-log/persistence/operation-log-store.service';
 import { createWebdavProvider } from '../../op-log/sync-providers/file-based/webdav/webdav';
 import { SyncProviderManager } from '../../op-log/sync-providers/provider-manager.service';
-import { SyncProviderId } from '../../op-log/sync-providers/provider.const';
-import { SyncProviderBase } from '../../op-log/sync-providers/provider.interface';
+import { SyncProviderId, SyncStatus } from '../../op-log/sync-providers/provider.const';
+import {
+  OperationSyncCapable,
+  SyncProviderBase,
+} from '../../op-log/sync-providers/provider.interface';
 import {
   createSuperSyncProvider,
   SuperSyncPrivateCfg,
@@ -243,6 +245,10 @@ export class WebJournalSaveFixture {
     this._getExchangeProvider = jasmine
       .createSpy('getOperationSyncCapable')
       .and.resolveTo(null);
+    const snack = {
+      open: jasmine.createSpy<SnackService['open']>('open'),
+      hasPendingPersistentAction: () => false,
+    } satisfies Pick<SnackService, 'open' | 'hasPendingPersistentAction'>;
     TestBed.configureTestingModule({
       providers: [
         provideStore(
@@ -277,6 +283,14 @@ export class WebJournalSaveFixture {
             getOpsAfterSeq: (seq: number) => Promise.resolve(this.entries.slice(seq)),
             getUnsynced: this._readTail,
             loadStateCache: this._readSnapshot,
+            getVectorClockEntry: () => {
+              const latest = this.entries.at(-1);
+              return Promise.resolve(
+                latest
+                  ? { clock: latest.op.vectorClock, lastUpdate: latest.appliedAt }
+                  : null,
+              );
+            },
           },
         },
         {
@@ -287,8 +301,7 @@ export class WebJournalSaveFixture {
           provide: OperationCaptureService,
           useValue: { hasUnrecoveredPersistFailure: () => false },
         },
-        { provide: SnackService, useValue: { open: jasmine.createSpy('open') } },
-        { provide: LegacyPfDbService, useValue: {} },
+        { provide: SnackService, useValue: snack },
         { provide: TranslateService, useValue: {} },
         { provide: MatDialog, useValue: {} },
         { provide: ReminderService, useValue: {} },
@@ -312,6 +325,8 @@ export class WebJournalSaveFixture {
         {
           provide: OperationLogSyncService,
           useValue: {
+            hasSyncedOps: () =>
+              Promise.resolve(this.entries.some((entry) => entry.syncedAt != null)),
             downloadRemoteOps: this._downloads,
             uploadPendingOps: this._uploads,
           },
@@ -372,5 +387,30 @@ export class WebJournalSaveFixture {
     expect(this._readCursor.calls.count())
       .withContext('the cursor is not read for exchange')
       .toBe(0);
+  }
+
+  async expectOrdinaryWebdavSync(): Promise<void> {
+    const provider = this.providers.getActiveProvider();
+    const adapter = jasmine.createSpyObj<OperationSyncCapable>('WebDAV adapter', [
+      'downloadOps',
+      'uploadOps',
+    ]);
+    this._getExchangeProvider.and.resolveTo(adapter);
+    this._downloads.and.resolveTo({ kind: 'no_new_ops' });
+    this._uploads.and.resolveTo({
+      kind: 'completed',
+      uploadedCount: 0,
+      piggybackedOpsCount: 0,
+      localWinOpsCreated: 0,
+      permanentRejectionCount: 0,
+      hasMorePiggyback: false,
+      rejectedOps: [],
+    });
+    expect(await TestBed.inject(SyncWrapperService).sync(true)).toBe(SyncStatus.InSync);
+    expect(this._getExchangeProvider).toHaveBeenCalledOnceWith(provider, {
+      fenceEpoch: this.providers.syncEpoch,
+    });
+    expect(this._downloads).toHaveBeenCalledTimes(1);
+    expect(this._uploads).toHaveBeenCalledTimes(1);
   }
 }
