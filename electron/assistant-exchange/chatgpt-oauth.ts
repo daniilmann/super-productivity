@@ -81,10 +81,11 @@ const grant = async (
     typeof expires_in !== 'number' ||
     !Number.isFinite(expiresAt) ||
     expires_in <= 0 ||
-    typeof scope !== 'string' ||
-    !scope.split(/\s+/).includes(DIRECT_SCOPE)
+    typeof scope !== 'string'
   )
-    throw new Error('ChatGPT plan access unavailable');
+    throw new Error('ChatGPT grant unavailable');
+  if (!scope.split(/\s+/).includes(DIRECT_SCOPE))
+    throw new ChatGptGrantRejected('ChatGPT plan access unavailable');
   return {
     accessToken: access_token,
     refreshToken: refresh_token,
@@ -320,6 +321,6 @@ export const refreshChatGpt = async (
     idToken &&
     (await identity(idToken, current.clientId, signal)).subject !== current.subject
   )
-    throw new Error('ChatGPT account changed');
+    throw new ChatGptGrantRejected('ChatGPT account changed');
   return { ...current, ...tokens };
 };

@@ -99,10 +99,8 @@ const refreshC1Availability = async (): Promise<void> => {
   c1Send.disabled = !c1Available || !c1Binding || !c1SelectionReady;
   if (availability?.status === 'unavailable') {
     c1Status.textContent = `${c1StatusView?.availabilityMessage(availability) ?? c1SessionUnavailable} ${c1Manual}`;
-  } else if (c1Available) {
-    c1Status.textContent = '';
   } else {
-    showC1Error();
+    c1Status.textContent = c1Available ? '' : `${c1SessionUnavailable} ${c1Manual}`;
   }
 };
 
@@ -152,9 +150,7 @@ const prepareC1Preview = async (transferRef?: string | null): Promise<void> => {
   if (result && inputVersion === c1InputVersion) {
     showC1DraftWarning(result.warning);
   }
-  if (version !== c1Version) {
-    return;
-  }
+  if (version !== c1Version) return;
   if (!result) {
     showC1Error();
     return;
@@ -223,9 +219,7 @@ const refreshC1Dialogue = async (
 
 const checkC1Status = async (bindingId: string, version: number): Promise<void> => {
   clearTimeout(c1PollTimer);
-  if (version !== c1Version) {
-    return;
-  }
+  if (version !== c1Version) return;
   const status = await c1Api.status(bindingId).catch(() => undefined);
   if (version !== c1Version) {
     return;
@@ -340,7 +334,14 @@ c1Send.addEventListener('click', (event) => {
   const version = c1Version;
   c1Send.disabled = true;
   showC1SendStatus({ status: 'pending' });
-  const receipt = c1Api.send(bindingId).catch(() => undefined);
+  const receipt = c1Api
+    .send(bindingId)
+    .then(async (result) => {
+      if (version !== c1Version && !c1ChatGpt.hidden && result?.status === 'denied')
+        await refreshC1Availability();
+      return result;
+    })
+    .catch(() => undefined);
   if (c1HasDialogue) {
     scheduleC1Status(bindingId, version);
   } else {
