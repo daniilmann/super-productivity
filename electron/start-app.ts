@@ -35,6 +35,7 @@ import { getIsQuiting } from './shared-state';
 import { initPowerMonitorHandlers } from './power-monitor-handlers';
 import { evaluateGpuStartupGuard } from './gpu-startup-guard';
 import { START_MINIMIZED_ARG } from './start-minimized';
+import type { GetJournalProfileOwnership } from './journal-profile';
 import * as fs from 'fs';
 
 const ICONS_FOLDER = __dirname + '/assets/icons/';
@@ -67,9 +68,9 @@ let mainWin: BrowserWindow;
 let idleTimeHandler: IdleTimeHandler;
 
 export const startApp = (
-  ...assistant: Parameters<typeof createPackagedAssistantPluginEntry>
+  getJournalProfileOwnership: GetJournalProfileOwnership,
 ): void => {
-  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry(...assistant);
+  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry();
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
   initializeProtocolHandling(IS_DEV, app, () => mainWin);
 
@@ -139,15 +140,6 @@ export const startApp = (
       log('Start minimized');
     }
 
-    if (val && val.includes('--user-data-dir=')) {
-      const customUserDir = val
-        .replace('--user-data-dir=', '')
-        .trim()
-        .replace(/[\/\\]+$/, ''); // Remove trailing slashes
-      log('Using custom directory for user data', customUserDir);
-      app.setPath('userData', customUserDir);
-    }
-
     if (val && val.includes('--custom-url=')) {
       customUrl = val.replace('--custom-url=', '').trim();
       log('Using custom url', customUrl);
@@ -157,9 +149,6 @@ export const startApp = (
       isShowDevTools = true;
     }
   });
-
-  // On snap, main.ts already moved userData to the common dir, before the
-  // single-instance lock (#11049).
 
   if (process.platform === 'linux') {
     // Pin the .desktop filename rather than letting Electron infer it. Since
@@ -514,6 +503,7 @@ export const startApp = (
       quitApp,
       customUrl,
       isStartMinimized,
+      getJournalProfileOwnership,
     });
 
     initPluginOAuth(mainWin);

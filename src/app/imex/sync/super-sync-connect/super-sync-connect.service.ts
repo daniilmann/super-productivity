@@ -154,7 +154,11 @@ export class SuperSyncConnectService {
       syncProvider: SyncProviderId.SuperSync,
       superSync: { ...current.superSync, accessToken, baseUrl },
     };
-    await this._syncConfigService.updateSettingsFromForm(settings, true);
+    if (
+      (await this._syncConfigService.updateSettingsFromForm(settings, true)) === false
+    ) {
+      return;
+    }
     // Armed before the online check: an offline device asks for the encryption
     // password when its first sync finally runs.
     this._syncWrapperService.markPromptEncryptionAfterSetupSync();

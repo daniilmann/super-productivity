@@ -67,10 +67,11 @@ export class ImmediateUploadService implements OnDestroy {
   private _snackService = inject(SnackService);
   private _wrappedProvider = inject(WrappedProviderService);
 
-  private _uploadTrigger$ = new Subject<void>();
+  private _uploadTrigger$ = new Subject<number>();
   private _subscription: Subscription | null = null;
   private _isInitialized = false;
   private _pendingTriggerCount = 0;
+  private _pendingTriggerEpoch = 0;
 
   constructor() {
     // Initialize only after data is loaded to avoid race condition where
@@ -95,7 +96,9 @@ export class ImmediateUploadService implements OnDestroy {
     this._subscription = this._uploadTrigger$
       .pipe(
         debounceTime(IMMEDIATE_UPLOAD_DEBOUNCE_MS),
-        filter(() => this._canUpload()),
+        filter(
+          (epoch) => epoch === this._providerManager.configEpoch && this._canUpload(),
+        ),
         exhaustMap(() => this._performUpload()),
       )
       .subscribe();
@@ -106,7 +109,7 @@ export class ImmediateUploadService implements OnDestroy {
       OpLog.verbose(
         `ImmediateUploadService: Replaying ${this._pendingTriggerCount} queued trigger(s)`,
       );
-      this._uploadTrigger$.next();
+      this._uploadTrigger$.next(this._pendingTriggerEpoch);
       this._pendingTriggerCount = 0;
     }
 
@@ -119,9 +122,10 @@ export class ImmediateUploadService implements OnDestroy {
    */
   trigger(): void {
     if (this._isInitialized) {
-      this._uploadTrigger$.next();
+      this._uploadTrigger$.next(this._providerManager.configEpoch);
     } else {
       this._pendingTriggerCount++;
+      this._pendingTriggerEpoch = this._providerManager.configEpoch;
     }
   }
 
@@ -137,7 +141,7 @@ export class ImmediateUploadService implements OnDestroy {
     }
 
     // Must be online
-    if (!isOnline()) {
+    if (!isOnline() || this._providerManager.isJournalManualSyncOnly) {
       return false;
     }
 
@@ -216,8 +220,9 @@ export class ImmediateUploadService implements OnDestroy {
   private async _performUploadInner(): Promise<void> {
     // #9074: the (provider, epoch) pair MUST be read in one synchronous block
     // — see the matching note in SyncWrapperService._syncBody.
-    const provider = this._providerManager.getActiveProvider();
-    const fenceEpoch = this._providerManager.syncEpoch;
+    const target = this._syncCycleGuard.reservedTarget;
+    const provider = target?.provider ?? this._providerManager.getActiveProvider();
+    const fenceEpoch = target?.epoch ?? this._providerManager.syncEpoch;
     if (!provider) {
       return;
     }

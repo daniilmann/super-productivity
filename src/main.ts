@@ -1,5 +1,6 @@
 import {
   APP_INITIALIZER,
+  ApplicationConfig,
   provideAppInitializer,
   enableProdMode,
   EnvironmentInjector,
@@ -147,7 +148,7 @@ setLegacyKdfWarningHandler(() => {
 // render, which is too late).
 registerDefaultLocale();
 
-bootstrapApplication(AppComponent, {
+const appConfig: ApplicationConfig = {
   providers: [
     // Await the browser's own regional locale (en-AU, en-CA, … — navigator-only
     // variants backing "System default") before first render, for the same
@@ -431,7 +432,22 @@ bootstrapApplication(AppComponent, {
     // after DataInitStateService.isAllDataLoadedInitially$ fires to avoid
     // race condition where upload attempts happen before sync config is loaded
   ],
-}).then((appRef) => {
+};
+const journalProviders = IS_ELECTRON
+  ? import('./app/imex/sync/native-journal-profile.setup').then((m) =>
+      m.nativeJournalProfileProviders(),
+    )
+  : IS_NATIVE_PLATFORM
+    ? Promise.resolve([])
+    : import('./app/imex/sync/web-journal-settings.service').then(
+        ({ webJournalSettingsProviders }) => webJournalSettingsProviders(true),
+      );
+const app = journalProviders.then((providers) =>
+  bootstrapApplication(AppComponent, {
+    providers: [...appConfig.providers, ...providers],
+  }),
+);
+app.then((appRef) => {
   markBoot('bootstrapped');
   appInjector = appRef.injector;
 

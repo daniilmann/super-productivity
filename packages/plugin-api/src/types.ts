@@ -7,6 +7,8 @@ import {
   IssueProviderPluginDefinition,
   PluginHttpOptions,
 } from './issue-provider-types';
+import type { JournalMessageHandlerV1, JournalPluginApiV1 } from './journal-profile';
+import type { SaveState } from './save-state';
 
 export interface PluginMenuEntryCfg {
   pluginId: string;
@@ -623,16 +625,9 @@ export interface PluginRequestOptions extends PluginHttpOptions {
   body?: unknown;
 }
 
-export interface SaveState {
-  sync: 'ok' | 'error' | 'offline';
-  keys: Record<
-    string,
-    | { state: 'failed' | 'pending' | 'unknown' }
-    | { state: 'saved'; savedAt: number; valueSha256: string }
-  >;
-}
+export type { SaveState } from './save-state';
 
-export interface PluginAPI {
+export interface PluginAPI extends JournalPluginApiV1 {
   cfg: PluginBaseCfg;
   readonly Hooks: typeof PluginHooks;
 
@@ -749,7 +744,7 @@ export interface PluginAPI {
   onUnload?(fn: () => void | Promise<void>): void;
 
   // cross-process communication
-  onMessage?(handler: (message: unknown) => Promise<unknown> | unknown): void;
+  onMessage?(handler: JournalMessageHandlerV1): void;
 
   // ui bridge
   showSnack(snackCfg: SnackCfg): void;

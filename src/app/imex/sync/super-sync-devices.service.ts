@@ -3,7 +3,7 @@ import { SuperSyncDeviceInfo, SuperSyncProvider } from '@sp/sync-providers/super
 import { SyncProviderId } from '../../op-log/sync-providers/provider.const';
 import { SyncProviderManager } from '../../op-log/sync-providers/provider-manager.service';
 import { ClientIdService } from '../../core/util/client-id.service';
-import { SyncWrapperService } from './sync-wrapper.service';
+import { JournalStateTransitionService } from './journal-state-transition.service';
 import { SyncLog } from '../../core/log';
 import {
   PlatformCode,
@@ -31,7 +31,7 @@ export interface SyncDeviceListEntry extends SuperSyncDeviceInfo {
 export class SuperSyncDevicesService {
   private _providerManager = inject(SyncProviderManager);
   private _clientIdService = inject(ClientIdService);
-  private _syncWrapperService = inject(SyncWrapperService);
+  private _journalTransition = inject(JournalStateTransitionService);
 
   async getDevices(): Promise<SyncDeviceListEntry[]> {
     const provider = this._superSyncProviderOrError();
@@ -58,7 +58,7 @@ export class SuperSyncDevicesService {
     // Fenced HERE, not in the calling dialog, so no future caller can forget
     // it: a sync running while the token and cursor key swap underneath it
     // could 401 or clobber the carried-over cursor.
-    await this._syncWrapperService.runWithSyncBlocked(async () => {
+    await this._journalTransition.run('rotation', async () => {
       await provider.signOutAllOtherDevices();
       try {
         // The provider stored the fresh token through its own credential

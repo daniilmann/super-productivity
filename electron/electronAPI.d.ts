@@ -41,6 +41,9 @@ export interface ElectronAPI {
   // ------
   getUserDataPath(): Promise<string>;
 
+  /** Process-local confirmation for the host renderer's persistent session. */
+  getJournalProfileOwnership?(): Promise<string | null>;
+
   getBackupPath(): Promise<string>;
 
   checkBackupAvailable(): Promise<false | LocalBackupMeta>;

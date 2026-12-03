@@ -39,6 +39,10 @@ export class PluginUserPersistenceService {
     return this._pendingData.has(entityId) || this._committing.has(entityId);
   }
 
+  dispatchJournalWrite(action: ReturnType<typeof upsertPluginUserData>): void {
+    this._store.dispatch(action);
+  }
+
   /**
    * Track the last *committed* persist time per entity id, for rate limiting.
    */

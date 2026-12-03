@@ -24,6 +24,7 @@ import {
 import { loadSyncProviders } from './sync-providers.factory';
 import { isSyncTargetChanged } from './sync-target-identity.util';
 import { SyncEpochChangedError } from '../core/errors/sync-errors';
+import { JournalProviderGuard, journalProviderReady } from './journal-active-provider';
 
 /**
  * Sync status change payload type
@@ -61,7 +62,6 @@ export class SyncProviderManager {
 
   private readonly _epochChanges = new Subject<void>();
   readonly epochChanges$ = this._epochChanges.asObservable();
-
   /**
    * Monotonic sync epoch (#9074). Bumped whenever the sync target/identity
    * changes underneath in-flight work: an actual provider switch (after the
@@ -111,10 +111,12 @@ export class SyncProviderManager {
    * transitions. See {@link configEpoch}.
    */
   private _configEpoch = 0;
+  isJournalManualSyncOnly = false;
 
   // Current active provider
   private _activeProvider: SyncProviderBase<SyncProviderId> | null = null;
   private _activeProviderId$ = new BehaviorSubject<SyncProviderId | null>(null);
+  private _journal = new JournalProviderGuard(this._activeProviderId$);
 
   // Encryption/compression config
   private _encryptAndCompressCfg: EncryptAndCompressCfg = {
@@ -141,9 +143,10 @@ export class SyncProviderManager {
   /**
    * Observable for whether the sync provider is enabled and ready
    */
-  public readonly isProviderReady$: Observable<boolean> = this._isProviderReady$.pipe(
-    distinctUntilChanged(),
-    shareReplay(1),
+  public readonly isProviderReady$ = journalProviderReady(
+    this._isProviderReady$,
+    this._journal.profile,
+    () => !!this.getActiveProvider(),
   );
 
   /**
@@ -172,7 +175,7 @@ export class SyncProviderManager {
    * from, or let it carry, secrets — compare epochs, never configuration.
    */
   get configEpoch(): number {
-    return this._configEpoch;
+    return this._configEpoch + (this._journal.profile?.exchangeEpoch ?? 0);
   }
 
   /**
@@ -228,6 +231,8 @@ export class SyncProviderManager {
     // Listen to sync config changes and update active provider
     this._syncConfig$.subscribe((cfg) => {
       try {
+        this.isJournalManualSyncOnly =
+          !!this._journal.profile && cfg.isManualSyncOnly === true;
         const newProviderId = cfg.isEnabled ? toSyncProviderId(cfg.syncProvider) : null;
 
         this._setActiveProvider(newProviderId);
@@ -264,7 +269,7 @@ export class SyncProviderManager {
    * Callers should gate on `isProviderReady$` before using the returned provider.
    */
   getActiveProvider(): SyncProviderBase<SyncProviderId> | null {
-    return this._activeProvider;
+    return this._journal.active(this._activeProvider);
   }
 
   /**

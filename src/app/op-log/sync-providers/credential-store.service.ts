@@ -1,4 +1,4 @@
-import { DBSchema, IDBPDatabase, openDB } from 'idb';
+import { IDBPDatabase, openDB } from 'idb';
 import type {
   CredentialChangeHandler,
   SyncCredentialStorePort,
@@ -6,6 +6,10 @@ import type {
 import { SyncProviderId, PRIVATE_CFG_PREFIX } from './provider.const';
 import { PrivateCfgByProviderId } from '../core/types/sync.types';
 import { SyncLog } from '../../core/log';
+import {
+  journalCredentialTransition,
+  type SyncCredentialsDb,
+} from './journal-credential-transition';
 
 /**
  * New database configuration for sync credentials.
@@ -20,16 +24,6 @@ const DB_VERSION = 1;
  */
 const LEGACY_DB_NAME = 'pf';
 const LEGACY_DB_STORE_NAME = 'main';
-
-/**
- * Schema for the sync credentials database.
- */
-interface SyncCredentialsDb extends DBSchema {
-  [DB_STORE_NAME]: {
-    key: string;
-    value: unknown;
-  };
-}
 
 /**
  * Callback type for configuration change notifications.
@@ -68,6 +62,21 @@ export class SyncCredentialStore<
 
   constructor(private readonly _providerId: PID) {
     this._dbKey = PRIVATE_CFG_PREFIX + _providerId;
+  }
+
+  journalTransition(): ReturnType<
+    typeof journalCredentialTransition<PrivateCfgByProviderId<PID>>
+  > {
+    return journalCredentialTransition(
+      () => this._ensureDb(),
+      this._dbKey,
+      (config) => {
+        this._migrationAttempted = true;
+        this._privateCfgInMemory = config ?? undefined;
+      },
+      (privateCfg) =>
+        this._onChangeCallback?.({ providerId: this._providerId, privateCfg }),
+    );
   }
 
   /**

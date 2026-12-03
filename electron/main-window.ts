@@ -55,6 +55,10 @@ import { isAppOriginUrl } from './navigation-guard';
 import { assertSecureWebPreferences } from './web-preferences-guard';
 import { isAllowedSessionPermission } from './session-permissions';
 import { applyJiraImageAuth } from './jira-image-auth';
+import {
+  type GetJournalProfileOwnership,
+  registerJournalProfileOwnershipHandler,
+} from './journal-profile';
 
 // Long enough to outlast a resize or move gesture, so a drag records one
 // sample rather than one per frame.
@@ -153,6 +157,7 @@ export const createWindow = async ({
   app,
   customUrl,
   isStartMinimized = false,
+  getJournalProfileOwnership,
 }: {
   IS_DEV: boolean;
   ICONS_FOLDER: string;
@@ -160,6 +165,7 @@ export const createWindow = async ({
   app: App;
   customUrl?: string;
   isStartMinimized?: boolean;
+  getJournalProfileOwnership: GetJournalProfileOwnership;
 }): Promise<BrowserWindow> => {
   // make sure the main window isn't already created
   if (mainWin) {
@@ -427,6 +433,11 @@ export const createWindow = async ({
   // will-navigate) can compare against the actual app origin, not a derived
   // guess. Any URL change here automatically tightens the guard.
   appLoadedUrl = url;
+  registerJournalProfileOwnershipHandler(
+    mainWin.webContents,
+    customUrl || IS_DEV ? null : url,
+    getJournalProfileOwnership,
+  );
 
   mainWin.loadURL(url).then(() => {
     // Set window title for dev mode
@@ -893,6 +904,10 @@ const appCloseHandler = (app: App): void => {
       }
 
       event.preventDefault();
+      if (IS_MAC && !getIsQuitRequested()) {
+        mainWin.hide();
+        return;
+      }
 
       // A gone renderer (killed, oom, ...) never answers, so waiting for it
       // would leave no way to quit.

@@ -53,6 +53,8 @@ const ea: ElectronAPI = {
   // INVOKE
   // ------
   getUserDataPath: () => _invoke('GET_PATH', 'userData') as Promise<string>,
+  getJournalProfileOwnership: () =>
+    _invoke(IPC.GET_JOURNAL_PROFILE_OWNERSHIP) as Promise<string | null>,
   getBackupPath: () => _invoke('GET_BACKUP_PATH') as Promise<string>,
   checkBackupAvailable: () =>
     _invoke('BACKUP_IS_AVAILABLE') as Promise<false | LocalBackupMeta>,

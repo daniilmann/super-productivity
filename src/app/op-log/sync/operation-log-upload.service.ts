@@ -58,6 +58,7 @@ import { isRebasedTimeDeltaReceipt } from '../persistence/acknowledge-operations
 import { isSyncTimeSpentOp } from './fold-sync-time-spent.util';
 import { RepairOperationService } from '../validation/repair-operation.service';
 import { getRepairSummary } from '../validation/repair-summary.util';
+import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 
 // Re-export for consumers that import from this service
 export type {
@@ -78,6 +79,7 @@ export type {
   providedIn: 'root',
 })
 export class OperationLogUploadService {
+  private readonly _journalTransition = inject(JournalStateTransitionService);
   private opLogStore = inject(OperationLogStoreService);
   private lockService = inject(LockService);
   private encryptionService = inject(OperationEncryptionService);
@@ -185,6 +187,11 @@ export class OperationLogUploadService {
           // remote op is reissued first; one whose reissue had to wait never
           // uploads stale, which a file-based provider would accept.
           let capturedPendingOps = await this.opLogStore.getUnsynced();
+          if (options?.onlyOperationId) {
+            capturedPendingOps = capturedPendingOps.filter(
+              ({ op }) => op.id === options.onlyOperationId,
+            );
+          }
           if (capturedPendingOps.some(({ op }) => isReissuableReorder(op))) {
             const { created, deferredOpIds } = await this.injector
               .get(SupersededOperationResolverService)
@@ -526,6 +533,14 @@ export class OperationLogUploadService {
           OpLog.error(`OperationLogUploadService: Upload failed: ${message}`);
           handleStorageQuotaError(err);
           throw err; // Re-throw to propagate the error
+        }
+
+        if (
+          this._journalTransition.isManaged &&
+          syncProvider.providerMode === 'superSyncOps' &&
+          response.latestSeq < lastKnownServerSeq
+        ) {
+          await this._journalTransition.pauseAfterReset(this.providerManager);
         }
 
         const ambiguousDeltas = entries.filter(

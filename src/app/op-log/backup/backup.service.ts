@@ -32,6 +32,7 @@ import { OperationWriteFlushService } from '../sync/operation-write-flush.servic
 import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service';
+import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 
 /**
  * Service for handling backup import and export operations.
@@ -50,6 +51,7 @@ export class BackupService {
   private _store = inject(Store);
   private _stateSnapshotService = inject(StateSnapshotService);
   private _opLogStore = inject(OperationLogStoreService);
+  private _journalTransition = inject(JournalStateTransitionService);
 
   /**
    * Ring entry that must survive the pre-restore capture, set only for the
@@ -100,6 +102,21 @@ export class BackupService {
    *   auto-backup: do not refuse state still invalid after repair (#8279).
    */
   async importCompleteBackup(
+    ...args: Parameters<BackupService['_importBackup']>
+  ): Promise<void> {
+    const isOwnStateRestore = args[6] === true;
+    return this._journalTransition.run(
+      isOwnStateRestore ? 'restore' : 'import',
+      () => this._importBackup(...args),
+      isOwnStateRestore,
+    );
+  }
+
+  importAdmittedServerRestore(data: AppDataComplete): Promise<void> {
+    return this._importBackup(data, true, true, true);
+  }
+
+  private async _importBackup(
     data: AppDataComplete | CompleteBackup<AllModelConfig>,
     isSkipLegacyWarnings: boolean = false,
     isSkipReload: boolean = false,
@@ -217,6 +234,7 @@ export class BackupService {
       }
 
       // 4. Persist to operation log
+      validatedData = this._journalTransition.preserveLocalSettings(validatedData);
       await this._operationWriteFlushService.flushPendingWrites();
       await this._lockService.request(LOCK_NAMES.OPERATION_LOG, async () => {
         await this._persistImportToOperationLog(

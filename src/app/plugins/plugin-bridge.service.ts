@@ -65,6 +65,8 @@ import { selectNoteFeatureState } from '../features/note/store/note.reducer';
 import { selectTagFeatureState } from '../features/tag/store/tag.reducer';
 import { selectTaskByIdWithSubTaskData } from '../features/tasks/store/task.selectors';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
+import { createPluginMessageSender } from './journal-plugin-executor';
+import { assertOrdinaryPluginWrite } from './journal-profile-value';
 import { SaveStateService } from './save-confirmation/save-state.service';
 import { listPluginDataKeys, loadPluginPersistedData } from './plugin-data-reader';
 import { PluginConfigService } from './plugin-config.service';
@@ -1377,6 +1379,7 @@ export class PluginBridgeService implements OnDestroy {
   ): Promise<void> {
     pluginAssert.string(dataStr);
     assertPluginPersistenceKey(key);
+    assertOrdinaryPluginWrite(pluginId, key);
 
     try {
       // Validates the pluginId synchronously; bubbles through the try/catch
@@ -2015,13 +2018,7 @@ export class PluginBridgeService implements OnDestroy {
   /**
    * Send a message to a plugin's message handler
    */
-  async sendMessageToPlugin(pluginId: string, message: unknown): Promise<unknown> {
-    // Import and get the plugin runner service
-    // Using dynamic import to avoid circular dependency at compile time
-    const { PluginRunner } = await import('./plugin-runner');
-    const pluginRunner = this._injector.get(PluginRunner);
-    return pluginRunner.sendMessageToPlugin(pluginId, message);
-  }
+  sendMessageToPlugin = createPluginMessageSender(this._injector);
 
   /**
    * Track window focus state

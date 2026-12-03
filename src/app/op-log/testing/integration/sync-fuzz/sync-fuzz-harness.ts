@@ -66,6 +66,8 @@ import {
 import { timeTrackingFeature } from '../../../../features/time-tracking/store/time-tracking.reducer';
 import { WORK_CONTEXT_FEATURE_NAME } from '../../../../features/work-context/store/work-context.selectors';
 import { workContextReducer } from '../../../../features/work-context/store/work-context.reducer';
+import { JournalStateTransitionService } from '../../../../imex/sync/journal-state-transition.service';
+import { JournalAppendTracker } from '../../../../plugins/journal-append-tracker';
 import { ServerClock } from '../../../../plugins/save-confirmation/server-clock';
 import {
   PLUGIN_METADATA_FEATURE_NAME,
@@ -246,6 +248,9 @@ const DEVICE_FIELDS: ReadonlyArray<readonly [ProviderToken<object>, readonly str
       ['_hasWarnedVersionBlockThisSession', '_hasWarnedMigrationFailureThisSession'],
     ],
     [ServerMigrationService, ['_validationFailureNotified']],
+    [JournalAppendTracker, ['_pending']],
+    // The fuzz injector has no journal profile provider; each device starts unmanaged.
+    [JournalStateTransitionService, ['_profile']],
     [ServerClock, ['_correction']],
   ];
 
@@ -387,6 +392,15 @@ const isStateless = (value: unknown): boolean =>
     ));
 
 type FieldValues = Map<object, Record<string, unknown>>;
+
+const clonePristineFields = (values: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(values).map(([name, value]) => [
+      name,
+      // Append reservations start empty. A fresh app session needs its own WeakMap.
+      value instanceof WeakMap ? new WeakMap<object, unknown>() : structuredClone(value),
+    ]),
+  );
 
 const fieldsOf = (instance: object): Record<string, unknown> =>
   instance as unknown as Record<string, unknown>;
@@ -745,9 +759,9 @@ export class SyncFuzzHarness {
             `SyncFuzz: ${sourceClassName(instance.constructor.name)}.${name} is gone`,
           );
         }
-        values[name] = structuredClone(fieldsOf(instance)[name]);
+        values[name] = fieldsOf(instance)[name];
       }
-      this._pristineFields.set(instance, values);
+      this._pristineFields.set(instance, clonePristineFields(values));
       this._deviceFieldNames.set(instance, new Set(names));
     }
     this._checkServiceFields();
@@ -949,7 +963,7 @@ export class SyncFuzzHarness {
 
   private _restoreFields(saved?: FieldValues): void {
     for (const [instance, pristine] of this._pristineFields) {
-      const values = saved?.get(instance) ?? structuredClone(pristine);
+      const values = saved?.get(instance) ?? clonePristineFields(pristine);
       Object.assign(fieldsOf(instance), values);
     }
   }

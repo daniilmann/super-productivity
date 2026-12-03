@@ -16,15 +16,8 @@ import { Subscription } from 'rxjs';
 import { trigger, transition, style, animate } from '@angular/animations';
 import { ANI_ENTER_TIMING } from '../../../ui/animations/animation.const';
 import { PAGE_ENTER_FROM } from '../../../ui/animations/warp-route';
-import { PluginService } from '../../plugin.service';
-import { PluginBridgeService } from '../../plugin-bridge.service';
 import { PluginCleanupService } from '../../plugin-cleanup.service';
-import {
-  PluginIframeConfig,
-  buildPluginIframeHtml,
-  handlePluginMessage,
-  refreshPluginTheme,
-} from '../../util/plugin-iframe.util';
+import { refreshPluginTheme } from '../../util/plugin-iframe.util';
 import {
   MatCard,
   MatCardContent,
@@ -39,6 +32,7 @@ import { MatButton } from '@angular/material/button';
 import { MatIcon } from '@angular/material/icon';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { GlobalThemeService } from '../../../core/theme/global-theme.service';
+import { createPluginIframeLoader } from '../../util/setup-plugin-iframe';
 import { CustomThemeService } from '../../../core/theme/custom-theme.service';
 
 @Component({
@@ -82,12 +76,10 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
   // toggled on/off), so the plugin keeps its registrations across mounts.
   @Input() skipCleanupOnDestroy: boolean = false;
 
+  private readonly _load = createPluginIframeLoader();
   private readonly _route = inject(ActivatedRoute);
   private readonly _router = inject(Router);
-  private readonly _elRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly _sanitizer = inject(DomSanitizer);
-  private readonly _pluginService = inject(PluginService);
-  private readonly _pluginBridge = inject(PluginBridgeService);
   private readonly _cleanupService = inject(PluginCleanupService);
   private readonly _translateService = inject(TranslateService);
   private readonly _layoutService = inject(LayoutService);
@@ -115,9 +107,9 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
     }
   });
 
-  private _messageListener?: EventListener;
+  private _closeIframe?: () => void;
   private _routeSubscription?: Subscription;
-  private _isDestroyed = false;
+  private _loadId = 0;
 
   async ngOnInit(): Promise<void> {
     // If directPluginId is provided, load that plugin directly
@@ -127,11 +119,10 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
       // nothing to tear down, and the empty-document srcdoc it would set just
       // forces an extra iframe load + change-detection pass before the real
       // document — widening the load-timing race that blanked the panel (#8394).
-      await this._waitForPluginSystem();
-
       try {
         await this._loadPluginIndex(this.directPluginId);
       } catch (err) {
+        if (this._loadId !== 0) return;
         PluginLog.err('Failed to load plugin index:', err);
         this.error.set(err instanceof Error ? err.message : 'Failed to load plugin');
         this.isLoading.set(false);
@@ -150,6 +141,8 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
       );
 
       if (!newPluginId) {
+        this._cleanupIframeCommunication();
+        this.pluginId.set('');
         this.error.set('Plugin ID not provided');
         this.isLoading.set(false);
         return;
@@ -173,12 +166,11 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
       this.error.set(null);
       this.pluginId.set(newPluginId);
 
-      // Wait for plugin system to be initialized
-      await this._waitForPluginSystem();
-
+      const loadId = this._loadId;
       try {
         await this._loadPluginIndex(newPluginId);
       } catch (err) {
+        if (loadId !== this._loadId) return;
         PluginLog.err('Failed to load plugin index:', err);
         this.error.set(err instanceof Error ? err.message : 'Failed to load plugin');
         this.isLoading.set(false);
@@ -186,21 +178,7 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
     });
   }
 
-  private async _waitForPluginSystem(): Promise<void> {
-    // Check if plugin system is already initialized
-    if (!this._pluginService.isInitialized()) {
-      // Initialize it immediately
-      try {
-        await this._pluginService.initializePlugins();
-      } catch (error) {
-        PluginLog.err('Failed to initialize plugin system:', error);
-        throw new Error('Failed to initialize plugin system');
-      }
-    }
-  }
-
   ngOnDestroy(): void {
-    this._isDestroyed = true;
     this._cleanupIframeCommunication();
     if (this._routeSubscription) {
       this._routeSubscription.unsubscribe();
@@ -211,123 +189,14 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
     this._router.navigate(['/config'], { fragment: 'plugins' });
   }
 
-  /**
-   * Enabling a plugin flips its toggle before its assets finish loading, so a
-   * user who opens the plugin right away hits an empty index.html cache.
-   * Wait for an in-flight activation instead of failing on the first read.
-   */
-  private async _getIndexHtmlWhenLoaded(pluginId: string): Promise<string | null> {
-    const indexContent = this._pluginService.getPluginIndexHtml(pluginId);
-    if (indexContent) {
-      return indexContent;
-    }
-    if (this._pluginService.pluginStates().get(pluginId)?.status !== 'loading') {
-      return null;
-    }
-    PluginLog.log(`Plugin ${pluginId} is still loading, waiting before opening index`);
-    // activatePlugin() blocks until an in-flight load settles
-    await this._pluginService.activatePlugin(pluginId);
-    return this._pluginService.getPluginIndexHtml(pluginId);
-  }
-
   private async _loadPluginIndex(pluginId: string): Promise<void> {
-    PluginLog.log(`Loading plugin index for: ${pluginId}`);
-
-    // Get the plugin index.html content
-    const indexContent = await this._getIndexHtmlWhenLoaded(pluginId);
-    // The wait above can take seconds; if the user switched plugins meanwhile,
-    // the newer navigation owns the iframe and this load must not overwrite it.
-    if (this.pluginId() !== pluginId) {
-      PluginLog.log(`Plugin ${pluginId} load superseded by ${this.pluginId()}`);
-      return;
-    }
-    if (!indexContent) {
-      PluginLog.err(`No index.html content found for plugin: ${pluginId}`);
-      // Try to get the plugin instance to check if it should have an index.html
-      const plugins = await this._pluginService.getAllPlugins();
-      const plugin = plugins.find((p) => p.manifest.id === pluginId);
-
-      if (!plugin) {
-        throw new Error('Plugin not found');
-      }
-
-      if (!plugin.manifest.iFrame) {
-        throw new Error('Plugin does not support iframes');
-      }
-
-      if (plugin.error) {
-        throw new Error(plugin.error);
-      }
-
-      throw new Error('Plugin index.html not loaded');
-    }
-
-    // Get plugin data for iframe setup
-    const plugins = await this._pluginService.getAllPlugins();
-    const plugin = plugins.find((p) => p.manifest.id === pluginId);
-    if (!plugin) {
-      throw new Error('Plugin not found');
-    }
-
-    const baseCfg = await this._pluginService.getBaseCfg();
-    // Checked after the LAST await: ngOnDestroy has already run cleanup, so a
-    // message listener added below would never be removed.
-    if (this._isDestroyed) {
-      return;
-    }
-
-    // Create simple plugin config
-    const config: PluginIframeConfig = {
-      pluginId,
-      manifest: plugin.manifest,
-      indexHtml: indexContent,
-      baseCfg,
-      pluginBridge: this._pluginBridge,
-      bridgeToken: this._createBridgeToken(),
-      bridgeGeneration: this._pluginService.getPluginIframeGeneration(pluginId),
-      boundMethods: this._pluginBridge.createBoundMethods(pluginId, plugin.manifest),
-    };
-
-    // Build the iframe document (loaded via srcdoc, not a blob: URL)
-    const iframeHtml = buildPluginIframeHtml(config);
-
-    // Store message handler for cleanup
-    // Filter by event.source so messages from other plugin iframes (side panel,
-    // other embed slots) don't get answered with this plugin's bound methods.
-    this._messageListener = async (event: Event) => {
-      const msgEvent = event as MessageEvent;
-      const iframe = this._getPluginIframe();
-      if (!iframe?.contentWindow || msgEvent.source !== iframe.contentWindow) {
-        return;
-      }
-      if (
-        this._pluginService.getPluginIframeGeneration(config.pluginId) !==
-        config.bridgeGeneration
-      ) {
-        return;
-      }
-      if (!this._pluginService.getPluginIndexHtml(config.pluginId)) {
-        return;
-      }
-      const iframeDocument = iframe.contentDocument;
-      const isCurrent = (): boolean =>
-        !this._isDestroyed &&
-        this._messageListener === listener &&
-        this.pluginId() === pluginId &&
-        iframe.contentWindow === msgEvent.source &&
-        this._getPluginIframe()?.contentDocument === iframeDocument &&
-        !!msgEvent.data.documentBinding &&
-        iframeDocument?.documentElement?.getAttribute('data-sp-save-document') ===
-          msgEvent.data.documentBinding &&
-        this._pluginService.getPluginIframeGeneration(pluginId) ===
-          config.bridgeGeneration &&
-        !!this._pluginService.getPluginIndexHtml(pluginId);
-      await handlePluginMessage(msgEvent, config, isCurrent);
-    };
-    const listener = this._messageListener;
-
-    // Set up message communication
-    window.addEventListener('message', this._messageListener);
+    const id = this._loadId;
+    const isActive = (): boolean => id === this._loadId && this.pluginId() === pluginId;
+    const { html: iframeHtml, close } = (await this._load(pluginId, isActive)) ?? {};
+    if (!isActive()) return close?.();
+    if (!close || !iframeHtml) return;
+    this._closeIframe?.();
+    this._closeIframe = close;
 
     // Set the iframe document. `srcdoc` is a SecurityContext.HTML sink, so the
     // host-built document (which contains the inline API bridge <script>) must
@@ -337,40 +206,13 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
     PluginLog.log(`Plugin ${pluginId} iframe srcdoc set, loading complete`);
   }
 
-  private _createBridgeToken(): string {
-    const bytes = new Uint8Array(16);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  }
-
-  /**
-   * Reads the rendered DOM rather than the cached `@ViewChild`: with zoneless
-   * change detection the ViewChild property is only assigned on the next CD
-   * pass (rAF/timeout), which can land AFTER the srcdoc iframe has executed its
-   * scripts and posted its first (tokenless) PLUGIN_MESSAGE. Because a message
-   * can only exist once its iframe is in the DOM, querying this component's
-   * host subtree at message time always finds our iframe — so we no longer
-   * silently drop the plugin's own messages and leave the panel blank (#8394).
-   *
-   * Still scoped to this component's host, so messages from sibling plugin
-   * iframes (side panel vs. embed slot) are not answered with our bound methods.
-   */
-  private _getPluginIframe(): HTMLIFrameElement | null {
-    return this._elRef.nativeElement.querySelector<HTMLIFrameElement>(
-      'iframe[data-plugin-iframe]',
-    );
-  }
-
   private _cleanupIframeCommunication(): void {
+    this._loadId++;
     const currentPluginId = this.pluginId();
     PluginLog.log(`Cleaning up iframe communication for plugin: ${currentPluginId}`);
 
-    // Remove message listener
-    if (this._messageListener) {
-      window.removeEventListener('message', this._messageListener);
-      this._messageListener = undefined;
-      PluginLog.log(`Removed message listener for plugin: ${currentPluginId}`);
-    }
+    this._closeIframe?.();
+    this._closeIframe = undefined;
 
     // Clear iframe reference from cleanup service (but don't remove from DOM).
     // Skip when embedding (work-view, side panel) so the plugin keeps its hook
@@ -390,10 +232,6 @@ export class PluginIndexComponent implements OnInit, OnDestroy {
   onIframeLoad(): void {
     PluginLog.log('Plugin iframe loaded for plugin:', this.pluginId());
 
-    // Reading the cached @ViewChild is fine HERE (unlike the message listener,
-    // which uses _getPluginIframe()): this fires on the iframe's `load`
-    // event, by which point the ViewChild is assigned, and registration is not
-    // race-sensitive. Do not "unify" this with the listener's DOM lookup.
     if (this.iframeRef?.nativeElement && this.pluginId()) {
       this._cleanupService.registerIframe(this.pluginId(), this.iframeRef.nativeElement);
     }
