@@ -195,6 +195,29 @@ describe('WeeklyTaskService.readOverview', () => {
     expect(loaded.completeness).toEqual({ active: true, young: true, old: true });
   });
 
+  it('offers planning for a legacy backlog task with the root write gate', async () => {
+    const legacyTask = task('legacy', { created: Date.parse('2025-01-01T00:00:00Z') });
+    setUp(legacyTask);
+    observeTime(midweek);
+
+    const overview = await TestBed.inject(WeeklyTaskService).readOverview();
+    const [legacyRow] = overview.rows;
+    expect(overview.completeness).toEqual({ active: true, young: true, old: true });
+    expect(overview.timeStatus).toBe('confirmed');
+    expect(legacyRow).toEqual(
+      jasmine.objectContaining({
+        taskId: legacyTask.id,
+        source: 'active',
+        state: 'backlog',
+        cancellation: null,
+        lastReturn: null,
+        lastAdjustment: null,
+      }),
+    );
+    expect(overview.writeAvailability).toEqual({ available: true });
+    expect(legacyRow?.availableActions).toContain('plan');
+  });
+
   for (const missing of [STORE_NAMES.ARCHIVE_YOUNG, STORE_NAMES.ARCHIVE_OLD] as const) {
     const youngFailed = missing === STORE_NAMES.ARCHIVE_YOUNG;
     const availableId = youngFailed ? 'old-visible' : 'young-visible';
@@ -366,6 +389,7 @@ describe('WeeklyTaskService.readOverview', () => {
   }
 
   it('previews one restore tree across archives with writes disabled', async () => {
+    TestBed.overrideProvider(WEEKLY_TASK_WRITE_ENABLED, { useValue: false });
     setUp();
     store.dispatch(allDataWasLoaded());
     observeTime(midweek);
