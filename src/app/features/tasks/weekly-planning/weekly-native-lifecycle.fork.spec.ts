@@ -9,7 +9,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
 import { Store } from '@ngrx/store';
-import { EMPTY, firstValueFrom } from 'rxjs';
+import { EMPTY, firstValueFrom, mergeMap, Subject } from 'rxjs';
 import { GlobalTrackingIntervalService } from '../../../core/global-tracking-interval/global-tracking-interval.service';
 import { CapacitorPlatformService } from '../../../core/platform/capacitor-platform.service';
 import {
@@ -38,7 +38,7 @@ import { TaskFocusService } from '../task-focus.service';
 import { TaskMultiSelectService } from '../task-multi-select.service';
 import type { Task } from '../task.model';
 import { TaskService } from '../task.service';
-import { isKnownWeeklyPlanning } from './weekly-task-state';
+import { isKnownWeeklyPlanning, type WeeklyPlanning } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
 import { WeeklyTaskService } from './weekly-task.service';
 
@@ -64,10 +64,28 @@ const readTask = async (id: string, childId?: string): Promise<Task> => {
   return task;
 };
 
+const weeklyPlan = ({ weeklyPlanning }: Task): WeeklyPlanning | undefined =>
+  isKnownWeeklyPlanning(weeklyPlanning) ? weeklyPlanning : undefined;
+
 const runTaskIntent = async <T>(intent: () => T): Promise<Awaited<T>> => {
   const result = await intent();
   await TestBed.inject(OperationWriteFlushService).flushPendingWrites();
   return result;
+};
+
+const observeTaskRow = (tasks: TaskService, weekly: WeeklyTaskService) => {
+  const writes = new Subject<Promise<void>>();
+  const execute = weekly.executeNativeLifecycle.bind(weekly);
+  spyOn(weekly, 'executeNativeLifecycle').and.callFake((...args) => {
+    const write = execute(...args);
+    writes.next(write);
+    return write;
+  });
+  return (id: string, wasDone: boolean): Promise<void> => {
+    const committed = firstValueFrom(writes.pipe(mergeMap((write) => write)));
+    tasks.toggleDoneWithAnimation(id, wasDone, jasmine.createSpy('setAnimation'));
+    return committed;
+  };
 };
 
 const controlTime = (): {
@@ -197,29 +215,27 @@ describe('native weekly task close and reopen', () => {
       const [harness, source, nativeTasks, weeklyTasks] = await setup(true, android);
       const log = TestBed.inject(OperationLogStoreService);
       const { sample } = controlTime();
+      const clickTaskRow = android && observeTaskRow(nativeTasks, weeklyTasks);
 
       await harness.as(source, async () => {
         TestBed.inject(Store).dispatch(allDataWasLoaded());
         sample(android ? priorPlanAt : planAt);
         const taskId = nativeTasks.add('Review the weekly plan', false, timedFields);
-        const priorPlan = android
-          ? await planWeek(weeklyTasks, taskId, 'previous-plan')
-          : undefined;
+        const priorId = android && (await planWeek(weeklyTasks, taskId, 'prior-plan'));
         if (android) sample(planAt);
         const assignmentId = await planWeek(weeklyTasks, taskId, 'current-plan');
         const planned = await readTask(taskId);
         const returnFact = {
-          assignmentId: priorPlan ?? assignmentId,
-          endUtc: priorPlan ? Date.parse('2026-12-27T21:00:00Z') : endUtc,
-          endDate: priorPlan ? '2026-12-28' : '2027-01-04',
+          assignmentId: priorId ?? assignmentId,
+          endUtc: priorId ? Date.parse('2026-12-27T21:00:00Z') : endUtc,
+          endDate: priorId ? '2026-12-28' : '2027-01-04',
           zone: 'Europe/Moscow',
         };
-        expect(planned.weeklyPlanning).toEqual(
-          jasmine.objectContaining({
-            assignment: jasmine.objectContaining({ assignmentId, endUtc }),
-            ...(android && { lastReturn: returnFact }),
-          }),
+        const initialPlan = weeklyPlan(planned);
+        expect(initialPlan?.assignment).toEqual(
+          jasmine.objectContaining({ assignmentId, endUtc }),
         );
+        if (android) expect(initialPlan?.lastReturn).toEqual(returnFact);
         expect(planned).toEqual(jasmine.objectContaining(reminders));
         const planEntry = await log.getOpById(assignmentId);
         if (!planEntry) throw new Error('Expected the plan in the operation log');
@@ -234,14 +250,12 @@ describe('native weekly task close and reopen', () => {
         ): Promise<void> => {
           const entries = await log.getOpsAfterSeq(since);
           const isDone = kind === 'close';
-          const actionTypes = entries.map(({ op }) => op.actionType);
-          expect(actionTypes)
-            .withContext(`operations for ${kind}`)
-            .toEqual([ActionType.TASK_SHARED_UPDATE]);
           const entry = entries.at(0);
+          expect(entries.length).withContext(`operations for ${kind}`).toBe(1);
           expect(entry?.source).toBe('local');
           expect(entry?.op).toEqual(
             jasmine.objectContaining({
+              actionType: ActionType.TASK_SHARED_UPDATE,
               clientId: source.clientId,
               entityType: 'TASK',
               entityId: taskId,
@@ -250,34 +264,31 @@ describe('native weekly task close and reopen', () => {
             }),
           );
           const payload = entry && extractActionPayload(entry.op.payload);
+          const outcome = jasmine.objectContaining({
+            kind,
+            origin: 'manual',
+            taskId,
+            acceptedAtUtc,
+            cutoff: isDone ? closeCutoff : 'none',
+            extinguishedAssignmentId: isDone ? assignmentId : null,
+            fields: jasmine.objectContaining({
+              isDone,
+              doneOn: isDone ? acceptedAtUtc : null,
+              weeklyPlanning: jasmine.objectContaining({ lastReturn: returnFact }),
+            }),
+          });
           expect(payload?.['weeklyOutcome'])
             .withContext(`weeklyOutcome for ${kind}`)
-            .toEqual(
-              jasmine.objectContaining({
-                kind,
-                origin: 'manual',
-                taskId,
-                acceptedAtUtc,
-                cutoff: isDone ? closeCutoff : 'none',
-                extinguishedAssignmentId: isDone ? assignmentId : null,
-                fields: jasmine.objectContaining({
-                  isDone,
-                  doneOn: isDone ? acceptedAtUtc : null,
-                  weeklyPlanning: jasmine.objectContaining({ lastReturn: returnFact }),
-                }),
-              }),
-            );
+            .toEqual(outcome);
         };
 
         // On either side of the cutoff the server interval governs, despite the wall clock.
         sample(closeAt + 1, android ? endUtc + 60_000 : endUtc - 60_000);
-        const close = nativeTasks.setDone.bind(nativeTasks, taskId);
-        // The UI receives false. On failure, surface the original admission error.
-        const lifecycle = spyOn(weeklyTasks, 'executeNativeLifecycle').and.callThrough();
-        if ((await runTaskIntent(close)) !== true) {
-          if (lifecycle.calls.any()) await lifecycle.calls.mostRecent().returnValue;
-          throw new Error('Expected the native weekly close to succeed');
-        }
+        const toggle = clickTaskRow
+          ? clickTaskRow.bind(undefined, taskId)
+          : (wasDone: boolean): ReturnType<TaskService['setDone']> =>
+              wasDone ? nativeTasks.setUnDone(taskId) : nativeTasks.setDone(taskId);
+        await runTaskIntent(() => toggle(false));
         const closed = await readTask(taskId);
         expect(closed.isDone).toBeTrue();
         expect(closed.doneOn).toBe(closeAt);
@@ -285,29 +296,19 @@ describe('native weekly task close and reopen', () => {
         expect(closed.deadlineRemindAt).toBeUndefined();
         expect(closed).toEqual(jasmine.objectContaining(schedule));
         await expectTransition(planEntry.seq, 'close', closeAt);
-        const closedPlanning = closed.weeklyPlanning;
-        expect(closedPlanning).toEqual(
-          jasmine.objectContaining({ lastReturn: returnFact }),
-        );
-        if (isKnownWeeklyPlanning(closedPlanning))
-          expect(closedPlanning.assignment).toBeUndefined();
+        const closedPlanning = weeklyPlan(closed);
+        expect(closedPlanning?.lastReturn).toEqual(returnFact);
+        expect(closedPlanning?.assignment).toBeUndefined();
 
         const afterCloseSeq = await log.getLastSeq();
         sample(endUtc + 120_000);
-        await runTaskIntent(close);
-        expect(await log.getOpsAfterSeq(afterCloseSeq))
-          .withContext('repeated close')
-          .toEqual([]);
-        const stillClosed = await readTask(taskId);
-        expect(stillClosed.doneOn).toBe(closed.doneOn);
-        expect(stillClosed.weeklyPlanning).toEqual(closed.weeklyPlanning);
+        await runTaskIntent(() => toggle(false));
+        expect(await log.getOpsAfterSeq(afterCloseSeq)).toEqual([]);
+        expect(await readTask(taskId)).toEqual(closed);
 
-        const beforeReopenSeq = await log.getLastSeq();
         sample(reopenAt + 1);
-        expect(
-          await runTaskIntent(nativeTasks.setUnDone.bind(nativeTasks, taskId)),
-        ).toBeTrue();
-        await expectTransition(beforeReopenSeq, 'reopen', reopenAt);
+        await runTaskIntent(() => toggle(true));
+        await expectTransition(afterCloseSeq, 'reopen', reopenAt);
 
         const reopened = await readTask(taskId);
         expect(reopened.isDone).toBeFalse();
@@ -315,15 +316,11 @@ describe('native weekly task close and reopen', () => {
         expect(reopened.wontDoOn).toBeUndefined();
         expect(reopened.remindAt).toBeUndefined();
         expect(reopened.deadlineRemindAt).toBeUndefined();
-        const planning = isKnownWeeklyPlanning(reopened.weeklyPlanning)
-          ? reopened.weeklyPlanning
-          : undefined;
+        const planning = weeklyPlan(reopened);
         expect(planning?.lastReturn).toEqual(returnFact);
         expect(planning?.assignment).toBeUndefined();
-        const reopenedOverview = await weeklyTasks.readOverview();
-        expect(
-          reopenedOverview.rows.find((candidate) => candidate.taskId === taskId)?.state,
-        ).toBe('backlog');
+        const { rows } = await weeklyTasks.readOverview();
+        expect(rows.find(({ taskId: id }) => id === taskId)?.state).toBe('backlog');
       });
     }, 15_000);
   }
@@ -350,29 +347,32 @@ describe('native weekly task close and reopen', () => {
       expect(closed.deadlineRemindAt).toBeUndefined();
       expect(closed.weeklyPlanning).toBeUndefined();
       expect(closed).toEqual(jasmine.objectContaining(schedule));
-      const entries = await log.getOpsAfterSeq(beforeCloseSeq);
-      const updates = entries.filter(
+      const updates = (await log.getOpsAfterSeq(beforeCloseSeq)).filter(
         ({ op }) => op.actionType === ActionType.TASK_SHARED_UPDATE,
       );
       expect(updates.length).toBe(1);
-      expect(updates.at(0)?.op.entityId).toBe(taskId);
-      expect(
-        updates.map(({ op }) => extractActionPayload(op.payload)['weeklyOutcome']),
-      ).toEqual([undefined]);
+      expect(updates[0]?.op.entityId).toBe(taskId);
+      const update = updates.at(0);
+      const payload = update && extractActionPayload(update.op.payload);
+      expect(payload?.['weeklyOutcome']).toBeUndefined();
     });
   }, 15_000);
 
-  for (const [label, android] of [
-    ['legacy WebView', { legacy: true, safBridge: true }],
-    ['missing SafBridge', { legacy: false, safBridge: false }],
-    ['an expired server sample', packaged],
-    ['a server interval crossing cutoff', packaged],
-    ['automatic close of an assigned parent', packaged],
+  const noBarrier = 'Weekly task write has no shared barrier';
+  for (const [label, android, error] of [
+    ['legacy WebView', { legacy: true, safBridge: true }, noBarrier],
+    ['missing SafBridge', { legacy: false, safBridge: false }, noBarrier],
+    ['an expired server sample', packaged, 'Weekly task write needs fresh server time'],
+    ['a server interval crossing cutoff', packaged, 'uncertainTime'],
+    ['automatic close of an assigned parent', packaged, noBarrier],
+    ['generic setDone', packaged, undefined],
+    ['generic setUnDone', packaged, undefined],
   ] as const) {
-    it(`rejects a native Android close without changing the task or log for ${label}`, async () => {
+    it(`rejects a native Android transition without changing the task or log for ${label}`, async () => {
       const [harness, source, nativeTasks, weeklyTasks] = await setup(true, android);
       const log = TestBed.inject(OperationLogStoreService);
       const { clock, sample, setWallTime } = controlTime();
+      const clickTaskRow = observeTaskRow(nativeTasks, weeklyTasks);
       await harness.as(source, async () => {
         TestBed.inject(Store).dispatch(allDataWasLoaded());
         sample(planAt);
@@ -383,36 +383,41 @@ describe('native weekly task close and reopen', () => {
             : undefined;
         const assignmentId = await planWeek(weeklyTasks, taskId, 'current-plan');
         if (childId) await runTaskIntent(() => nativeTasks.setDone(childId));
+        if (label === 'generic setUnDone') {
+          expect(await runTaskIntent(() => nativeTasks.setDone(taskId))).toBeTrue();
+          sample(reopenAt + 1);
+        }
         const planned = await readTask(taskId, childId);
+        expect(planned.isDone).toBe(label === 'generic setUnDone');
         disableWebLocks();
         if (label === 'an expired server sample') {
           setWallTime(planAt + 300_001);
           expect(clock.nowInterval()).toBeUndefined();
         } else if (label === 'a server interval crossing cutoff') {
           sample(endUtc);
-          expect(clock.nowInterval()).toEqual({
-            lowerUtc: endUtc - 1,
-            upperUtc: endUtc + 1,
-          });
+          const crossing = { lowerUtc: endUtc - 1, upperUtc: endUtc + 1 };
+          expect(clock.nowInterval()).toEqual(crossing);
         }
 
         const before = await log.getLastSeq();
         if (childId) {
           const child = await firstValueFrom(nativeTasks.getByIdOnce$(childId));
-          const autoChildren = [child];
           expect(child.isDone).toBeTrue();
-          const planning = planned.weeklyPlanning;
-          expect(
-            isKnownWeeklyPlanning(planning) && planning.assignment?.assignmentId,
-          ).toBe(assignmentId);
-          await runTaskIntent(() =>
-            expectAsync(
-              weeklyTasks.executeNativeLifecycle(planned, true, { autoChildren }),
-            ).toBeRejectedWithError('Weekly task write has no shared barrier'),
-          );
+          expect(weeklyPlan(planned)?.assignment?.assignmentId).toBe(assignmentId);
+          const opts = { autoChildren: [child] };
+          await expectAsync(
+            weeklyTasks.executeNativeLifecycle(planned, true, opts),
+          ).toBeRejectedWithError(noBarrier);
+        } else if (error) {
+          await expectAsync(clickTaskRow(taskId, false)).toBeRejectedWithError(error);
         } else {
-          expect(await runTaskIntent(() => nativeTasks.setDone(taskId))).toBeFalse();
+          const result =
+            label === 'generic setUnDone'
+              ? nativeTasks.setUnDone(taskId)
+              : nativeTasks.setDone(taskId);
+          expect(await result).toBeFalse();
         }
+        await TestBed.inject(OperationWriteFlushService).flushPendingWrites();
         expect(await readTask(taskId, childId)).toEqual(planned);
         expect(await log.getOpsAfterSeq(before)).toEqual([]);
       });
