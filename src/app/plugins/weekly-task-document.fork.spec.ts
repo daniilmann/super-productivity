@@ -227,18 +227,24 @@ describe('mounted weekly task document', () => {
           ]);
 
           const beforeClose = await log.getLastSeq();
-          spyOnProperty<{ locks?: LockManager }, 'locks'>(
-            navigator,
-            'locks',
-          ).and.returnValue(undefined);
-          await expectAsync(close()).toBeRejectedWith(
-            jasmine.objectContaining({ message: 'weeklyTaskUnavailable' }),
-          );
-          expect(await log.getOpsAfterSeq(beforeClose)).toEqual([]);
-          const overview = await scope.get(WeeklyTaskService).readOverview();
-          expect(overview.rows.find((row) => row.taskId === 'smoke-one')?.state).toBe(
-            'planned',
-          );
+          const descriptor = Object.getOwnPropertyDescriptor(navigator, 'locks');
+          Object.defineProperty(navigator, 'locks', {
+            configurable: true,
+            value: undefined,
+          });
+          try {
+            await expectAsync(close()).toBeRejectedWith(
+              jasmine.objectContaining({ message: 'weeklyTaskUnavailable' }),
+            );
+            expect(await log.getOpsAfterSeq(beforeClose)).toEqual([]);
+            const overview = await scope.get(WeeklyTaskService).readOverview();
+            expect(overview.rows.find((row) => row.taskId === 'smoke-one')?.state).toBe(
+              'planned',
+            );
+          } finally {
+            if (descriptor) Object.defineProperty(navigator, 'locks', descriptor);
+            else delete (navigator as { locks?: LockManager }).locks;
+          }
         } finally {
           unmount(listener);
           window.removeEventListener('message', listener);

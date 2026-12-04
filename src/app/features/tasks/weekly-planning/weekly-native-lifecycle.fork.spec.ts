@@ -107,19 +107,25 @@ const planWeek = async (
   return opId;
 };
 
-const disableWebLocks = (): void => {
-  spyOnProperty<{ locks?: LockManager }, 'locks'>(navigator, 'locks').and.returnValue(
-    undefined,
-  );
-};
-
 const packaged = { legacy: false, safBridge: true };
 
 describe('native weekly task close and reopen', () => {
   let device: FuzzDevice | undefined;
   let injector: EnvironmentInjector | undefined;
+  let restoreWebLocks: (() => void) | undefined;
+
+  const disableWebLocks = (): void => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+    restoreWebLocks = () => {
+      if (descriptor) Object.defineProperty(navigator, 'locks', descriptor);
+      else delete (navigator as { locks?: LockManager }).locks;
+    };
+  };
 
   afterEach(() => {
+    restoreWebLocks?.();
+    restoreWebLocks = undefined;
     injector?.destroy();
     injector = undefined;
     device?.db.close();
@@ -130,12 +136,7 @@ describe('native weekly task close and reopen', () => {
   const setup = async (
     writeEnabled: boolean,
     android?: typeof packaged,
-  ): Promise<{
-    harness: SyncFuzzHarness;
-    source: FuzzDevice;
-    nativeTasks: TaskService;
-    weeklyTasks: WeeklyTaskService;
-  }> => {
+  ): Promise<[SyncFuzzHarness, FuzzDevice, TaskService, WeeklyTaskService]> => {
     const harness = await SyncFuzzHarness.create();
     const source = await harness.addDevice('Native');
     device = source;
@@ -185,12 +186,7 @@ describe('native weekly task close and reopen', () => {
         .withArgs('SafBridge')
         .and.returnValue(android.safBridge);
     }
-    return {
-      harness,
-      source,
-      nativeTasks: injector.get(TaskService),
-      weeklyTasks: injector.get(WeeklyTaskService),
-    };
+    return [harness, source, injector.get(TaskService), injector.get(WeeklyTaskService)];
   };
 
   for (const { label, android } of [
@@ -198,7 +194,7 @@ describe('native weekly task close and reopen', () => {
     { label: 'before cutoff on packaged Android without Web Locks', android: packaged },
   ]) {
     it(`records a native close ${label} and reopens the same task with the saved return`, async () => {
-      const { harness, source, nativeTasks, weeklyTasks } = await setup(true, android);
+      const [harness, source, nativeTasks, weeklyTasks] = await setup(true, android);
       const log = TestBed.inject(OperationLogStoreService);
       const { sample } = controlTime();
 
@@ -333,7 +329,7 @@ describe('native weekly task close and reopen', () => {
   }
 
   it('still closes an unplanned task and clears its reminders with weekly writes disabled', async () => {
-    const { harness, source, nativeTasks } = await setup(false);
+    const [harness, source, nativeTasks] = await setup(false);
     const { setWallTime } = controlTime();
     const log = TestBed.inject(OperationLogStoreService);
     await harness.as(source, async () => {
@@ -374,7 +370,7 @@ describe('native weekly task close and reopen', () => {
     ['automatic close of an assigned parent', packaged],
   ] as const) {
     it(`rejects a native Android close without changing the task or log for ${label}`, async () => {
-      const { harness, source, nativeTasks, weeklyTasks } = await setup(true, android);
+      const [harness, source, nativeTasks, weeklyTasks] = await setup(true, android);
       const log = TestBed.inject(OperationLogStoreService);
       const { clock, sample, setWallTime } = controlTime();
       await harness.as(source, async () => {
