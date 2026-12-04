@@ -27,8 +27,9 @@ import { isOnline$ } from '../../util/is-online';
 import { LS } from '../persistence/storage-keys.const';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- grandfathered layer-boundary debt
 import { RatePromptService } from '../../features/dialog-please-rate/rate-prompt.service';
-import { map, switchMap, take } from 'rxjs/operators';
-import { combineLatest } from 'rxjs';
+import { filter, map, switchMap, take } from 'rxjs/operators';
+import { combineLatest, firstValueFrom } from 'rxjs';
+import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
 import { Store } from '@ngrx/store';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- grandfathered layer-boundary debt
 import { selectSyncConfig } from '../../features/config/store/global-config.reducer';
@@ -88,6 +89,7 @@ export class StartupService {
   private _platformService = inject(CapacitorPlatformService);
   private _dataInitStateService = inject(DataInitStateService);
   private _injector = inject(Injector);
+  private _journalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private _customThemeService = inject(CustomThemeService);
   private _jiraElectronBridge = inject(JiraElectronBridgeService);
 
@@ -320,7 +322,16 @@ export class StartupService {
     } catch (e) {
       Log.err('StartupService: pre-v13 data download failed', e);
     }
-    return this._localBackupService.restoreBackupStr(legacyDataStr);
+    const profile = this._journalProfile;
+    if (!profile) return this._localBackupService.restoreBackupStr(legacyDataStr);
+    // Start the restore synchronously when the startup transition releases the profile.
+    return firstValueFrom(
+      profile.exchangePolicyChanges$.pipe(
+        filter(() => !profile.isTransitioning),
+        take(1),
+        switchMap(() => this._localBackupService.restoreBackupStr(legacyDataStr)),
+      ),
+    );
   }
 
   /**
