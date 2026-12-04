@@ -248,21 +248,19 @@ export class WeeklyOpsFreshness {
     const dispatch = (): void => {
       store.dispatch(action);
     };
-    const reduced = dispatchAndCheckReduction(this._scanned, action, () => {
-      if (collectFailure) {
-        runWithLoadAllDataFailureCollector((error) => (failure = error), dispatch);
-      } else {
-        dispatch();
-      }
-    });
-    try {
-      return {
-        confirmed: !failure && reduced && matchesInstalledTaskProjection(store, action),
-        failure,
-      };
-    } catch {
-      return { confirmed: false, failure };
-    }
+    const reduced = dispatchAndCheckReduction(
+      this._scanned,
+      action,
+      () => {
+        if (collectFailure) {
+          runWithLoadAllDataFailureCollector((error) => (failure = error), dispatch);
+        } else {
+          dispatch();
+        }
+      },
+      () => matchesInstalledTaskProjection(store, action),
+    );
+    return { confirmed: !failure && reduced, failure };
   }
 
   async commitImport(
@@ -324,12 +322,16 @@ export class WeeklyOpsFreshness {
           },
         },
         () =>
-          dispatchAndCheckReduction(this._scanned, action, () => {
-            store.dispatch(action);
-          }),
+          dispatchAndCheckReduction(
+            this._scanned,
+            action,
+            () => {
+              store.dispatch(action);
+            },
+            () => matchesInstalledTaskProjection(store, action),
+          ),
       );
-      installed =
-        !install.failed && reduced && matchesInstalledTaskProjection(store, action);
+      installed = !install.failed && reduced;
     } catch {
       // The import boundary reports the fixed installation category below.
     }

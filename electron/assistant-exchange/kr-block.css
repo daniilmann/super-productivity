@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light dark;
+  color: CanvasText;
+  background: Canvas;
+  font:
+    14px system-ui,
+    sans-serif;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+}
+section {
+  position: relative;
+}
+section[data-kind='journal'] {
+  box-sizing: border-box;
+  height: 100vh;
+  overflow: auto;
+  padding: 0 12px 12px;
+  border: 1px solid GrayText;
+  border-radius: 6px;
+}
+header:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+h1 {
+  font-size: 15px;
+}
+ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+li {
+  box-sizing: border-box;
+  padding: 5px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+li + li {
+  border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+}
+section[data-kind='rows'] li {
+  height: 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+section[data-kind='rows'] li > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+small {
+  display: block;
+}

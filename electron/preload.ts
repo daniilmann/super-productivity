@@ -1,4 +1,7 @@
 import { ipcRenderer, webFrame, contextBridge, webUtils } from 'electron';
+import { exposeKrHost } from './assistant-exchange/kr-host-preload';
+import { KR_CAPTURE_BIND } from './assistant-exchange/kr-capture-protocol';
+import { KR_HOST_REQUEST } from './assistant-exchange/kr-host-protocol';
 import { ElectronAPI } from './electronAPI.d';
 import { IS_GNOME_DESKTOP, IS_GNOME_WAYLAND } from './common.const';
 import { IPC, IPCEventValue } from './shared-with-frontend/ipc-events.const';
@@ -40,6 +43,7 @@ const consumeJiraApi = createJiraPreloadApiConsumer(_invoke);
 
 const ea: ElectronAPI = {
   on: (channel: string, listener: (...args: unknown[]) => void) => {
+    if (channel === KR_HOST_REQUEST || channel === KR_CAPTURE_BIND) return;
     // NOTE: there is no proper way to unsubscribe apart from unsubscribing all
     ipcRenderer.on(channel, toPayloadOnlyIpcListener(listener));
   },
@@ -326,3 +330,14 @@ const ea: ElectronAPI = {
 
 // Expose ea to window for ipc-event.ts using contextBridge for context isolation
 contextBridge.exposeInMainWorld('ea', ea);
+exposeKrHost();
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('offerAssistantPluginArchive', (bytes: Uint8Array) =>
+    ipcRenderer.invoke('assistant-plugin:offer-archive', bytes).then(() => undefined),
+  );
+}
+contextBridge.exposeInMainWorld(
+  'requestAssistantPlugin',
+  (krRef?: string) =>
+    ipcRenderer.invoke('assistant-plugin:request-open', krRef) as Promise<boolean>,
+);

@@ -1,3 +1,4 @@
+import { PluginInitialization } from './plugin-initialization';
 /* eslint-disable max-len */
 import { inject, Injectable, signal, OnDestroy } from '@angular/core';
 import { BehaviorSubject, Observable, of } from 'rxjs';
@@ -45,6 +46,7 @@ import {
   readPluginTranslationsFromZip,
 } from './util/read-plugin-translations-from-zip.util';
 import { BUNDLED_PLUGIN_IDS, BUNDLED_PLUGIN_PATHS } from './bundled-plugins.const';
+import { offerAssistantPluginArchive } from './util/request-assistant.util';
 
 /**
  * Thrown by `_fireOnReady` when the user explicitly DENIES a nodeExecution consent
@@ -84,7 +86,7 @@ export class PluginService implements OnDestroy {
   private readonly _snackService = inject(SnackService);
 
   private _isInitialized = false;
-  private _initialization?: Promise<void>;
+  private _initialization = new PluginInitialization();
   private _loadedPlugins: PluginInstance[] = [];
   private _pluginPaths: Map<string, string> = new Map(); // Store plugin ID -> path mapping
   private _pluginIndexHtml: Map<string, string> = new Map(); // Store plugin ID -> index.html content
@@ -108,26 +110,16 @@ export class PluginService implements OnDestroy {
   public readonly activeSidePanelPlugin$ = this._activeSidePanelPlugin$.asObservable();
 
   initializePlugins(): Promise<void> {
-    if (this._initialization) return this._initialization;
-    if (this._isInitialized) {
-      PluginLog.err(this._translateService.instant(T.PLUGINS.ALREADY_INITIALIZED));
-      return Promise.resolve();
-    }
-    return (this._initialization = Promise.resolve().then(async () => {
-      try {
-        PluginLog.log('Initializing plugin system...');
+    return this._initialization.run(
+      () => this._isInitialized,
+      () => this._translateService.instant(T.PLUGINS.ALREADY_INITIALIZED),
+      async () => {
         await this._discoverBuiltInPlugins();
         await this._discoverUploadedPlugins();
         await this._loadEnabledPlugins();
         this._isInitialized = true;
-        PluginLog.log('Plugin system initialized successfully');
-      } catch (error) {
-        PluginLog.err('Failed to initialize plugin system:', error);
-        throw error;
-      } finally {
-        this._initialization = undefined;
-      }
-    }));
+      },
+    );
   }
 
   private async _discoverBuiltInPlugins(): Promise<void> {
@@ -1021,8 +1013,7 @@ export class PluginService implements OnDestroy {
       }
 
       // Convert File to Uint8Array
-      const arrayBuffer = await file.arrayBuffer();
-      const zipData = new Uint8Array(arrayBuffer);
+      const zipData = new Uint8Array(await file.arrayBuffer());
 
       // Extract ZIP contents
       const extractedFiles = await new Promise<Record<string, Uint8Array>>(
@@ -1237,6 +1228,7 @@ export class PluginService implements OnDestroy {
         translations,
         configSchema,
       );
+      await offerAssistantPluginArchive(manifest.id, zipData);
 
       // An upload always fully replaces this id's translations. The teardown above
       // only runs when a prior state exists, and a failed upload leaves none (its
@@ -1245,9 +1237,7 @@ export class PluginService implements OnDestroy {
       this._pluginI18nService.unloadPluginTranslations(manifest.id);
 
       // Store index.html content if it exists
-      if (indexHtml) {
-        this._pluginIndexHtml.set(manifest.id, indexHtml);
-      }
+      if (indexHtml) this._pluginIndexHtml.set(manifest.id, indexHtml);
 
       // Store icon content if it exists
       if (iconContent) {

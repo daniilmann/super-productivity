@@ -150,7 +150,7 @@ export const appendWeeklyBatch = async (
 ): Promise<{ appended: boolean; seq: number }> => {
   const existing = await findCommittedBatch(store, op);
   if (existing !== undefined) return { appended: false, seq: existing };
-  let seq: number;
+  let seq!: number;
   try {
     const append = async (): Promise<void> => {
       seq = await store.appendWithVectorClockOverwrite(op, 'local');
@@ -165,7 +165,7 @@ export const appendWeeklyBatch = async (
     if (committed === undefined) throw error;
     return { appended: true, seq: committed };
   }
-  return { appended: true, seq: seq! };
+  return { appended: true, seq };
 };
 
 const clientForOperation = (

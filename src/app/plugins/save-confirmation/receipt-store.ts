@@ -18,6 +18,7 @@ interface ReceiptCandidate {
   entityId: string;
   clientId: string;
   seq: number;
+  opId?: string;
   encoded: string;
 }
 
@@ -57,6 +58,7 @@ const collectReceiptCandidate = (
         entityId: op.entityId,
         clientId: op.clientId,
         seq: entry.seq,
+        opId: op.id,
         encoded: value['data'],
       });
     }

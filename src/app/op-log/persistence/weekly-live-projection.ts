@@ -10,14 +10,24 @@ export const dispatchAndCheckReduction = (
   scanned: ScannedActionsSubject | null,
   action: Action,
   dispatch: () => void,
+  checkSnapshot?: () => boolean,
 ): boolean => {
-  const reduction = { observed: false };
+  const reduction = { observed: false, snapshotMatches: false };
   const subscription = scanned?.subscribe((observed) => {
-    if (observed === action) reduction.observed = true;
+    if (observed === action) {
+      reduction.observed = true;
+      try {
+        reduction.snapshotMatches = checkSnapshot?.() ?? true;
+      } catch {
+        reduction.snapshotMatches = false;
+      }
+    }
   });
   try {
     dispatch();
-    return reduction.observed && !isReducerRejectedAction(action);
+    return (
+      reduction.observed && reduction.snapshotMatches && !isReducerRejectedAction(action)
+    );
   } finally {
     subscription?.unsubscribe();
   }

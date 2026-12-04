@@ -29,6 +29,7 @@ import { LS } from '../persistence/storage-keys.const';
 import { RatePromptService } from '../../features/dialog-please-rate/rate-prompt.service';
 import { map, switchMap, take } from 'rxjs/operators';
 import { combineLatest } from 'rxjs';
+import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
 import { Store } from '@ngrx/store';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- grandfathered layer-boundary debt
 import { selectSyncConfig } from '../../features/config/store/global-config.reducer';
@@ -88,6 +89,7 @@ export class StartupService {
   private _platformService = inject(CapacitorPlatformService);
   private _dataInitStateService = inject(DataInitStateService);
   private _injector = inject(Injector);
+  private _journalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private _customThemeService = inject(CustomThemeService);
   private _jiraElectronBridge = inject(JiraElectronBridgeService);
 
@@ -272,8 +274,8 @@ export class StartupService {
         // Only offer to restore if this is truly a fresh install
         // (no state cache, no op-log, and no legacy data)
         if (!hasLegacyData) {
-          const didImportPreV13Data = await this._offerPreV13DataImport();
-          if (!didImportPreV13Data && hasLocalBackups) {
+          const shouldOfferBackup = await this._offerPreV13DataImport();
+          if (shouldOfferBackup && hasLocalBackups) {
             await this._localBackupService.askForFileStoreBackupIfAvailable();
           }
         }
@@ -297,10 +299,10 @@ export class StartupService {
       legacyData = await this._legacySupDb.loadUnmigratedData();
     } catch (e) {
       Log.err('StartupService: pre-v13 data check failed', e);
-      return false;
+      return true;
     }
     if (!legacyData) {
-      return false;
+      return true;
     }
     const idCount = (slice: unknown): number => {
       const ids = (slice as { ids?: unknown } | undefined)?.ids;
@@ -312,15 +314,24 @@ export class StartupService {
     });
     if (!confirmDialog(msg)) {
       Log.log('StartupService: pre-v13 data import declined');
-      return false;
+      return true;
     }
     const legacyDataStr = JSON.stringify(legacyData);
-    try {
-      await download('sp-pre-v13-data.json', legacyDataStr);
-    } catch (e) {
+    const copy = download('sp-pre-v13-data.json', legacyDataStr).catch((e) => {
       Log.err('StartupService: pre-v13 data download failed', e);
+    });
+    const profile = this._journalProfile;
+    if (!profile) {
+      await copy;
+      await this._localBackupService.restoreBackupStr(legacyDataStr, true);
+      return false;
     }
-    return this._localBackupService.restoreBackupStr(legacyDataStr);
+    await profile.afterCurrentTransition(async (stillCurrent) => {
+      await copy;
+      if (stillCurrent())
+        await this._localBackupService.restoreBackupStr(legacyDataStr, true);
+    });
+    return false;
   }
 
   /**

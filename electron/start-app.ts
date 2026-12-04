@@ -1,5 +1,7 @@
 import { initIpcInterfaces } from './ipc-handler';
 import { initPluginOAuth } from './plugin-oauth';
+import { assistantExchange } from './assistant-exchange/host';
+import { createPackagedAssistantPluginEntry } from './assistant-exchange/plugin-entry';
 import electronLog, { info, log, warn } from 'electron-log/main';
 import {
   App,
@@ -63,9 +65,16 @@ let idleTimeHandler: IdleTimeHandler;
 
 export const startApp = (
   getJournalProfileOwnership: GetJournalProfileOwnership,
+  stockUserData: string | null,
 ): void => {
   if (IS_DEV) log('Starting in DEV Mode!!!');
 
+  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry(
+    undefined,
+    undefined,
+    undefined,
+    stockUserData,
+  );
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
   initializeProtocolHandling(IS_DEV, app, () => mainWin);
 
@@ -416,6 +425,7 @@ export const startApp = (
   });
 
   appIN.on('before-quit', (event) => {
+    assistantExchange.revoke();
     log('App before-quit: isQuiting=', getIsQuiting());
     if (!getIsQuiting()) {
       // Native quit path (Cmd+Q, Dock > Quit on macOS): app.quit() was called
@@ -501,6 +511,7 @@ export const startApp = (
     });
 
     initPluginOAuth(mainWin);
+    installPackagedAssistantPlugin(mainWin);
 
     // Process pending protocol URLs once the renderer has fully booted
     // (signaled via IPC.APP_READY, which Angular init fires) rather than

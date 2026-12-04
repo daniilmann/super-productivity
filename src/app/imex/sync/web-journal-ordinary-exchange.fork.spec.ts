@@ -68,6 +68,8 @@ const RESTORED_SYNC: SyncConfig = {
   syncInterval: 120_000,
   isCompressionEnabled: !LOCAL_SYNC.isCompressionEnabled,
 };
+const appData = (sync: SyncConfig): ReturnType<typeof createValidAppData> =>
+  createValidAppData({ globalConfig: { ...DEFAULT_GLOBAL_CONFIG, sync } });
 const LOCAL_FOLDER = { syncFolderPath: '/synthetic-sync' };
 const NO_UPLOAD = {
   kind: 'completed',
@@ -137,9 +139,9 @@ describe('ordinary journal profile exchange', () => {
       'downloadOps',
       'uploadOps',
     ]);
-    download =
-      jasmine.createSpy<OperationLogSyncService['downloadRemoteOps']>('download');
-    download.and.resolveTo({ kind: 'no_new_ops' });
+    download = jasmine
+      .createSpy<OperationLogSyncService['downloadRemoteOps']>('download')
+      .and.resolveTo({ kind: 'no_new_ops' });
     upload = jasmine.createSpy<OperationLogSyncService['uploadPendingOps']>('upload');
     upload.and.resolveTo(NO_UPLOAD);
 
@@ -195,12 +197,7 @@ describe('ordinary journal profile exchange', () => {
         {
           provide: StateSnapshotService,
           useValue: {
-            getStateSnapshotAsync: () =>
-              Promise.resolve(
-                createValidAppData({
-                  globalConfig: { ...DEFAULT_GLOBAL_CONFIG, sync: LOCAL_SYNC },
-                }),
-              ),
+            getStateSnapshotAsync: () => Promise.resolve(appData(LOCAL_SYNC)),
           },
         },
         {
@@ -236,6 +233,9 @@ describe('ordinary journal profile exchange', () => {
     localStorage.removeItem(CURSOR);
   });
 
+  const activeProvider = (): ReturnType<SyncProviderManager['getActiveProvider']> =>
+    providers.getActiveProvider();
+
   const seedRecovery = async (): Promise<string> => {
     await log.appendWithVectorClockOverwrite(
       {
@@ -245,11 +245,7 @@ describe('ordinary journal profile exchange', () => {
       },
       'local',
     );
-    const { backupId } = await log.saveImportBackup(
-      createValidAppData({
-        globalConfig: { ...DEFAULT_GLOBAL_CONFIG, sync: RESTORED_SYNC },
-      }),
-    );
+    const { backupId } = await log.saveImportBackup(appData(RESTORED_SYNC));
     localStorage.setItem(CURSOR, '42');
     return backupId;
   };
@@ -315,11 +311,11 @@ describe('ordinary journal profile exchange', () => {
       restore: () => Promise.reject(new Error('Unexpected rollback')),
     });
     await Promise.race([publishing.promise, save]);
-    expect(providers.getActiveProvider()).toBeNull();
+    expect(activeProvider()).toBeNull();
     expect(sync).not.toHaveBeenCalled();
     release.release();
     expect(await save).toBeTrue();
-    expect(providers.getActiveProvider()).toBe(provider);
+    expect(activeProvider()).toBe(provider);
     expect(store.selectSignal(selectConfigFeatureState)().sync.syncInterval).toBe(
       180_000,
     );
@@ -377,9 +373,7 @@ describe('ordinary journal profile exchange', () => {
     });
     onApplyBackup = () => {
       order.push('apply');
-      expect(providers.getActiveProvider())
-        .withContext('exchange during apply')
-        .toBeNull();
+      expect(activeProvider()).withContext('exchange during apply').toBeNull();
       expect(localStorage.getItem(CURSOR)).withContext('cursor at apply').toBeNull();
     };
     const readiness: boolean[] = [];
@@ -398,15 +392,11 @@ describe('ordinary journal profile exchange', () => {
       const restore = TestBed.inject(BackupService).restoreImportBackupById(backupId);
       await Promise.race([paused.promise, replacing.promise, restore]);
       expect(order).withContext('replacement while the old cycle is running').toEqual([]);
-      expect(providers.getActiveProvider())
-        .withContext('exchange while draining')
-        .toBeNull();
+      expect(activeProvider()).withContext('exchange while draining').toBeNull();
       finishSync.release();
       expect(await sync).toBe(SyncStatus.InSync);
       await Promise.race([replacing.promise, restore]);
-      expect(providers.getActiveProvider())
-        .withContext('exchange during replacement')
-        .toBeNull();
+      expect(activeProvider()).withContext('exchange during replacement').toBeNull();
       expect(await clientId.loadCommittedClientId()).toBe(CLIENT);
       expect(localStorage.getItem(CURSOR)).toBe('42');
       finishReplacement.release();

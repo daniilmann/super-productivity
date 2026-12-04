@@ -5,7 +5,7 @@ import { ClientUpdateRequiredSPError } from '../core/errors/sync-errors';
 import {
   assertValidFullStatePayload,
   extractFullStateFromPayload,
-  OpType,
+  type OpType,
   type OperationLogEntry,
 } from '../core/operation.types';
 import type { WeeklyUploadAcknowledgements } from '../persistence/weekly-exact-upload';
@@ -24,18 +24,25 @@ const getLegacyErrorCode = (message: string): string | undefined => {
   return undefined;
 };
 
+// These are the host's existing full-state wire values; sync-core's enum
+// members are deprecated while the host migration to literals is underway.
+const SYNC_IMPORT = 'SYNC_IMPORT';
+const BACKUP_IMPORT = 'BACKUP_IMPORT';
+const REPAIR = 'REPAIR';
+
 /**
  * Maps an OpType to the snapshot reason expected by the server.
  */
 export const opTypeToSnapshotReason = (
   opType: OpType,
 ): 'initial' | 'recovery' | 'migration' => {
-  switch (opType) {
-    case OpType.SyncImport:
+  const wireType: string = opType;
+  switch (wireType) {
+    case SYNC_IMPORT:
       return 'initial';
-    case OpType.BackupImport:
+    case BACKUP_IMPORT:
       return 'recovery';
-    case OpType.Repair:
+    case REPAIR:
       return 'recovery';
     default:
       return 'recovery';
@@ -67,12 +74,13 @@ export const createSnapshotUpload = (encryption: OperationEncryptionService) => 
     exact?: WeeklyUploadAcknowledgements;
   }> => {
     const op = entry.op;
+    const opType: string = op.opType;
     OpLog.normal(
       `OperationLogUploadService: Uploading ${op.opType} operation via snapshot endpoint`,
     );
 
     const repairBaseServerSeq =
-      op.opType === OpType.Repair &&
+      opType === REPAIR &&
       typeof op.payload === 'object' &&
       op.payload !== null &&
       'repairBaseServerSeq' in op.payload &&
@@ -81,7 +89,7 @@ export const createSnapshotUpload = (encryption: OperationEncryptionService) => 
         : undefined;
 
     if (
-      op.opType === OpType.Repair &&
+      opType === REPAIR &&
       syncProvider.providerMode === 'superSyncOps' &&
       syncProvider.supportsCausalRepairSnapshots?.() !== true
     ) {
@@ -115,7 +123,7 @@ export const createSnapshotUpload = (encryption: OperationEncryptionService) => 
     }
 
     // Map operation type to snapshot reason
-    const reason = opTypeToSnapshotReason(op.opType as OpType);
+    const reason = opTypeToSnapshotReason(op.opType);
 
     try {
       const response = await syncProvider.uploadSnapshot(

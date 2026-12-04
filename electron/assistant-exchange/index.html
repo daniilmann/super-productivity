@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    />
+    <title>Ассистент Planner</title>
+    <link
+      rel="stylesheet"
+      href="./surface.css"
+    />
+    <script
+      defer
+      src="./dialogue-view.js"
+    ></script>
+    <script
+      defer
+      src="./surface-view.js"
+    ></script>
+    <script
+      defer
+      src="./c1-status-view.js"
+    ></script>
+    <script
+      defer
+      src="./renderer.js"
+    ></script>
+  </head>
+  <body id="assistant-surface">
+    <h1>Ассистент Planner</h1>
+    <p
+      id="status"
+      role="status"
+      data-testid="assistant-dialogue-state"
+    >
+      Проверяем доступность…
+    </p>
+    <details
+      id="profile-setup"
+      hidden
+    >
+      <summary>Допуск SP Telos</summary>
+      <button
+        id="choose-profile"
+        type="button"
+      >
+        Выбрать публичный реестр
+      </button>
+      <button
+        id="create-profile-key"
+        type="button"
+      >
+        Создать ключ профиля
+      </button>
+      <button
+        id="revoke-profile"
+        type="button"
+        hidden
+      >
+        Отозвать допуск
+      </button>
+      <p
+        id="profile-result"
+        role="status"
+      ></p>
+      <pre
+        id="profile-public-key"
+        hidden
+      ></pre>
+    </details>
+    <div id="assistant-controls">
+      <div
+        id="key-result"
+        hidden
+      >
+        <span id="key-result-label"
+          >Ключевой результат: <span id="key-result-statement"></span
+        ></span>
+        <button
+          id="remove-key-result"
+          type="button"
+        >
+          Снять
+        </button>
+        <p
+          id="key-result-status"
+          role="status"
+          hidden
+        ></p>
+        <button
+          id="retry-key-result"
+          type="button"
+          hidden
+        >
+          Повторить допуск
+        </button>
+      </div>
+      <label for="draft">Запрос о цели или ключевом результате</label>
+      <textarea
+        id="draft"
+        data-testid="assistant-exchange-draft"
+        rows="4"
+        spellcheck="false"
+        disabled
+      ></textarea>
+      <div
+        id="draft-warning"
+        role="status"
+      ></div>
+      <button
+        id="draft-action"
+        type="button"
+        hidden
+      >
+        Повторить
+      </button>
+      <section
+        id="preview"
+        aria-label="Превью отправки"
+        hidden
+      >
+        <p
+          id="recipient"
+          data-testid="assistant-exchange-preview-recipient"
+        ></p>
+        <pre
+          id="body"
+          data-testid="assistant-exchange-preview-body"
+        ></pre>
+      </section>
+      <div class="actions">
+        <button
+          id="send"
+          data-testid="assistant-exchange-send"
+          type="button"
+          disabled
+        >
+          Отправить
+        </button>
+        <button
+          id="cancel"
+          data-testid="assistant-exchange-cancel"
+          type="button"
+          disabled
+        >
+          Отменить
+        </button>
+        <button
+          id="check-status"
+          type="button"
+          hidden
+        >
+          Проверить отправку
+        </button>
+      </div>
+      <section
+        id="measurement-recovery"
+        aria-label="Предыдущие внесения"
+        hidden
+      >
+        <ul
+          id="recovered-measurements"
+          aria-live="polite"
+        ></ul>
+        <button
+          id="check-recovered-measurements"
+          type="button"
+          hidden
+        >
+          Проверить ещё раз
+        </button>
+      </section>
+      <section
+        id="dialogue"
+        aria-label="Диалог"
+        hidden
+      >
+        <div id="dialogue-turns"></div>
+        <section
+          id="measurements"
+          aria-labelledby="measurements-heading"
+          hidden
+        >
+          <h2 id="measurements-heading">Предложенные измерения</h2>
+          <ol id="measurement-rows"></ol>
+          <template id="measurement-row-template">
+            <li>
+              <p data-original></p>
+              <details data-input>
+                <summary>Источник измерения</summary>
+                <p
+                  class="dialogue-text"
+                  data-source
+                ></p>
+              </details>
+              <label data-input><input type="checkbox" /> Выбрать для внесения</label>
+              <label data-input
+                >Значение для внесения
+                <input
+                  type="text"
+                  inputmode="decimal"
+              /></label>
+              <p role="status"></p>
+              <div data-decisions></div>
+              <button
+                type="button"
+                data-check
+                hidden
+              >
+                Проверить исход
+              </button>
+              <button
+                type="button"
+                data-journal
+                hidden
+              >
+                Открыть журнал
+              </button>
+            </li>
+          </template>
+          <p
+            id="measurement-message"
+            role="status"
+          ></p>
+          <button
+            id="apply-measurements"
+            type="button"
+            disabled
+          >
+            Внести выбранные
+          </button>
+        </section>
+      </section>
+      <button
+        id="chatgpt-sign-in"
+        type="button"
+        hidden
+      >
+        Войти через ChatGPT
+      </button>
+      <details
+        id="setup"
+        hidden
+      >
+        <summary>Ключ провайдера</summary>
+        <label for="credential">Новый ключ</label>
+        <input
+          id="credential"
+          type="password"
+          maxlength="4096"
+          autocomplete="off"
+        />
+        <button
+          id="save-credential"
+          type="button"
+        >
+          Сохранить ключ
+        </button>
+      </details>
+    </div>
+  </body>
+</html>

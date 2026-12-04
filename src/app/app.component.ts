@@ -23,6 +23,7 @@ import { TaskWidgetSettingsService } from './features/config/task-widget-setting
 import { LayoutService } from './core-ui/layout/layout.service';
 import { SnackService } from './core/snack/snack.service';
 import { IS_ELECTRON } from './app.constants';
+import { AssistantKrDesktopHostService } from './plugins/assistant-kr-desktop-host.service';
 import { IS_MAC } from './util/is-mac';
 import { expandAnimation } from './ui/animations/expand.ani';
 import { warpRouteAnimation } from './ui/animations/warp-route';
@@ -264,6 +265,7 @@ export class AppComponent implements OnDestroy, AfterViewInit {
   private _subs: Subscription = new Subscription();
 
   constructor() {
+    if (IS_ELECTRON) inject(AssistantKrDesktopHostService).connect();
     this._startupService.init();
     // Once the shell has rendered, uncover the phone bottom bar; once data is
     // loaded too, fade the boot splash out, and end the entrance when its

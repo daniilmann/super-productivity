@@ -1,7 +1,7 @@
 import type { App, Session, WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { isAppOriginUrl } from './navigation-guard';
 import { IPC } from './shared-with-frontend/ipc-events.const';
 
@@ -41,10 +41,12 @@ export const prepareJournalProfile = ({
   argv: readonly string[];
   getDefaultSession: () => JournalSession | undefined;
 }): {
+  stockUserData: string | null;
   hasSingleInstanceLock: boolean;
   lockedPath: string | null;
   getRendererOwnership: GetJournalProfileOwnership;
 } => {
+  const stockUserData = getCanonicalPath(app.getPath('userData'), true);
   const explicitDir = resolveExplicitUserDataDir(argv);
   if (explicitDir !== undefined || app.isPackaged) {
     try {
@@ -70,6 +72,7 @@ export const prepareJournalProfile = ({
   const proof = lockedPath ? randomUUID() : null;
 
   return {
+    stockUserData,
     hasSingleInstanceLock,
     lockedPath,
     getRendererOwnership: (rendererSession) => {
@@ -93,12 +96,25 @@ export const prepareJournalProfile = ({
   };
 };
 
-const getCanonicalPath = (directory: string | null): string | null => {
+export const getCanonicalPath = (
+  directory: string | null,
+  allowMissing = false,
+): string | null => {
   if (!directory || !isAbsolute(directory)) return null;
   try {
     return realpathSync.native(directory);
-  } catch {
-    return null;
+  } catch (error) {
+    if (
+      !allowMissing ||
+      !(error instanceof Error && 'code' in error && error.code === 'ENOENT')
+    ) {
+      return null;
+    }
+    // On first launch the lock creates userData. Resolve its existing ancestors now.
+    const parent = dirname(directory);
+    if (parent === directory) return null;
+    const canonicalParent = getCanonicalPath(parent, true);
+    return canonicalParent && join(canonicalParent, basename(directory));
   }
 };
 

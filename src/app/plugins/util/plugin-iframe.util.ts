@@ -4,6 +4,7 @@ import { PluginHooks, PluginIframeMessageType } from '@super-productivity/plugin
 import { PluginLog } from '../../core/log';
 import { PLUGIN_UI_KIT_CSS } from './plugin-ui-kit.css';
 import { PLUGIN_THEME_VAR_NAMES } from './plugin-theme-vars';
+import { documentBoundPluginCall } from './reply-to-document-bound-call';
 import {
   IGNORED_PROBES,
   PLUGIN_API_MEMBER_NAMES,
@@ -378,7 +379,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
               bridgeToken: bridgeToken,
               bridgeGeneration: bridgeGeneration,
               method: method,
-              ...(documentBound || method === 'getSyncedDataSaveState' ? { documentBinding } : {}),
+              ...(documentBound || method === 'getSyncedDataSaveState' || method === 'openAssistant' ? { documentBinding } : {}),
               args: processedArgs || [],
               callId: id
             }, '*');
@@ -447,6 +448,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
           notify: (cfg) => callApi('notify', [cfg]),
           request: (url, options) => callApi('request', [url, options]),
           openDialog: (cfg) => callApi('openDialog', [cfg]),
+          ${documentBoundPluginCall.script(config.pluginId)}
           showIndexHtmlAsView: () => callApi('showIndexHtmlAsView'),
           showIndexHtmlInSidePanel: () => callApi('showIndexHtmlInSidePanel'),
           showInWorkContext: () => callApi('showInWorkContext'),
@@ -650,8 +652,6 @@ export const handlePluginMessage = async (
 
   if (!data || typeof data !== 'object') return;
   if (!isValidBridgeMessage(data, config)) return;
-  const documentMessage = journalBridge.dispatchIframeMessage(event, config, isCurrent);
-  if (documentMessage) return documentMessage;
 
   // Ensure we have bound methods
   if (!config.boundMethods) {
@@ -660,6 +660,9 @@ export const handlePluginMessage = async (
       config.manifest,
     );
   }
+
+  const documentMessage = journalBridge.dispatchIframeMessage(event, config, isCurrent);
+  if (documentMessage) return documentMessage;
 
   // Handle API calls
   if (data.type === PluginIframeMessageType.API_CALL && data.callId) {

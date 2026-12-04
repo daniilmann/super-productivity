@@ -1,4 +1,5 @@
 import * as weeklyDocument from '../weekly-task-document';
+import { documentBoundPluginCall } from './reply-to-document-bound-call';
 import { PluginIframeMessageType } from '@super-productivity/plugin-api';
 import type { PluginIframeConfig } from './plugin-iframe.util';
 import type { Injector } from '@angular/core';
@@ -236,19 +237,62 @@ export const forwardPluginIframeMessage = async (
 };
 
 export const dispatchIframeMessage = (
-  event: MessageEvent,
+  event: MessageEvent<unknown>,
   config: import('./plugin-iframe.util').PluginIframeConfig,
   isCurrent?: () => boolean,
 ): Promise<void> | undefined => {
   const weeklyMessage = weeklyDocument.dispatchDocumentMessage(event, config, isCurrent);
   if (weeklyMessage) return weeklyMessage;
-  const data = event.data;
+  const data = event.data as { type: unknown; callId: unknown; method: unknown };
   if (
     data.type === PluginIframeMessageType.API_CALL &&
     data.callId &&
-    isPersistenceCall(data.method)
+    isBoundIframeCall(data.method)
   ) {
-    return handleIframePersistenceCall(event, config, isCurrent ?? (() => false));
+    return handleBoundIframeCall(event, config, isCurrent ?? (() => false));
   }
   return undefined;
+};
+
+export const isBoundIframeCall = (method: unknown): boolean =>
+  isPersistenceCall(method) || documentBoundPluginCall.matches(method);
+
+export const handleBoundIframeCall = async (
+  event: MessageEvent<unknown>,
+  config: PluginIframeConfig,
+  isCurrent: () => boolean,
+): Promise<void> => {
+  const data = event.data;
+  if (typeof data !== 'object' || data === null || !('method' in data)) return;
+  const method = data.method;
+  if (isPersistenceCall(method)) {
+    await handleIframePersistenceCall(event, config, isCurrent);
+    return;
+  }
+  if (documentBoundPluginCall.matches(method)) {
+    if (
+      !('callId' in data) ||
+      (typeof data.callId !== 'string' && typeof data.callId !== 'number') ||
+      ('args' in data && data.args !== undefined && !Array.isArray(data.args))
+    )
+      return;
+    const boundEvent = event as MessageEvent<{
+      method: typeof method;
+      callId: string | number;
+      args?: unknown[];
+    }>;
+    try {
+      await documentBoundPluginCall.reply(boundEvent, config, isCurrent);
+    } catch (error) {
+      if (isCurrent())
+        (event.source as Window | null)?.postMessage(
+          {
+            type: PluginIframeMessageType.API_ERROR,
+            callId: data.callId,
+            error: error instanceof Error ? error.message : 'Unknown error',
+          },
+          '*',
+        );
+    }
+  }
 };

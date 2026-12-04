@@ -7,6 +7,7 @@ import { ElectronAPI } from '../../../electron/electronAPI';
 declare global {
   interface Window {
     ea: ElectronAPI;
+    requestAssistantPlugin?: (krRef?: string) => Promise<boolean>;
   }
 }
 

@@ -11,7 +11,9 @@ module.exports = (async () => {
     globalIgnores([
       '!packages/plugin-api/src/',
       '!packages/plugin-api/src/weekly-task-types.ts',
+      '!packages/plugin-api/src/assistant-kr-blocks.ts',
       '!packages/plugin-api/src/journal-profile.ts',
+      '!packages/plugin-api/src/save-state.ts',
     ]),
     {
       files,

@@ -1,5 +1,5 @@
 import { inject, Injectable } from '@angular/core';
-import { BehaviorSubject, combineLatest, Observable, of, Subject } from 'rxjs';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import {
   concatMap,
   distinctUntilChanged,
@@ -24,7 +24,7 @@ import {
 import { loadSyncProviders } from './sync-providers.factory';
 import { isSyncTargetChanged } from './sync-target-identity.util';
 import { SyncEpochChangedError } from '../core/errors/sync-errors';
-import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
+import { JournalProviderGuard, journalProviderReady } from './journal-active-provider';
 
 /**
  * Sync status change payload type
@@ -50,7 +50,6 @@ export interface ProviderConfigChange {
   providedIn: 'root',
 })
 export class SyncProviderManager {
-  private _webJournalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private _dataInitStateService = inject(DataInitStateService);
   private _store = inject(Store);
   private _snackService = inject(SnackService);
@@ -61,6 +60,8 @@ export class SyncProviderManager {
   /** Counter to detect stale provider activations */
   private _activeProviderSetupId = 0;
 
+  private readonly _epochChanges = new Subject<void>();
+  readonly epochChanges$ = this._epochChanges.asObservable();
   /**
    * Monotonic sync epoch (#9074). Bumped whenever the sync target/identity
    * changes underneath in-flight work: an actual provider switch (after the
@@ -90,6 +91,7 @@ export class SyncProviderManager {
 
   bumpSyncEpoch(reason: string): void {
     this._syncEpoch++;
+    this._epochChanges.next();
     SyncLog.log(`SyncProviderManager: sync epoch → ${this._syncEpoch} (${reason})`);
   }
 
@@ -114,6 +116,7 @@ export class SyncProviderManager {
   // Current active provider
   private _activeProvider: SyncProviderBase<SyncProviderId> | null = null;
   private _activeProviderId$ = new BehaviorSubject<SyncProviderId | null>(null);
+  private _journal = new JournalProviderGuard(this._activeProviderId$);
 
   // Encryption/compression config
   private _encryptAndCompressCfg: EncryptAndCompressCfg = {
@@ -140,13 +143,10 @@ export class SyncProviderManager {
   /**
    * Observable for whether the sync provider is enabled and ready
    */
-  public readonly isProviderReady$: Observable<boolean> = combineLatest([
+  public readonly isProviderReady$ = journalProviderReady(
     this._isProviderReady$,
-    this._webJournalProfile?.exchangePolicyChanges$ ?? of(true),
-  ]).pipe(
-    map(([ready]) => ready && (!this._webJournalProfile || !!this.getActiveProvider())),
-    distinctUntilChanged(),
-    shareReplay(1),
+    this._journal.profile,
+    () => !!this.getActiveProvider(),
   );
 
   /**
@@ -175,7 +175,7 @@ export class SyncProviderManager {
    * from, or let it carry, secrets — compare epochs, never configuration.
    */
   get configEpoch(): number {
-    return this._configEpoch + (this._webJournalProfile?.exchangeEpoch ?? 0);
+    return this._configEpoch + (this._journal.profile?.exchangeEpoch ?? 0);
   }
 
   /**
@@ -232,7 +232,7 @@ export class SyncProviderManager {
     this._syncConfig$.subscribe((cfg) => {
       try {
         this.isJournalManualSyncOnly =
-          !!this._webJournalProfile && cfg.isManualSyncOnly === true;
+          !!this._journal.profile && cfg.isManualSyncOnly === true;
         const newProviderId = cfg.isEnabled ? toSyncProviderId(cfg.syncProvider) : null;
 
         this._setActiveProvider(newProviderId);
@@ -269,15 +269,7 @@ export class SyncProviderManager {
    * Callers should gate on `isProviderReady$` before using the returned provider.
    */
   getActiveProvider(): SyncProviderBase<SyncProviderId> | null {
-    if (
-      this._webJournalProfile &&
-      (this._activeProvider?.id !== this._activeProviderId$.value ||
-        !this._webJournalProfile.canExchangeWith(
-          this._activeProvider?.id === SyncProviderId.SuperSync,
-        ))
-    )
-      return null;
-    return this._activeProvider;
+    return this._journal.active(this._activeProvider);
   }
 
   /**
@@ -358,6 +350,7 @@ export class SyncProviderManager {
 
     // Notify subscribers (e.g., WrappedProviderService) that config changed
     this._configEpoch++;
+    this._epochChanges.next();
     const isTargetChanged = isSyncTargetChanged(prevCfg, config);
     this._providerConfigChanged$.next({ isTargetChanged });
 
@@ -400,6 +393,7 @@ export class SyncProviderManager {
    */
   notifyProviderTargetChanged(): void {
     this._configEpoch++;
+    this._epochChanges.next();
     this._providerConfigChanged$.next({ isTargetChanged: true });
     this.bumpSyncEpoch('target change (bypass ingress)');
   }
@@ -433,6 +427,7 @@ export class SyncProviderManager {
     // Rotated/revoked credentials invalidate the authority a queued request
     // captured, even though this path emits no providerConfigChanged$.
     this._configEpoch++;
+    this._epochChanges.next();
 
     // Captured at guard time (providers are per-id singletons) — an async
     // registry lookup here would open a window for the active provider to
@@ -484,6 +479,7 @@ export class SyncProviderManager {
     // that observable's doc), so the epoch must be bumped here or work captured
     // against the previous provider would survive the switch.
     this._configEpoch++;
+    this._epochChanges.next();
 
     const prevProviderId = this._activeProviderId$.getValue();
     const setupId = ++this._activeProviderSetupId;

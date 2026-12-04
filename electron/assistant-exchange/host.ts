@@ -1,0 +1,395 @@
+import { randomUUID } from 'node:crypto';
+import { app, powerMonitor } from 'electron';
+import type { BrowserWindow, WebFrameMain } from 'electron';
+import { getIsLocked, getIsQuiting } from '../shared-state';
+import { createC1Window, PAGE, PAGE_URL } from './c1-window';
+import {
+  createAssistantConsentBroker,
+  createAssistantDialogue,
+  isSameAssistantScope,
+} from './consent-broker';
+import type {
+  AssistantExchangePorts,
+  AssistantScope,
+  AssistantSurface,
+} from './consent-broker';
+import type { AssistantDialogueRuntime, AssistantOAuthPort } from './dialogue-api';
+import { createC1Drafts } from './c1-drafts';
+import {
+  bindC1Journal,
+  bindC1OAuth,
+  bindC1Recovery,
+  createC1Commands,
+  createC1ProfileCommands,
+} from './c1-ipc';
+import {
+  bindAssistantCredentialRead,
+  createAssistantCredentialSetup,
+} from './credential-setup';
+import type { AssistantCredentialSetup } from './credential-setup';
+import type { AssistantDraftStore } from './draft-channel';
+import type { ReadAssistantSource } from './dialogue-provenance';
+import type { KrProfileSetup } from './kr-profile-setup';
+import type { KrSelection } from './kr-selection';
+import type { OpenKrJournal } from './kr-projection-watch';
+import type {
+  AssistantMeasurementRecovery,
+  AssistantMeasurementSnapshot,
+} from './measurement-model';
+
+export type AssistantRuntime = (AssistantExchangePorts | AssistantDialogueRuntime) & {
+  credentialSetup?: AssistantCredentialSetup;
+  oauth?: AssistantOAuthPort;
+};
+
+interface AssistantDialogueContext {
+  krRef?: string;
+  profileSetup?: KrProfileSetup;
+  verifiedDocument?: {
+    drafts?: AssistantDraftStore;
+    runtime?: AssistantRuntime;
+    getTrustBinding?: () => string | undefined;
+    openJournal?: OpenKrJournal;
+    recover?: (krRef: string) => Promise<AssistantMeasurementRecovery | undefined>;
+    readSource?: ReadAssistantSource;
+    transferRef?: (
+      krRef: string,
+      snapshot: AssistantMeasurementSnapshot,
+    ) => string | undefined;
+    selection?: KrSelection;
+    revokeKr?: () => void;
+  };
+}
+
+interface AssistantWindowLifetime {
+  signal: AbortSignal;
+  onClosed: () => void;
+}
+
+const getRuntimeReadSource = (
+  runtime: AssistantRuntime | undefined,
+): ReadAssistantSource | undefined =>
+  runtime && 'readSource' in runtime ? runtime.readSource : undefined;
+
+interface AssistantWindowDraft {
+  parent: BrowserWindow;
+  parentFrame: WebFrameMain;
+  scope: AssistantScope;
+  krRef?: string;
+  text: string;
+}
+
+export interface AssistantExchange {
+  open: (
+    parent: BrowserWindow,
+    getVerifiedScope: () => AssistantScope | undefined,
+    context?: Readonly<AssistantDialogueContext>,
+    lifetime?: Readonly<AssistantWindowLifetime>,
+  ) => Promise<boolean>;
+  revoke: () => void;
+}
+
+const canOpenC1 = (parent: BrowserWindow): boolean =>
+  app.isReady() &&
+  !app.commandLine.hasSwitch('no-sandbox') &&
+  !parent.isDestroyed() &&
+  !getIsLocked() &&
+  !getIsQuiting();
+
+export const canOpenAssistant = (
+  parent: BrowserWindow,
+  scope?: AssistantScope,
+): scope is AssistantScope =>
+  !!scope?.profileId &&
+  Number.isSafeInteger(scope.generation) &&
+  scope.generation >= 0 &&
+  canOpenC1(parent);
+
+const reusableDraft = (
+  draft: AssistantWindowDraft | undefined,
+  parent: BrowserWindow,
+  scope: AssistantScope | undefined,
+  context?: Readonly<AssistantDialogueContext>,
+): AssistantWindowDraft | undefined =>
+  draft &&
+  scope &&
+  !context?.verifiedDocument &&
+  draft.parent === parent &&
+  draft.parentFrame === parent.webContents.mainFrame &&
+  isSameAssistantScope(draft.scope, scope) &&
+  draft.krRef === context?.krRef
+    ? draft
+    : undefined;
+
+const canOpenContext = (
+  parent: BrowserWindow,
+  scope: AssistantScope | undefined,
+  context: Readonly<AssistantDialogueContext> | undefined,
+  lifetime: Readonly<AssistantWindowLifetime> | undefined,
+): boolean =>
+  !lifetime?.signal.aborted &&
+  (scope
+    ? canOpenAssistant(parent, scope)
+    : !!context?.profileSetup && canOpenC1(parent));
+
+export const createAssistantExchange = (
+  defaultRuntime?: AssistantRuntime,
+): AssistantExchange => {
+  let revokeCurrent: (() => void) | undefined;
+  let lastDraft: AssistantWindowDraft | undefined;
+
+  const open: AssistantExchange['open'] = async (
+    parent,
+    getVerifiedScope,
+    context,
+    lifetime,
+  ) => {
+    const verifiedDocument = context?.verifiedDocument;
+    const getTrustBinding = verifiedDocument?.getTrustBinding;
+    const runtime = bindAssistantCredentialRead(
+      verifiedDocument?.runtime ?? defaultRuntime,
+      getTrustBinding,
+    );
+    const verifiedScope = getVerifiedScope();
+    const profileSetup = context?.profileSetup;
+    if (!canOpenContext(parent, verifiedScope, context, lifetime)) return false;
+
+    revokeCurrent?.();
+    const scope = verifiedScope && { ...verifiedScope };
+    const window = createC1Window(parent);
+    const contents = window.webContents;
+    const parentContents = parent.webContents;
+    const parentFrame = parentContents.mainFrame;
+    const krRef = context?.krRef;
+    lastDraft = reusableDraft(lastDraft, parent, scope, context);
+    const documentSessionId = randomUUID();
+    let frame: WebFrameMain | undefined;
+    let starting = true;
+    let revoked = false;
+    const profileCommands = createC1ProfileCommands(profileSetup, window, !scope);
+
+    const oauthLifetime = new AbortController();
+    const markRevoked = (): void => {
+      oauthLifetime.abort();
+      revoked = true;
+      frame = undefined;
+      profileCommands.cancel();
+      credentials?.cancel();
+      dialogue?.revoke();
+    };
+
+    const revoke = (): void => {
+      markRevoked();
+      if (!window.isDestroyed()) {
+        window.destroy();
+      }
+    };
+    revokeCurrent = revoke;
+
+    const getLiveFrame = (): WebFrameMain | undefined => {
+      const currentScope = getVerifiedScope();
+      if (
+        scope &&
+        (!currentScope ||
+          !isSameAssistantScope(scope, currentScope) ||
+          (getTrustBinding && !getTrustBinding()))
+      ) {
+        markRevoked();
+      }
+      if (
+        revoked ||
+        lifetime?.signal.aborted ||
+        !canOpenC1(parent) ||
+        !frame ||
+        contents.isDestroyed() ||
+        frame.detached ||
+        contents.mainFrame !== frame ||
+        parentContents.mainFrame !== parentFrame ||
+        frame.url !== PAGE_URL
+      ) {
+        return undefined;
+      }
+      return frame;
+    };
+
+    const getLiveSurface = (): AssistantSurface | undefined => {
+      const senderFrame = getLiveFrame();
+      return senderFrame && scope
+        ? { senderFrame, documentSessionId, ...scope }
+        : undefined;
+    };
+
+    const getAvailableSurface = (): AssistantSurface | undefined =>
+      credentials?.pending() || profileCommands.pending() ? undefined : getLiveSurface();
+    const dialogue =
+      scope && runtime && 'readSource' in runtime
+        ? createAssistantDialogue({
+            ...runtime,
+            getLiveSurface: getAvailableSurface,
+            getTrustBinding,
+          })
+        : undefined;
+    const broker =
+      scope && runtime && !('readSource' in runtime)
+        ? createAssistantConsentBroker({
+            ...runtime,
+            getLiveSurface: getAvailableSurface,
+          })
+        : undefined;
+    const drafts =
+      scope &&
+      createC1Drafts({
+        dialogue,
+        readSource: verifiedDocument?.readSource ?? getRuntimeReadSource(runtime),
+        transferRef: verifiedDocument?.transferRef,
+        scope,
+        krRef,
+        store: verifiedDocument?.drafts,
+        memory: verifiedDocument
+          ? undefined
+          : {
+              restore: lastDraft?.text,
+              save: (input) => {
+                lastDraft = { parent, parentFrame, scope, ...input };
+              },
+              forget: () => {
+                lastDraft = undefined;
+              },
+            },
+        isLive: (sender) => getAvailableSurface()?.senderFrame === sender,
+      });
+
+    const credentials =
+      scope &&
+      createAssistantCredentialSetup({
+        runtime,
+        scope,
+        getTrustBinding,
+        isLive: () => !!getLiveSurface(),
+        onBegin: () => {
+          verifiedDocument?.revokeKr?.();
+          broker?.revokeCurrentPreview();
+          dialogue?.revoke();
+        },
+      });
+
+    const openJournal = verifiedDocument?.openJournal;
+    const runCommand = createC1Commands({
+      dialogue,
+      broker,
+      drafts,
+      profile: profileCommands,
+      selection: verifiedDocument?.selection,
+      isCurrent: (sender) => getAvailableSurface()?.senderFrame === sender,
+      recoverMeasurements: bindC1Recovery(
+        krRef,
+        verifiedDocument?.recover,
+        getAvailableSurface,
+        dialogue,
+      ),
+      openJournal: bindC1Journal(window, openJournal, getAvailableSurface, dialogue),
+      oauth: bindC1OAuth(
+        runtime,
+        getLiveSurface,
+        getTrustBinding,
+        oauthLifetime.signal,
+        dialogue,
+      ),
+      credentialAvailable: () => credentials?.available() ?? false,
+      setCredential: (credential) =>
+        credentials?.set(credential) ?? Promise.resolve(false),
+    });
+    contents.ipc.handle(
+      'assistant-exchange:c1',
+      (event, command: unknown, value: unknown, ...extra: unknown[]) => {
+        const sender = event.senderFrame;
+        if (
+          !sender ||
+          event.sender !== contents ||
+          sender !== getLiveFrame() ||
+          credentials?.pending() ||
+          profileCommands.pending()
+        ) {
+          return undefined;
+        }
+        return runCommand(sender, command, value, extra.length === 0);
+      },
+    );
+
+    const blockNavigation = (event: Electron.Event): void => {
+      event.preventDefault();
+      revoke();
+    };
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
+    contents.on('will-frame-navigate', blockNavigation);
+    contents.on('will-redirect', blockNavigation);
+    contents.on('did-start-navigation', ({ url, isMainFrame, isSameDocument }) => {
+      if (!starting || !isMainFrame || isSameDocument || url !== PAGE_URL) {
+        revoke();
+      }
+      starting = false;
+    });
+    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame) => {
+      if (!revoked && !frame && isMainFrame && url === PAGE_URL) {
+        frame = contents.mainFrame;
+      } else {
+        revoke();
+      }
+    });
+    contents.on('did-navigate-in-page', revoke);
+    contents.on('render-process-gone', revoke);
+
+    const onParentNavigation = ({
+      isMainFrame,
+    }: Electron.WebContentsDidStartNavigationEventParams): void => {
+      if (isMainFrame) {
+        revoke();
+      }
+    };
+    parentContents.on('did-start-navigation', onParentNavigation);
+    parent.once('closed', revoke);
+    powerMonitor.on('lock-screen', revoke);
+    powerMonitor.on('suspend', revoke);
+    lifetime?.signal.addEventListener('abort', revoke);
+    window.once('close', markRevoked);
+    window.once('closed', () => {
+      markRevoked();
+      if (revokeCurrent === revoke) {
+        revokeCurrent = undefined;
+      }
+      if (!parentContents.isDestroyed()) {
+        parentContents.off('did-start-navigation', onParentNavigation);
+      }
+      parent.off('closed', revoke);
+      powerMonitor.off('lock-screen', revoke);
+      powerMonitor.off('suspend', revoke);
+      lifetime?.signal.removeEventListener('abort', revoke);
+      lifetime?.onClosed();
+    });
+
+    try {
+      await window.loadFile(PAGE);
+      if (getLiveFrame()) {
+        window.show();
+        return true;
+      }
+    } catch {
+      revoke();
+      return false;
+    }
+    revoke();
+    return false;
+  };
+
+  return {
+    open,
+    revoke: () => {
+      revokeCurrent?.();
+    },
+  };
+};
+
+export const assistantExchange = createAssistantExchange();

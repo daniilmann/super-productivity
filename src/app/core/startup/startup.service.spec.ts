@@ -351,6 +351,7 @@ describe('StartupService', () => {
       );
       expect(localBackupService.restoreBackupStr).toHaveBeenCalledOnceWith(
         JSON.stringify(PRE_V13_DATA),
+        true,
       );
       expect(localBackupService.askForFileStoreBackupIfAvailable).not.toHaveBeenCalled();
       expect(localBackupService.init).toHaveBeenCalledTimes(1);
@@ -365,13 +366,25 @@ describe('StartupService', () => {
       expect(localBackupService.askForFileStoreBackupIfAvailable).toHaveBeenCalled();
     });
 
-    it('should fall back to the backup prompt when the import fails', async () => {
+    it('should stop startup restore when the confirmed import fails', async () => {
       confirmSpy.and.returnValue(true);
       localBackupService.restoreBackupStr.and.resolveTo(false);
 
       await initBackups();
 
-      expect(localBackupService.askForFileStoreBackupIfAvailable).toHaveBeenCalled();
+      expect(localBackupService.askForFileStoreBackupIfAvailable).not.toHaveBeenCalled();
+    });
+
+    it('does not fall back when the profile attempt changes before restore', async () => {
+      confirmSpy.and.returnValue(true);
+      Object.assign(service as object, {
+        _journalProfile: { afterCurrentTransition: async () => undefined },
+      });
+
+      await initBackups();
+
+      expect(localBackupService.restoreBackupStr).not.toHaveBeenCalled();
+      expect(localBackupService.askForFileStoreBackupIfAvailable).not.toHaveBeenCalled();
     });
 
     it('should offer it on the web too, without starting local backups', async () => {

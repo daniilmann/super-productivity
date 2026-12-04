@@ -103,3 +103,6 @@ export type JournalMessageHandlerV1 = (
   message: unknown,
   context?: JournalMessageContextV1,
 ) => unknown;
+
+export interface JournalPluginApiV1
+  extends Partial<JournalExecutorApiV1>, Partial<JournalViewApiV1> {}

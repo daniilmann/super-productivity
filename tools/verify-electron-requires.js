@@ -9,12 +9,8 @@
  *      compiled dependency lives outside the files glob in electron-builder.yaml
  *      and is therefore missing from app.asar at runtime.
  *
- *   2. No bare require() targets a package that electron-builder.yaml lists as
- *      excluded from the asar (e.g. require('@noble/ciphers')). This catches
- *      the regression class where dev (running against on-disk node_modules)
- *      succeeds, but the packaged release crashes with MODULE_NOT_FOUND because
- *      the package was pruned out of app.asar. The exclusion list is parsed
- *      from electron-builder.yaml; keep that file as the single source of truth.
+ *   2. Bare requires must respect the exclusions in electron-builder.yaml.
+ *      The fork FileSet permits only require('uuidv7') at its exact CommonJS entry.
  *
  * Usage:
  *   node tools/verify-electron-requires.js <path/to/app.asar>
@@ -22,6 +18,7 @@
  * Exits 0 on success, 1 when violations are found, 2 on usage errors.
  */
 const fs = require('fs');
+const { createRequire } = require('node:module');
 const os = require('os');
 const path = require('path');
 
@@ -46,7 +43,7 @@ try {
   process.exit(2);
 }
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-verify-asar-'));
+const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sp-verify-asar-'));
 const errors = [];
 
 // Note: `electron/preload.js` is an esbuild bundle produced by
@@ -167,8 +164,23 @@ try {
       for (const target of collectBareRequires(src)) {
         const hit = isExcludedBareRequire(target, excludedPackages);
         if (hit != null) {
+          if (target === 'uuidv7') {
+            const expected = path.join(tmp, 'node_modules/uuidv7/dist/index.cjs');
+            try {
+              const resolved = createRequire(file).resolve(target);
+              if (resolved === expected && fs.realpathSync(resolved) === expected) {
+                continue;
+              }
+            } catch {
+              // Report the missing packaged entry below.
+            }
+            errors.push(
+              `${path.relative(tmp, file)}: require('${target}') must resolve to node_modules/uuidv7/dist/index.cjs inside app.asar`,
+            );
+            continue;
+          }
           errors.push(
-            `${path.relative(tmp, file)}: require('${target}') targets '${hit}', which electron-builder.yaml excludes from app.asar — the packaged release will crash with MODULE_NOT_FOUND`,
+            `${path.relative(tmp, file)}: require('${target}') matches the '${hit}' exclusion in electron-builder.yaml`,
           );
         }
       }

@@ -1,6 +1,7 @@
 // Types for Super Productivity Plugin API
 // This package provides TypeScript types for developing plugins
 
+import type { AssistantKrBlocksApi } from './assistant-kr-blocks';
 import {
   IssueProviderManifestConfig,
   IssueProviderPluginDefinition,
@@ -685,6 +686,13 @@ export interface PluginAPI extends PluginForkApi {
    */
   getDayContext?(): Promise<PluginDayContext>;
 
+  /**
+   * Request the desktop assistant window. The optional key-result reference is a hint.
+   *  Use the manual path when this method is absent or resolves to false.
+   */
+  openAssistant?(krRef?: string): Promise<boolean>;
+  /** Reserve space for desktop-rendered protected KR rows in the live Telos view. */
+  watchAssistantKrBlocks?: AssistantKrBlocksApi['watchAssistantKrBlocks'];
   /**
    * Start tracking time on a task. Rejects for an unknown or done task (the play
    * button would reopen it) and for a parent whose subtasks are all done. For a
