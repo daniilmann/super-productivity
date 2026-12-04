@@ -121,6 +121,9 @@ describe('TaskDetailPanelComponent', () => {
       .overrideComponent(TaskContextMenuComponent, {
         set: { template: '', imports: [] },
       })
+      // An earlier fixture can cache the original menu definition in the panel's view.
+      // Recompile the panel so this fixture uses the overridden menu template.
+      .overrideComponent(TaskDetailPanelComponent, {})
       .compileComponents();
 
     fixture = TestBed.createComponent(TaskDetailPanelComponent);
