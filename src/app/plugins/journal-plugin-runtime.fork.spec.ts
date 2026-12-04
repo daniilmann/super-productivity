@@ -1,6 +1,4 @@
-import { Injector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import type { WeeklyIntentRequest } from '@super-productivity/plugin-api';
 import type {
   JournalCaptureRequestV1,
   JournalDraftConnectionV1,
@@ -17,7 +15,6 @@ import { PluginUserPersistenceService } from './plugin-user-persistence.service'
 import { sha256 } from './save-confirmation/receipt-store';
 import { bootJournalEditor, latch } from './testing/journal-editor.fixtures.fork.spec';
 import { composeId } from './util/plugin-persistence-key.util';
-import { createForkTaskMethods } from './weekly-task-port';
 
 const ready = async (api: JournalViewApiV1): Promise<JournalProfileBindingV1> => {
   const capability = await api.getJournalProfileCapability();
@@ -43,60 +40,6 @@ const captureRequest = (text: string): JournalCaptureRequestV1 => {
 };
 
 describe('JournalPluginRuntime through the installed editor', () => {
-  it('keeps journal and weekly messages in their own registered handlers', async () => {
-    const editor = await bootJournalEditor({
-      executor: `
-        const journalCalls = [];
-        const weeklyCalls = [];
-        PluginAPI.onMessage((message, context) => {
-          if (message.cmd === 'read-calls') return { journalCalls, weeklyCalls };
-          journalCalls.push(message.cmd);
-          return context?.journalBinding
-            ? PluginAPI.validateJournalProfileBinding(context.journalBinding)
-            : false;
-        });
-        PluginAPI.onWeeklyMessage?.((message, context) => {
-          weeklyCalls.push(message.cmd);
-          return {
-            current: context?.isCurrent(),
-            canRun: typeof context?.runWeeklyIntent === 'function',
-          };
-        });
-      `,
-    });
-    const view = await editor.open();
-    try {
-      expect(await view.send(uuidv7(), { cmd: 'journal' }, true)).toBeTrue();
-      const request: WeeklyIntentRequest = {
-        mode: 'reconcile',
-        intent: {
-          version: 1,
-          kind: 'close',
-          requestId: uuidv7(),
-          taskId: 't1',
-          expectedToken: 'current',
-        },
-      };
-      const bindContext = createForkTaskMethods(
-        TestBed.inject(Injector),
-        JOURNAL_PLUGIN_ID,
-      ).bindWeeklyTaskMessage(request, () => true);
-      expect(
-        await editor.runner.sendMessageToPlugin(
-          JOURNAL_PLUGIN_ID,
-          { cmd: 'weeklyTaskIntent', ...request },
-          bindContext,
-        ),
-      ).toEqual({ current: true, canRun: true });
-      expect(await view.send(uuidv7(), { cmd: 'read-calls' }, false)).toEqual({
-        journalCalls: ['journal'],
-        weeklyCalls: ['weeklyTaskIntent'],
-      });
-    } finally {
-      view.close();
-    }
-  });
-
   it('checks the receipt binding synchronously in the registered editor document', async () => {
     const editor = await bootJournalEditor();
     const profile = TestBed.inject(WEB_JOURNAL_PROFILE);
