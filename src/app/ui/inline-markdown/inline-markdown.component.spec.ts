@@ -1406,14 +1406,18 @@ describe('InlineMarkdownComponent', () => {
       store = TestBed.inject(MockStore);
       spyOn(store, 'dispatch');
       spyOn(component.changed, 'emit');
+    });
+
+    const bindToTask = (): void => {
       fixture.componentRef.setInput('taskId', 'task-1');
       fixture.detectChanges();
-    });
+    };
 
     // Regression: the fullscreen dialog is a detached overlay. When the focus
     // session ends mid-edit it destroys the component that opened the dialog, so
     // emitting `changed` on save would reach no listener and the note is lost.
     it('persists the note directly to the task when destroyed while the dialog is open', () => {
+      bindToTask();
       component.openFullScreen();
       component.ngOnDestroy();
 
@@ -1428,6 +1432,7 @@ describe('InlineMarkdownComponent', () => {
     });
 
     it('emits via `changed` (no direct dispatch) when still alive', () => {
+      bindToTask();
       component.openFullScreen();
 
       afterClosed$.next('saved note');
@@ -1437,6 +1442,7 @@ describe('InlineMarkdownComponent', () => {
     });
 
     it('persists a replacement of pre-existing notes when destroyed mid-edit', () => {
+      bindToTask();
       component.model = 'original notes';
       fixture.detectChanges();
       component.openFullScreen();
@@ -1452,6 +1458,7 @@ describe('InlineMarkdownComponent', () => {
     });
 
     it('clears the note (DELETE) directly when destroyed mid-edit', () => {
+      bindToTask();
       component.model = 'some real notes';
       fixture.detectChanges();
       component.openFullScreen();
@@ -1466,6 +1473,7 @@ describe('InlineMarkdownComponent', () => {
     });
 
     it('does nothing when the dialog is closed without a result (Close, not Save)', () => {
+      bindToTask();
       component.openFullScreen();
       component.ngOnDestroy();
 
@@ -1476,6 +1484,7 @@ describe('InlineMarkdownComponent', () => {
     });
 
     it('does not persist when the content is unchanged (no default-text write-back)', () => {
+      bindToTask();
       component.model = 'How can I best achieve it now?';
       fixture.detectChanges();
       component.openFullScreen();
@@ -1488,6 +1497,7 @@ describe('InlineMarkdownComponent', () => {
     });
 
     it('treats a whitespace-only diff of the loaded text as unchanged', () => {
+      bindToTask();
       component.model = 'How can I best achieve it now?';
       fixture.detectChanges();
       component.openFullScreen();
@@ -1500,18 +1510,22 @@ describe('InlineMarkdownComponent', () => {
       expect(store.dispatch).not.toHaveBeenCalled();
     });
 
-    it('warns rather than silently dropping when destroyed without a taskId', () => {
+    it('warns rather than silently dropping when destroyed without a taskId', async () => {
       const warnSpy = spyOn(Log, 'warn');
-      fixture.componentRef.setInput('taskId', undefined);
-      component.model = 'orig';
+      fixture.componentRef.setInput('model', 'orig');
       fixture.detectChanges();
+      const [deferBlock] = await fixture.getDeferBlocks();
+      await deferBlock.render(DeferBlockState.Complete);
       component.openFullScreen();
-      component.ngOnDestroy();
+      fixture.destroy();
+      expect(warnSpy).not.toHaveBeenCalled();
 
       afterClosed$.next('edited content');
 
       expect(store.dispatch).not.toHaveBeenCalled();
-      expect(warnSpy).toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledOnceWith(
+        'inline-markdown: fullscreen note edit dropped on destroy (no taskId)',
+      );
     });
   });
 
