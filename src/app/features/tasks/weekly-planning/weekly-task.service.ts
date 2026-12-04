@@ -297,11 +297,11 @@ export class WeeklyTaskService {
       autoChildren?: readonly Task[];
     },
   ): Promise<void> {
+    const { autoChildren, observeAutoClose } = options ?? {};
     await this._acceptNative(
       shownTask,
       (task, store) => {
         if (task.weeklyPlanning === undefined) throw new Error('staleTask');
-        const autoChildren = options?.autoChildren;
         if (autoChildren && !this._sameAutoCloseChildren(store, task, autoChildren)) {
           throw new Error('staleTask');
         }
@@ -315,7 +315,7 @@ export class WeeklyTaskService {
           autoChildren ? 'auto' : 'manual',
         );
       },
-      { observeAutoClose: options?.observeAutoClose, context: 'native-lifecycle' },
+      { observeAutoClose, context: autoChildren ? undefined : 'native-lifecycle' },
     );
   }
 
