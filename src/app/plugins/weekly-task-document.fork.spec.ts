@@ -1,5 +1,6 @@
 import { EnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { Capacitor } from '@capacitor/core';
 import { ReducerManager, Store } from '@ngrx/store';
 import type {
   AcceptedRef,
@@ -12,6 +13,7 @@ import {
   layoutReducer,
 } from '../core-ui/layout/store/layout.reducer';
 import { DataInitService } from '../core/data-init/data-init.service';
+import { CapacitorPlatformService } from '../core/platform/capacitor-platform.service';
 import { INBOX_PROJECT } from '../features/project/project.const';
 import { DEFAULT_TASK } from '../features/tasks/task.model';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
@@ -77,7 +79,15 @@ const indexHtml = `<!doctype html><html><head><script>
     const second = await PluginAPI.sendWeeklyTaskIntent({ mode: 'submit', intent: plan('smoke-two') }, 'second');
     const reconciled = await PluginAPI.sendWeeklyTaskIntent({ mode: 'reconcile', intent: first }, 'reconcile');
     const save = await PluginAPI.getWeeklyTaskSaveState(accepted.ref);
-    return { accepted, second, reconciled, save };
+    const close = async () => {
+      const overview = await PluginAPI.getWeeklyTaskOverview();
+      const intent = {
+        version: 1, kind: 'close', taskId: first.taskId, requestId: 'close',
+        expectedToken: overview.rows.find(row => row.taskId === first.taskId).lifecycleToken,
+      };
+      return PluginAPI.sendWeeklyTaskIntent({ mode: 'submit', intent }, 'close');
+    };
+    return { accepted, second, reconciled, save, close };
   })();
 </script></head><body></body></html>`;
 
@@ -86,10 +96,11 @@ interface SmokeResult {
   second: AcceptedRef;
   reconciled: WeeklyIntentReply;
   save: SaveState;
+  close: () => Promise<WeeklyIntentReply>;
 }
 
 describe('mounted weekly task document', () => {
-  it('plans through the runner, reads the OPS tail, and reconciles the first result', async () => {
+  it('plans and reconciles through the runner, then refuses a Telos close without Web Locks on Android', async () => {
     const harness = await SyncFuzzHarness.create();
     const device = await harness.addDevice('WeeklyDocument');
     const scope = createWeeklyTaskPluginTestInjector(
@@ -100,6 +111,17 @@ describe('mounted weekly task document', () => {
         PluginCleanupService,
         PluginSecurityService,
         { provide: DataInitService, useValue: {} },
+        {
+          provide: CapacitorPlatformService,
+          useValue: {
+            platform: 'android',
+            isNative: true,
+            isLegacyAndroidWebView: false,
+          } satisfies Pick<
+            CapacitorPlatformService,
+            'platform' | 'isNative' | 'isLegacyAndroidWebView'
+          >,
+        },
         WeeklyTaskService,
         WeeklyTaskCommandRegistry,
         WeeklyTaskSaveState,
@@ -111,6 +133,10 @@ describe('mounted weekly task document', () => {
     const store = TestBed.inject(Store);
     const log = TestBed.inject(OperationLogStoreService);
     try {
+      spyOn(Capacitor, 'isPluginAvailable')
+        .and.callThrough()
+        .withArgs('SafBridge')
+        .and.returnValue(true);
       await device.db.put(STORE_NAMES.CLIENT_ID, device.clientId, SINGLETON_KEY);
       const now = Date.parse('2026-12-30T12:00:00Z');
       spyOn(TestBed.inject(ServerClock), 'nowInterval').and.returnValue({
@@ -189,7 +215,7 @@ describe('mounted weekly task document', () => {
             | null;
           if (!child?.weeklySmoke)
             throw new Error('Expected the mounted document to run its script');
-          const { accepted, second, reconciled, save } = await child.weeklySmoke;
+          const { accepted, second, reconciled, save, close } = await child.weeklySmoke;
           expect(accepted.state).toBe('accepted');
           expect(second.state).toBe('accepted');
           expect(reconciled).toEqual(accepted);
@@ -199,6 +225,20 @@ describe('mounted weekly task document', () => {
             accepted.ref.opId,
             second.ref.opId,
           ]);
+
+          const beforeClose = await log.getLastSeq();
+          spyOnProperty<{ locks?: LockManager }, 'locks'>(
+            navigator,
+            'locks',
+          ).and.returnValue(undefined);
+          await expectAsync(close()).toBeRejectedWith(
+            jasmine.objectContaining({ message: 'weeklyTaskUnavailable' }),
+          );
+          expect(await log.getOpsAfterSeq(beforeClose)).toEqual([]);
+          const overview = await scope.get(WeeklyTaskService).readOverview();
+          expect(overview.rows.find((row) => row.taskId === 'smoke-one')?.state).toBe(
+            'planned',
+          );
         } finally {
           unmount(listener);
           window.removeEventListener('message', listener);
