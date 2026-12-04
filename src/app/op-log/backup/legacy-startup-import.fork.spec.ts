@@ -257,7 +257,7 @@ describe('BackupService legacy startup import', () => {
         },
       ],
     });
-    store = TestBed.inject(Store);
+    store = TestBed.inject<Store<{ [TASK_FEATURE_NAME]: TaskState }>>(Store);
     journal = TestBed.inject(OperationLogStoreService);
     flush = TestBed.inject(OperationWriteFlushService);
     service = TestBed.inject(BackupService);
@@ -269,7 +269,7 @@ describe('BackupService legacy startup import', () => {
   afterEach(() => {
     clearDeferredActions();
     setIsApplyingRemoteOps(false);
-    adapters.forEach((adapter) => adapter.close());
+    for (const adapter of adapters) adapter.close();
   });
 
   it('refuses legacy startup import when the user task is already durable', async () => {
@@ -286,7 +286,9 @@ describe('BackupService legacy startup import', () => {
 
   it('refuses legacy startup import and retains the task captured between flush and lock', async () => {
     const localTask = createValidTask('in-flush-lock-gap');
-    dispatchBetweenFlushAndLock(() => addTask(localTask));
+    dispatchBetweenFlushAndLock(() => {
+      addTask(localTask);
+    });
 
     await expectAsync(importOnStartup()).toBeRejectedWithError(
       StartupRestoreNotEmptyError,
@@ -298,16 +300,18 @@ describe('BackupService legacy startup import', () => {
 
   it('allows legacy startup import when the only pending operation creates an example', async () => {
     const example = createValidTask('pending-example');
-    dispatchBetweenFlushAndLock(() => addTask(example, true));
+    dispatchBetweenFlushAndLock(() => {
+      addTask(example, true);
+    });
 
     await importOnStartup();
     await flush.flushPendingWrites();
 
     expect(await liveTask(example.id)).toBeUndefined();
     expect(await liveTask(importedTask.id)).toBeDefined();
-    expect((await journal.getOpsAfterSeq(0)).map(({ op }) => op.opType)).toEqual([
-      OpType.BackupImport,
-    ]);
+    const entries = await journal.getOpsAfterSeq(0);
+    // Keep checking the persisted operation type used by older clients.
+    expect(entries.map<string>(({ op }) => op.opType)).toEqual(['BACKUP_IMPORT']);
     await replayDurableState();
     expect(await liveTask(example.id)).toBeUndefined();
     expect(await liveTask(importedTask.id)).toBeDefined();
@@ -334,7 +338,9 @@ describe('BackupService legacy startup import', () => {
     const localTask = createValidTask('during-replacement');
     const date = '2026-12-04';
     const duration = 1000;
-    onReplacementTransaction = () => addTask(localTask);
+    onReplacementTransaction = () => {
+      addTask(localTask);
+    };
 
     // Model an action-based effect that ticks and flushes after the imported
     // task is live. Replaying its persisted delta again would double the time.
@@ -376,7 +382,9 @@ describe('BackupService legacy startup import', () => {
     const committedClientId =
       await TestBed.inject(ClientIdService).loadCommittedClientId();
     expect(committedClientId).not.toBeNull();
-    entries.forEach(({ op }) => expect(committedClientId).toBe(op.clientId));
+    entries.forEach(({ op }) => {
+      expect(committedClientId).toBe(op.clientId);
+    });
     await replayDurableState();
     expect((await liveTask(localTask.id))?.title)
       .withContext('replayed task after replacement')
@@ -399,13 +407,14 @@ describe('BackupService legacy startup import', () => {
     // Arrange that committed half, then deliver its action inside replacement.
     const archive = TestBed.inject(ArchiveDbAdapter);
     await archive.saveArchiveOld({
-      ...initial.archiveOld!,
+      ...initial.archiveOld,
       lastTimeTrackingFlush: Date.now(),
     });
     await TestBed.inject(ArchiveService).moveTasksToArchiveAndFlushArchiveIfDue([task]);
     expect((await archive.loadArchiveYoung())?.task.ids).toEqual([task.id]);
-    onReplacementTransaction = () =>
+    onReplacementTransaction = () => {
       store.dispatch(TaskSharedActions.moveToArchive({ tasks: [task] }));
+    };
 
     await importOnStartup();
     await flush.flushPendingWrites();

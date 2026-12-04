@@ -1,5 +1,5 @@
 import { StartupRestoreNotEmptyError } from '../../op-log/backup/empty-startup-journal';
-import { readJournalArea } from './web-journal-profile-store';
+import { JournalArea, readJournalArea } from './web-journal-profile-store';
 import { WebJournalProfile } from './web-journal-profile';
 
 describe('legacy restore transition admission', () => {
@@ -28,17 +28,18 @@ describe('legacy restore transition admission', () => {
       subject: 1,
       phase: 'active',
     } as const;
-    let stored: typeof area | Record<string, unknown> = area;
+    let stored: JournalArea = area;
     const db = {
       transaction: () => ({
         store: {
-          put: async (value: typeof area) => {
+          put: (value: JournalArea, key: 'area'): Promise<'area'> => {
             stored = structuredClone(value);
+            return Promise.resolve(key);
           },
         },
         done: Promise.resolve(),
       }),
-      get: async () => stored,
+      get: (): Promise<JournalArea> => Promise.resolve(stored),
     };
     profile['_db'] = db as never;
     profile['_area'] = area;
@@ -52,9 +53,7 @@ describe('legacy restore transition admission', () => {
     await expectAsync(
       profile.replaceState(
         'restore',
-        async () => {
-          throw new StartupRestoreNotEmptyError();
-        },
+        () => Promise.reject(new StartupRestoreNotEmptyError()),
         run,
         false,
       ),
@@ -85,21 +84,21 @@ describe('legacy restore transition admission', () => {
       profile['_admission'].next({ status: 'ready', areaId: area.id, generation: 'old' });
       profile['_db'] = {
         transaction: () => ({
-          store: { put: async () => undefined },
+          store: { put: (_value: JournalArea, key: 'area') => Promise.resolve(key) },
           done: Promise.resolve(),
         }),
       } as never;
-      const operation = async (): Promise<void> => {
+      const operation = (): Promise<void> => {
         if (stale) profile['_attempt']++;
-        throw stale
-          ? new StartupRestoreNotEmptyError()
-          : new Error('destructive failure');
+        return Promise.reject(
+          stale ? new StartupRestoreNotEmptyError() : new Error('destructive failure'),
+        );
       };
       await expectAsync(
         profile.replaceState('restore', operation, (run) => run(), false),
       ).toBeRejected();
       expect(profile.canExchange).toBeFalse();
-      expect(profile['_area']?.replacement).toBe('restore');
+      expect(profile['_area'].replacement).toBe('restore');
     }
   });
 });
