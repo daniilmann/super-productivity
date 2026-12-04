@@ -142,6 +142,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 78 | Preserve the published journal onMessage signature and register weekly messages separately in the same plugin instance | `packages/plugin-api/src/{types,weekly-task-types}.ts`; `src/app/plugins/{journal-plugin-executor,plugin-api,util/plugin-iframe.util,util/plugin-document-bootstrap,util/unknown-plugin-api-member.util}.ts` | permanent | `plugin-message-api.fork.spec.ts`; `journal-plugin-runtime.fork.spec.ts`; `weekly-task-document.fork.spec.ts`; archive restore fixture |
 | 79 | Set up the fullscreen note test without a task binding before the actual edit | `src/app/ui/inline-markdown/inline-markdown.component.spec.ts` | permanent | Inline Markdown suite checks zero dispatch and one warning after the unbound editor is destroyed |
 | 80 | Recompile the panel fixture with its overridden task action menu | `src/app/features/tasks/task-detail-panel/task-detail-panel.component.spec.ts` | permanent | Seeded panel and weekly forms suites preserve keyboard activation through the child menu |
+| 81 | End the temporary hydration window after each test | `src/app/op-log/apply/hydration-state.service.spec.ts` | permanent | Seeded hydration and weekly batch suites leave no shared capture flag behind |
 
 ## Assistant measurement decisions
 

@@ -18,6 +18,12 @@ describe('HydrationStateService', () => {
     service.closeSyncWindow();
   });
 
+  afterEach(() => {
+    service.endApplyingRemoteOps();
+    service.clearPostSyncCooldown();
+    service.closeSyncWindow();
+  });
+
   describe('initial state', () => {
     it('should start with isApplyingRemoteOps as false', () => {
       expect(service.isApplyingRemoteOps()).toBeFalse();
