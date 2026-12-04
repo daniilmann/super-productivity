@@ -1,5 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import legacyV12Data from '../../../src/app/op-log/backup/test-fixtures/legacy-v10-backup.json';
+import { ImportPage } from '../../pages/import.page';
 import { readMigratedState } from '../../utils/legacy-migration-helpers';
 
 /**
@@ -80,10 +82,13 @@ test.describe('@migration v12 SUP database on a blank start (#7345)', () => {
       expect(await seedSupDatabase(page)).toBe('OK');
       await page.unroute('**/*.js');
 
+      const v12Confirm = /^confirm: .*12 or older/;
       const prompts: string[] = [];
       page.on('dialog', async (dialog) => {
-        prompts.push(dialog.message());
-        await dialog.accept();
+        const prompt = `${dialog.type()}: ${dialog.message()}`;
+        prompts.push(prompt);
+        if (prompts.length === 1 && v12Confirm.test(prompt)) await dialog.accept();
+        else await dialog.dismiss();
       });
       const downloadPromise = page.waitForEvent('download', { timeout: 60000 });
 
@@ -92,7 +97,9 @@ test.describe('@migration v12 SUP database on a blank start (#7345)', () => {
       // The copy is offered before anything is imported.
       const download = await downloadPromise;
       expect(download.suggestedFilename()).toContain('sp-pre-v13-data');
-      expect(prompts.some((msg) => msg.includes('12 or older'))).toBe(true);
+      const { task, taskArchive, project } = legacyV12Data;
+      const legacyCopy = JSON.parse(await readFile(await download.path(), 'utf8'));
+      expect(legacyCopy).toMatchObject({ task, taskArchive, project });
 
       const v12TaskIds = ['task-1', 'task-2', 'task-2-sub', 'task-3'];
       await expect
@@ -113,6 +120,16 @@ test.describe('@migration v12 SUP database on a blank start (#7345)', () => {
       await expect(page.getByText('My Project', { exact: false }).first()).toBeVisible({
         timeout: 15000,
       });
+
+      const importPage = new ImportPage(page);
+      await importPage.navigateToImportPage();
+      const [backup] = await Promise.all([
+        page.waitForEvent('download', { timeout: 30000 }),
+        importPage.exportBackupBtn.click(),
+      ]);
+      const restoredData = JSON.parse(await readFile(await backup.path(), 'utf8'));
+      expect(restoredData.data.task.ids).toEqual(expect.arrayContaining(v12TaskIds));
+      expect(prompts).toEqual([expect.stringMatching(v12Confirm)]);
     } finally {
       await context.close();
     }

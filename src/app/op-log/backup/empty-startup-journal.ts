@@ -1,6 +1,13 @@
 import { OperationLogStoreService } from '../persistence/operation-log-store.service';
 import { isExampleTaskCreateOp } from '../validation/is-example-task-op.util';
 
+export class StartupRestoreNotEmptyError extends Error {
+  constructor() {
+    super('Legacy startup import refused: this profile already contains data.');
+    this.name = 'StartupRestoreNotEmptyError';
+  }
+}
+
 // Called only after flushing writes, with the operation log lock held.
 export const assertEmptyStartupJournal = async (
   store: OperationLogStoreService,
@@ -17,6 +24,6 @@ export const assertEmptyStartupJournal = async (
         !isExampleTaskCreateOp(entry),
     )
   ) {
-    throw new Error('Legacy startup import refused: this profile already contains data.');
+    throw new StartupRestoreNotEmptyError();
   }
 };

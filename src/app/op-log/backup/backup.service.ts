@@ -1,4 +1,4 @@
-import { inject, Injectable } from '@angular/core';
+import { inject, Injectable, Injector } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { ImexViewService } from '../../imex/imex-meta/imex-view.service';
 import { StateSnapshotService } from './state-snapshot.service';
@@ -11,7 +11,7 @@ import {
 import { countAllTasks } from '../../imex/local-backup/backup-ring.util';
 import { hasRecoverableData } from './has-recoverable-data.util';
 import { generateClientId } from '../../core/util/generate-client-id';
-import { Operation, OpType, ActionType } from '../core/operation.types';
+import { ActionType, isFullStateOpType, Operation } from '../core/operation.types';
 import { CURRENT_SCHEMA_VERSION } from '../persistence/schema-migration.service';
 import { uuidv7 } from '../../util/uuid-v7';
 import { loadAllData } from '../../root-store/meta/load-all-data.action';
@@ -32,7 +32,7 @@ import { OperationWriteFlushService } from '../sync/operation-write-flush.servic
 import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service';
-import { assertEmptyStartupJournal } from './empty-startup-journal';
+import { StartupBackupImport } from './startup-backup-import';
 import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 
 /**
@@ -53,6 +53,7 @@ export class BackupService {
   private _stateSnapshotService = inject(StateSnapshotService);
   private _opLogStore = inject(OperationLogStoreService);
   private _journalTransition = inject(JournalStateTransitionService);
+  private _injector = inject(Injector);
 
   /**
    * Ring entry that must survive the pre-restore capture, set only for the
@@ -76,8 +77,8 @@ export class BackupService {
     includeArchives: boolean = false,
   ): Promise<CompleteBackup<AllModelConfig>> {
     const data = includeArchives
-      ? await this._stateSnapshotService.getAllSyncModelDataFromStoreAsync()
-      : this._stateSnapshotService.getAllSyncModelDataFromStore();
+      ? await this._stateSnapshotService.getStateSnapshotAsync()
+      : this._stateSnapshotService.getStateSnapshot();
 
     return {
       timestamp: Date.now(),
@@ -126,6 +127,10 @@ export class BackupService {
     isOwnStateRestore: boolean = false,
     onlyEmptyStartup: boolean = false,
   ): Promise<void> {
+    const startupImport = onlyEmptyStartup
+      ? this._injector.get(StartupBackupImport)
+      : undefined;
+    const stillCurrent = startupImport?.captureAttempt();
     if (isSkipPreImportBackup !== (requiredImportBackupId !== undefined)) {
       throw new Error(
         'BackupService: Skipping the pre-import backup requires exactly one verified recovery backup ID.',
@@ -140,13 +145,13 @@ export class BackupService {
       if ('crossModelVersion' in data && 'timestamp' in data && 'data' in data) {
         backupData = data.data;
       } else {
-        backupData = data as AppDataComplete;
+        backupData = data;
       }
 
       // 2. Migrate legacy backups (pre-v14) that have the old data shape
       const { isLegacyBackupData, migrateLegacyBackup } =
         await import('./migrate-legacy-backup');
-      if (isLegacyBackupData(backupData as unknown as Record<string, unknown>)) {
+      if (isLegacyBackupData(backupData)) {
         // migrateLegacyBackup() dereferences the slices it migrates, so a
         // truncated legacy payload has to be refused here rather than inside a
         // migration step, where it would surface as an opaque TypeError.
@@ -162,9 +167,7 @@ export class BackupService {
         OpLog.normal(
           'BackupService: Detected legacy backup format, running migration...',
         );
-        backupData = migrateLegacyBackup(
-          backupData as unknown as Record<string, unknown>,
-        );
+        backupData = migrateLegacyBackup(backupData);
       }
 
       // Guard the RAW payload BEFORE filling defaults. The fill below
@@ -236,19 +239,29 @@ export class BackupService {
 
       // 4. Persist to operation log
       validatedData = this._journalTransition.preserveLocalSettings(validatedData);
-      await this._operationWriteFlushService.flushPendingWrites();
-      await this._lockService.request(LOCK_NAMES.OPERATION_LOG, async () => {
-        if (onlyEmptyStartup) await assertEmptyStartupJournal(this._opLogStore);
-        await this._persistImportToOperationLog(
-          validatedData,
-          isSkipPreImportBackup,
-          requiredImportBackupId,
+      if (startupImport) {
+        await startupImport.install(validatedData, stillCurrent, (beforeCommit) =>
+          this._persistImportToOperationLog(
+            validatedData,
+            isSkipPreImportBackup,
+            requiredImportBackupId,
+            beforeCommit,
+          ),
         );
+      } else {
+        await this._operationWriteFlushService.flushPendingWrites();
+        await this._lockService.request(LOCK_NAMES.OPERATION_LOG, async () => {
+          await this._persistImportToOperationLog(
+            validatedData,
+            isSkipPreImportBackup,
+            requiredImportBackupId,
+          );
 
-        // The imported full state replaces the live task totals. Any batch from
-        // the pre-import state must not flush later onto that new baseline.
-        this._taskTimeSyncService.clear();
-      });
+          // The imported full state replaces the live task totals. Any batch from
+          // the pre-import state must not flush later onto that new baseline.
+          this._taskTimeSyncService.clear();
+        });
+      }
 
       // 4c. Reset all sync providers' lastServerSeq to 0.
       // After a backup import, the client must re-sync from the beginning to ensure
@@ -259,7 +272,9 @@ export class BackupService {
       this._resetAllLastServerSeqs();
 
       // 5. Dispatch to NgRx
-      this._store.dispatch(loadAllData({ appDataComplete: validatedData }));
+      if (!startupImport) {
+        this._store.dispatch(loadAllData({ appDataComplete: validatedData }));
+      }
 
       this._imexViewService.setDataImportInProgress(false);
 
@@ -422,6 +437,7 @@ export class BackupService {
     importedData: AppDataComplete,
     isSkipPreImportBackup: boolean,
     requiredImportBackupId?: string,
+    beforeCommit?: () => void,
   ): Promise<void> {
     OpLog.normal('BackupService: Persisting import to operation log...');
 
@@ -459,13 +475,16 @@ export class BackupService {
     const clientId = generateClientId();
     const newClock = { [clientId]: 1 };
     const opId = uuidv7();
-    // IMPORTANT: Uses OpType.BackupImport which maps to reason='recovery' on the server.
+    // BACKUP_IMPORT maps to reason='recovery' on the server.
     // This allows backup imports to succeed even when a SYNC_IMPORT already exists.
     // See server validation at sync.routes.ts:703-733
+    const opType = 'BACKUP_IMPORT';
+    if (!isFullStateOpType(opType))
+      throw new Error('Backup import operation type is unavailable.');
     const op: Operation = {
       id: opId,
       actionType: ActionType.LOAD_ALL_DATA,
-      opType: OpType.BackupImport,
+      opType,
       entityType: 'ALL',
       entityId: opId,
       payload: importedData,
@@ -481,15 +500,17 @@ export class BackupService {
     // in the `isWhollyFreshClient + meaningful store data` state that triggers
     // the multi-device data-loss chain.
     OpLog.normal('BackupService: Replacing op-log + state cache atomically');
-    await this._opLogStore.runDestructiveStateReplacement({
+    const replacement = {
       syncImportOp: op,
       snapshotEntityKeys: extractEntityKeysFromState(importedData),
       archiveYoung: importedData.archiveYoung,
       archiveOld: importedData.archiveOld,
       requiredImportBackupId,
-    });
+    };
+    beforeCommit?.();
+    await this._opLogStore.runDestructiveStateReplacement(replacement);
 
-    OpLog.normal('BackupService: Import persisted to operation log.');
+    if (!beforeCommit) OpLog.normal('BackupService: Import persisted to operation log.');
   }
 
   /**
@@ -516,7 +537,7 @@ export class BackupService {
     }
     if (keysToRemove.length > 0) {
       OpLog.normal(
-        `BackupService: Reset ${keysToRemove.length} lastServerSeq(s) to 0 after backup import.`,
+        `BackupService: Reset ${String(keysToRemove.length)} lastServerSeq(s) to 0 after backup import.`,
       );
     }
   }

@@ -1,4 +1,5 @@
 import { InjectionToken } from '@angular/core';
+import { StartupRestoreNotEmptyError } from '../../op-log/backup/empty-startup-journal';
 import {
   BehaviorSubject,
   combineLatest,
@@ -79,6 +80,12 @@ export class WebJournalProfile {
         ),
       ),
     );
+  }
+
+  // Capture this inside the replacement operation, after it acquires its own attempt.
+  captureReplacementAttempt(): () => boolean {
+    const id = this._attempt;
+    return () => this._isCurrent(id);
   }
 
   get exchangeEpoch(): number {
@@ -347,6 +354,7 @@ export class WebJournalProfile {
         if (!(await this._settleLocalAppends(id))) {
           throw new Error('Journal profile writes did not settle');
         }
+        this._assertCurrent(id);
         const result = await operation();
         this._assertCurrent(id);
         if (restoreAdmission && !area.replacement) {
@@ -363,6 +371,22 @@ export class WebJournalProfile {
         settled = true;
         return result;
       });
+    } catch (error) {
+      if (reason === 'restore' && error instanceof StartupRestoreNotEmptyError) {
+        await this._serialize(async () => {
+          if (!this._isCurrent(id)) return;
+          await this._record(area);
+          if (this._isCurrent(id)) {
+            this._admission.next(
+              admission.status === 'ready'
+                ? { ...admission, generation: crypto.randomUUID() }
+                : admission,
+            );
+            settled = true;
+          }
+        });
+      }
+      throw error;
     } finally {
       if (this._isCurrent(id)) this._replacing = false;
       this._finishTransition(id, settled);

@@ -274,8 +274,8 @@ export class StartupService {
         // Only offer to restore if this is truly a fresh install
         // (no state cache, no op-log, and no legacy data)
         if (!hasLegacyData) {
-          const didImportPreV13Data = await this._offerPreV13DataImport();
-          if (!didImportPreV13Data && hasLocalBackups) {
+          const shouldOfferBackup = await this._offerPreV13DataImport();
+          if (shouldOfferBackup && hasLocalBackups) {
             await this._localBackupService.askForFileStoreBackupIfAvailable();
           }
         }
@@ -299,10 +299,10 @@ export class StartupService {
       legacyData = await this._legacySupDb.loadUnmigratedData();
     } catch (e) {
       Log.err('StartupService: pre-v13 data check failed', e);
-      return false;
+      return true;
     }
     if (!legacyData) {
-      return false;
+      return true;
     }
     const idCount = (slice: unknown): number => {
       const ids = (slice as { ids?: unknown } | undefined)?.ids;
@@ -314,7 +314,7 @@ export class StartupService {
     });
     if (!confirmDialog(msg)) {
       Log.log('StartupService: pre-v13 data import declined');
-      return false;
+      return true;
     }
     const legacyDataStr = JSON.stringify(legacyData);
     const copy = download('sp-pre-v13-data.json', legacyDataStr).catch((e) => {
@@ -323,16 +323,15 @@ export class StartupService {
     const profile = this._journalProfile;
     if (!profile) {
       await copy;
-      return this._localBackupService.restoreBackupStr(legacyDataStr, true);
+      await this._localBackupService.restoreBackupStr(legacyDataStr, true);
+      return false;
     }
-    return (
-      (await profile.afterCurrentTransition(async (stillCurrent) => {
-        await copy;
-        return (
-          stillCurrent() && this._localBackupService.restoreBackupStr(legacyDataStr, true)
-        );
-      })) ?? false
-    );
+    await profile.afterCurrentTransition(async (stillCurrent) => {
+      await copy;
+      if (stillCurrent())
+        await this._localBackupService.restoreBackupStr(legacyDataStr, true);
+    });
+    return false;
   }
 
   /**

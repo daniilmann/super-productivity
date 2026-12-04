@@ -1,3 +1,5 @@
+import { StartupRestoreNotEmptyError } from '../../op-log/backup/empty-startup-journal';
+import { readJournalArea } from './web-journal-profile-store';
 import { WebJournalProfile } from './web-journal-profile';
 
 describe('legacy restore transition admission', () => {
@@ -16,5 +18,88 @@ describe('legacy restore transition admission', () => {
     profile['_transitioning'].next(false);
     expect(await stale).toBeUndefined();
     expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('restores the persisted area and admission only for the expected pre-commit refusal', async () => {
+    const profile = new WebJournalProfile();
+    const area = {
+      id: 'area',
+      clean: false,
+      endpoint: 'https://example.test',
+      subject: 1,
+      phase: 'active',
+    } as const;
+    let stored: typeof area | Record<string, unknown> = area;
+    const db = {
+      transaction: () => ({
+        store: {
+          put: async (value: typeof area) => {
+            stored = structuredClone(value);
+          },
+        },
+        done: Promise.resolve(),
+      }),
+      get: async () => stored,
+    };
+    profile['_db'] = db as never;
+    profile['_area'] = area;
+    profile['_owner'].next(true);
+    profile['_admission'].next({
+      status: 'ready',
+      areaId: area.id,
+      generation: 'generation',
+    });
+    const run = <T>(operation: () => Promise<T>): Promise<T> => operation();
+    await expectAsync(
+      profile.replaceState(
+        'restore',
+        async () => {
+          throw new StartupRestoreNotEmptyError();
+        },
+        run,
+        false,
+      ),
+    ).toBeRejectedWithError(StartupRestoreNotEmptyError);
+    expect(await readJournalArea(db as never)).toEqual(area);
+    expect(profile.canExchange).toBeTrue();
+    expect(profile.isTransitioning).toBeFalse();
+
+    const restarted = new WebJournalProfile();
+    restarted['_area'] = await readJournalArea(db as never);
+    restarted['_owner'].next(true);
+    expect(restarted.canReview).toBeFalse();
+    expect(restarted['_area']).toEqual(area);
+  });
+
+  it('keeps admission closed for a destructive failure or a replaced attempt', async () => {
+    for (const stale of [false, true]) {
+      const profile = new WebJournalProfile();
+      const area = {
+        id: 'area',
+        clean: false,
+        endpoint: null,
+        subject: null,
+        phase: 'paused',
+      } as const;
+      profile['_area'] = area;
+      profile['_owner'].next(true);
+      profile['_admission'].next({ status: 'ready', areaId: area.id, generation: 'old' });
+      profile['_db'] = {
+        transaction: () => ({
+          store: { put: async () => undefined },
+          done: Promise.resolve(),
+        }),
+      } as never;
+      const operation = async (): Promise<void> => {
+        if (stale) profile['_attempt']++;
+        throw stale
+          ? new StartupRestoreNotEmptyError()
+          : new Error('destructive failure');
+      };
+      await expectAsync(
+        profile.replaceState('restore', operation, (run) => run(), false),
+      ).toBeRejected();
+      expect(profile.canExchange).toBeFalse();
+      expect(profile['_area']?.replacement).toBe('restore');
+    }
   });
 });

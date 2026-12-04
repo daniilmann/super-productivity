@@ -274,7 +274,7 @@ export class LocalBackupService {
       !backupStrHasSyncEnabled(backupData)
     ) {
       Log.log('mobile backupData auto-restored, length: ' + backupData.length);
-      const didImport = await this._importBackup(backupData);
+      const didImport = await this._importBackup(backupData, true);
       if (didImport) {
         const summary = summarizeBackupStr(backupData);
         this._snackService.open({
@@ -292,7 +292,7 @@ export class LocalBackupService {
     // act — surface the informed prompt so the user decides.
     if (confirmDialog(this._restoreMobilePromptMsg(backupData))) {
       Log.log('mobile backupData loaded, length: ' + backupData.length);
-      await this._importBackup(backupData);
+      await this._importBackup(backupData, true);
     }
   }
 
@@ -370,7 +370,7 @@ export class LocalBackupService {
     }
     if (confirmDialog(this._restoreElectronPromptMsg(backupMeta, backupData))) {
       Log.log('backupData loaded from Electron backup');
-      await this._importBackup(backupData);
+      await this._importBackup(backupData, true);
     }
   }
 

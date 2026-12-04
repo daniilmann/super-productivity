@@ -928,6 +928,7 @@ describe('LocalBackupService', () => {
           false,
           undefined,
           true,
+          true,
         );
       });
 
@@ -977,6 +978,7 @@ describe('LocalBackupService', () => {
         false,
         undefined,
         true,
+        false,
       );
     });
 
@@ -1058,6 +1060,7 @@ describe('LocalBackupService', () => {
         false,
         undefined,
         true,
+        false,
       );
       expect(snackServiceSpy.open).toHaveBeenCalledWith({
         type: 'SUCCESS',
@@ -1182,6 +1185,7 @@ describe('LocalBackupService', () => {
         true,
         false,
         undefined,
+        true,
         true,
       );
       expect(snackServiceSpy.open).toHaveBeenCalledWith({
@@ -1308,6 +1312,7 @@ describe('LocalBackupService', () => {
         false,
         undefined,
         true,
+        true,
       );
     });
 
@@ -1328,6 +1333,7 @@ describe('LocalBackupService', () => {
         true,
         false,
         undefined,
+        true,
         true,
       );
     });
