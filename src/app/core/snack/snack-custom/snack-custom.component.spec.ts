@@ -1,4 +1,6 @@
-import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { fakeAsync, flush, TestBed } from '@angular/core/testing';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { MAT_SNACK_BAR_DATA, MatSnackBarRef } from '@angular/material/snack-bar';
 import { SnackParams } from '../snack.model';
 import { SnackCustomComponent } from './snack-custom.component';
@@ -25,6 +27,23 @@ describe('SnackCustomComponent', () => {
   };
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('announces the message and updated detail in one live region', fakeAsync(() => {
+    const detail = signal('Saving to server');
+    TestBed.inject(MatSnackBar).openFromComponent(SnackCustomComponent, {
+      data: { msg: 'Task <b>recorded</b>', detail },
+    });
+    flush();
+
+    const regions = document.querySelectorAll('mat-snack-bar-container [aria-live]');
+    expect(regions.length).toBe(1);
+    expect(regions[0].getAttribute('aria-live')).toBe('polite');
+    expect(regions[0].textContent).toMatch(/Task recorded\s*Saving to server/);
+
+    detail.set('Saved to server');
+    TestBed.tick();
+    expect(regions[0].textContent).toMatch(/Task recorded\s*Saved to server/);
+  }));
 
   it('should invoke the non-action dismissal callback from the close control', async () => {
     const dismissFn = jasmine.createSpy('dismissFn');

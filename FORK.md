@@ -143,6 +143,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 79 | Set up the fullscreen note test without a task binding before the actual edit | `src/app/ui/inline-markdown/inline-markdown.component.spec.ts` | permanent | Inline Markdown suite checks zero dispatch and one warning after the unbound editor is destroyed |
 | 80 | Recompile the panel fixture with its overridden task action menu | `src/app/features/tasks/task-detail-panel/task-detail-panel.component.spec.ts` | permanent | Seeded panel and weekly forms suites preserve keyboard activation through the child menu |
 | 81 | End the temporary hydration window after each test | `src/app/op-log/apply/hydration-state.service.spec.ts` | permanent | Seeded hydration and weekly batch suites leave no shared capture flag behind |
+| 82 | Use the Material snackbar live region for both the message and reactive detail | `src/app/core/snack/snack-custom/snack-custom.component{.html,.spec.ts}` | permanent | Real overlay test and SuperSync save confirmation browser scenario |
 
 ## Assistant measurement decisions
 

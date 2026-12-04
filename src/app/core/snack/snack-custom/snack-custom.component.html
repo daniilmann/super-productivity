@@ -28,7 +28,7 @@
 
   <span class="message">
     <span [innerHtml]="data.msg"></span>
-    <span aria-live="polite">
+    <span>
       @if (data.detail?.(); as detail) {
         <br />
         {{ detail }}
