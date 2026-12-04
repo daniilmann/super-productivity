@@ -1201,7 +1201,7 @@ export class TaskService {
   }
 
   setDone(id: string, observe?: native.ObserveNativeAutoClose): native.NativeTaskResult {
-    return this._nativeActions.setDoneState(id, true, observe);
+    return this._nativeActions.setDoneState(id, true, { observeAutoClose: observe });
   }
 
   markIssueUpdatesAsRead(id: string): void {
@@ -1213,7 +1213,7 @@ export class TaskService {
   }
 
   readonly toggleDoneWithAnimation = native.createDoneAnimation((id, isDone) =>
-    isDone ? this.setDone(id) : this.setUnDone(id),
+    this._nativeActions.setDoneState(id, isDone, { source: 'task-row' }),
   );
 
   showSubTasks(id: string): void {

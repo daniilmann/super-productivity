@@ -14,7 +14,7 @@ import type { Task, TaskPriority } from '../task.model';
 import type { TaskService } from '../task.service';
 import { getWeeklyToken } from './weekly-task-state';
 import { WEEKLY_TASK_WRITE_ENABLED } from './weekly-task-write-gate';
-import { WeeklyTaskService } from './weekly-task.service';
+import { WeeklyTaskService, type NativeLifecycleOptions } from './weekly-task.service';
 import { injectNativeTaskUpdate, type ActiveTasks } from './native-task-priority';
 import { confirmNativeTaskUpdate } from './native-priority-capture';
 
@@ -30,15 +30,13 @@ export const wasNativeCaptureRejected = (result: Promise<boolean>): boolean =>
 const injectWeeklyTaskLifecycle = (): ((
   task: Task | undefined,
   isDone: boolean,
-  observeAutoClose?: ObserveNativeAutoClose,
+  options?: NativeLifecycleOptions,
 ) => Promise<void> | undefined) => {
   const injector = inject(Injector);
   const enabled = inject(WEEKLY_TASK_WRITE_ENABLED);
-  return (task, isDone, observeAutoClose) =>
+  return (task, isDone, options) =>
     enabled && task?.weeklyPlanning !== undefined
-      ? injector
-          .get(WeeklyTaskService)
-          .executeNativeLifecycle(task, isDone, { observeAutoClose })
+      ? injector.get(WeeklyTaskService).executeNativeLifecycle(task, isDone, options)
       : undefined;
 };
 
@@ -47,13 +45,13 @@ const injectNativeTaskLifecycle = (
 ): ((
   id: string,
   isDone: boolean,
-  observeAutoClose?: ObserveNativeAutoClose,
+  options?: NativeLifecycleOptions,
 ) => NativeTaskResult) => {
   const store = inject(Store);
   const injector = inject(Injector);
   const apply = injectWeeklyTaskLifecycle();
-  return (id, isDone, observeAutoClose) => {
-    const pending = apply(readTask(id), isDone, observeAutoClose);
+  return (id, isDone, options) => {
+    const pending = apply(readTask(id), isDone, options);
     if (!pending) {
       const action = TaskSharedActions.updateTask({ task: { id, changes: { isDone } } });
       dispatchObservingAutoClose(
@@ -61,7 +59,7 @@ const injectNativeTaskLifecycle = (
         (value) => {
           store.dispatch(value);
         },
-        observeAutoClose,
+        options?.observeAutoClose,
       );
       return undefined;
     }
@@ -127,7 +125,7 @@ export const bindBulkDone = (
           else rejected++;
           continue;
         }
-        const weekly = applyWeekly(shownTask, isDone, observeAutoClose);
+        const weekly = applyWeekly(shownTask, isDone, { observeAutoClose });
         if (weekly) {
           await weekly;
           accepted++;

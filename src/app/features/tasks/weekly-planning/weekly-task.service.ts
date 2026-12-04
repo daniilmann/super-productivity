@@ -70,6 +70,11 @@ type ActiveLifecycleCommand = (ActiveWeeklyIntent | ArchiveReopenCommand) & {
 };
 type PriorityCommand = Extract<WeeklyTaskCommand, { kind: 'setPriority' }>;
 
+export interface NativeLifecycleOptions {
+  readonly observeAutoClose?: ObserveNativeAutoClose;
+  readonly source?: 'task-row';
+}
+
 @Injectable({ providedIn: 'root' })
 export class WeeklyTaskService {
   private readonly _clock = inject(ServerClock);
@@ -292,12 +297,9 @@ export class WeeklyTaskService {
   async executeNativeLifecycle(
     shownTask: Task,
     isDone: boolean,
-    options?: {
-      observeAutoClose?: ObserveNativeAutoClose;
-      autoChildren?: readonly Task[];
-    },
+    options?: NativeLifecycleOptions & { readonly autoChildren?: readonly Task[] },
   ): Promise<void> {
-    const { autoChildren, observeAutoClose } = options ?? {};
+    const { autoChildren, observeAutoClose, source } = options ?? {};
     await this._acceptNative(
       shownTask,
       (task, store) => {
@@ -315,7 +317,10 @@ export class WeeklyTaskService {
           autoChildren ? 'auto' : 'manual',
         );
       },
-      { observeAutoClose, context: autoChildren ? undefined : 'native-lifecycle' },
+      {
+        observeAutoClose,
+        context: source === 'task-row' && !autoChildren ? 'native-lifecycle' : undefined,
+      },
     );
   }
 
