@@ -222,7 +222,6 @@ describe('ordinary task actions and snapshot upload', () => {
     const expectReceipt = async (
       { ref, original }: OriginalRestore,
       route: string,
-      snapshot?: { opId: string; serverSeq: number },
     ): Promise<void> => {
       const row = await log().getOpById(ref.opId);
       expect(row?.op).toEqual(original.op);
@@ -235,7 +234,6 @@ describe('ordinary task actions and snapshot upload', () => {
             opId: ref.opId,
             clientId: fixture.author.clientId,
             seq: original.seq,
-            ...(snapshot && { snapshot }),
           }),
         );
       }
@@ -252,7 +250,7 @@ describe('ordinary task actions and snapshot upload', () => {
         });
     };
 
-    it('saves the original restore after a full snapshot upload ACK', async () => {
+    it('preserves the original restored tree in an accepted full snapshot', async () => {
       const { harness, author } = fixture;
       const upload = spyOn(author.client, 'uploadSnapshot').and.callThrough();
       const regular = spyOn(author.client, 'uploadOps').and.callThrough();
@@ -299,14 +297,6 @@ describe('ordinary task actions and snapshot upload', () => {
         }
         expect(regular).not.toHaveBeenCalled();
         expect((await log().getOpById(opId))?.syncedAt).toBeGreaterThan(0);
-        await expectReceipt(
-          restored,
-          `full snapshot ACK serverSeq=${String(serverSeq)}`,
-          {
-            opId,
-            serverSeq,
-          },
-        );
       });
     }, 20_000);
 

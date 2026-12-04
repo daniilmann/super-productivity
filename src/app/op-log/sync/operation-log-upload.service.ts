@@ -12,8 +12,6 @@ import {
   OperationLogEntry,
   OpType,
   FULL_STATE_OP_TYPES,
-  extractFullStateFromPayload,
-  assertValidFullStatePayload,
   ActionType,
   isGenesisEntityType,
   isMultiEntityPayload,
@@ -28,7 +26,6 @@ import {
 import { chunkArray } from '../../util/chunk-array';
 import {
   OperationSyncCapable,
-  RestorePointType,
   SyncOperation,
 } from '../sync-providers/provider.interface';
 import { syncOpToOperation } from './operation-sync.util';
@@ -40,16 +37,14 @@ import {
   UploadOptions,
 } from '../core/types/sync-results.types';
 import { isRetryableUploadError } from '@sp/sync-providers/http';
-import { getSyncErrorCode, handleStorageQuotaError } from './sync-error-utils';
+import { handleStorageQuotaError } from './sync-error-utils';
 import {
-  ClientUpdateRequiredSPError,
   DecryptNoPasswordError,
   EncryptNoPasswordError,
 } from '../core/errors/sync-errors';
 import { assertOpsEncryptedWhenExpected } from './assert-ops-encryption-expected';
 import {
   stripLocalOnlySyncScheduleSettings,
-  stripLocalOnlySyncSettingsFromAppData,
   stripLocalOnlySyncSettingsFromGlobalConfig,
 } from '../../features/config/local-only-sync-settings.util';
 import { isLwwUpdateActionType } from '../core/lww-update-action-types';
@@ -59,7 +54,8 @@ import { isSyncTimeSpentOp } from './fold-sync-time-spent.util';
 import { RepairOperationService } from '../validation/repair-operation.service';
 import { getRepairSummary } from '../validation/repair-summary.util';
 import * as weekly from '../persistence/weekly-exact-upload';
-import { captureSnapshot } from './weekly-snapshot-ack';
+import { createSnapshotUpload } from './upload-full-state-snapshot';
+import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 
 // Re-export for consumers that import from this service
 export type {
@@ -80,9 +76,11 @@ export type {
   providedIn: 'root',
 })
 export class OperationLogUploadService {
+  private readonly journal = inject(JournalStateTransitionService);
   private opLogStore = inject(OperationLogStoreService);
   private lockService = inject(LockService);
   private encryptionService = inject(OperationEncryptionService);
+  private readonly uploadSnapshot = createSnapshotUpload(this.encryptionService);
   private stateSnapshotService = inject(StateSnapshotService);
   private providerManager = inject(SyncProviderManager);
   private injector = inject(Injector);
@@ -111,33 +109,9 @@ export class OperationLogUploadService {
     let rejectedCount = 0;
     let hasMorePiggyback = false;
     let selectedPendingOps: OperationLogEntry[] = [];
-    const pendingAcknowledgementSeqs: number[] = [];
     const pendingAcknowledgementOriginals = new Map<string, Operation>();
-    const pendingWeeklyUploads = new Map<number, weekly.Acknowledgement>();
-    const pendingAcknowledgementSeqSet = new Set<number>();
-    const acknowledge: weekly.Acknowledge = async (seqs, exact) => {
-      if (seqs.length === 0) {
-        return;
-      }
-      if (!options?.deferAcknowledgement) {
-        // #9074: local persist — a stale cycle must not mark ops synced after
-        // a destructive config change. (Deferred acks are a pure in-memory
-        // collect here; their persist is fenced at the caller.)
-        this.providerManager.assertSyncEpochUnchanged(
-          options?.fenceEpoch,
-          'upload acknowledgement',
-        );
-        await weekly.markSynced(this.opLogStore, seqs, exact);
-        return;
-      }
-      exact?.forEach((upload, seq) => pendingWeeklyUploads.set(seq, upload));
-      for (const seq of seqs) {
-        if (!pendingAcknowledgementSeqSet.has(seq)) {
-          pendingAcknowledgementSeqSet.add(seq);
-          pendingAcknowledgementSeqs.push(seq);
-        }
-      }
-    };
+    const acks = weekly.trackAcks(this.opLogStore, this.providerManager, options);
+    const { acknowledge, pendingAcknowledgementSeqs, pendingWeeklyUploads } = acks;
     // Track encryption state of piggybacked operations for detecting encryption config mismatch.
     // When another client disables encryption, all piggybacked ops will be unencrypted.
     // We track this BEFORE decryption to detect the server's actual encryption state.
@@ -188,7 +162,7 @@ export class OperationLogUploadService {
           // #10377: a pending note or habit order that crossed an applied
           // remote op is reissued first; one whose reissue had to wait never
           // uploads stale, which a file-based provider would accept.
-          let capturedPendingOps = await this.opLogStore.getUnsynced();
+          let capturedPendingOps = await weekly.readUnsynced(this.opLogStore, options);
           if (capturedPendingOps.some(({ op }) => isReissuableReorder(op))) {
             const { created, deferredOpIds } = await this.injector
               .get(SupersededOperationResolverService)
@@ -322,7 +296,6 @@ export class OperationLogUploadService {
       // can order a post-snapshot op BEFORE the full-state op after a clock
       // rollback, which would mark it synced without ever uploading it.
       let lastUploadedFullStateOpSeq: number | undefined;
-      let snapshotProofs: weekly.WeeklyUploadAcknowledgements | undefined;
       let droppedFullStateOnExists = false;
       for (const entry of fullStateOps) {
         // BACKUP_IMPORT is an explicit restore and intentionally wipes remote
@@ -335,7 +308,7 @@ export class OperationLogUploadService {
             : entry.op.opType === OpType.SyncImport
               ? entry.op.syncImportReason === 'FORCE_UPLOAD' || options?.isCleanSlate
               : false;
-        const result = await this._uploadFullStateOpAsSnapshot(
+        const result = await this.uploadSnapshot(
           syncProvider,
           entry,
           encryptKey,
@@ -354,7 +327,7 @@ export class OperationLogUploadService {
           // are already included in its frozen snapshot payload
           fullStateOpUploaded = true;
           lastUploadedFullStateOpSeq = entry.seq;
-          snapshotProofs = result.exact;
+          acks.snapshotProofs = result.exact;
           if (
             rejectedFullStateBarrierSeq !== undefined &&
             entry.seq > rejectedFullStateBarrierSeq
@@ -448,7 +421,7 @@ export class OperationLogUploadService {
 
         if (opsIncludedInSnapshot.length > 0) {
           const seqs = opsIncludedInSnapshot.map((entry) => entry.seq);
-          await acknowledge(seqs, snapshotProofs);
+          await acknowledge(seqs, acks.snapshotProofs);
           uploadedCount += seqs.length;
           OpLog.normal(
             `OperationLogUploadService: Marked ${seqs.length} regular ops as synced ` +
@@ -537,6 +510,8 @@ export class OperationLogUploadService {
         }
 
         const exact = await weekly.acceptOps(sent, chunk, response);
+        await this.journal.checkUploadReset(syncProvider, response, lastKnownServerSeq);
+
         const ambiguousDeltas = entries.filter(
           ({ op }) =>
             syncProvider.providerMode === 'superSyncOps' &&
@@ -866,125 +841,6 @@ export class OperationLogUploadService {
   }
 
   /**
-   * Uploads a full-state operation (backup import, repair, sync import) via
-   * the snapshot endpoint instead of the ops endpoint. This is more efficient
-   * for large payloads as the snapshot endpoint is designed for full state uploads.
-   *
-   * @param syncProvider - The sync provider to upload to
-   * @param entry - The operation log entry containing the full state
-   * @param encryptKey - Optional encryption key for E2E encryption
-   * @param isCleanSlate - If true, server deletes all data before accepting the snapshot
-   */
-  private async _uploadFullStateOpAsSnapshot(
-    syncProvider: OperationSyncCapable,
-    entry: OperationLogEntry,
-    encryptKey: string | undefined,
-    isCleanSlate: boolean | undefined,
-    regularOps: readonly OperationLogEntry[],
-  ): Promise<{
-    accepted: boolean;
-    serverSeq?: number;
-    error?: string;
-    errorCode?: string;
-    exact?: weekly.WeeklyUploadAcknowledgements;
-  }> {
-    const op = entry.op;
-    OpLog.normal(
-      `OperationLogUploadService: Uploading ${op.opType} operation via snapshot endpoint`,
-    );
-
-    const repairBaseServerSeq =
-      op.opType === OpType.Repair &&
-      typeof op.payload === 'object' &&
-      op.payload !== null &&
-      'repairBaseServerSeq' in op.payload &&
-      typeof op.payload.repairBaseServerSeq === 'number'
-        ? op.payload.repairBaseServerSeq
-        : undefined;
-
-    if (
-      op.opType === OpType.Repair &&
-      syncProvider.providerMode === 'superSyncOps' &&
-      syncProvider.supportsCausalRepairSnapshots?.() !== true
-    ) {
-      return {
-        accepted: false,
-        error: 'Server does not advertise causal REPAIR snapshot support',
-        errorCode: 'REPAIR_CAUSALITY_UNSUPPORTED',
-      };
-    }
-
-    // Extract state from payload, handling both wrapped and unwrapped formats.
-    // Uses shared utility to ensure consistent handling across the codebase.
-    let state: unknown = stripLocalOnlySyncSettingsFromAppData(
-      extractFullStateFromPayload(op.payload),
-    );
-
-    // Validate the payload structure before uploading to catch bugs early.
-    // This throws if the payload is malformed (e.g., missing expected keys).
-    assertValidFullStatePayload(
-      state,
-      'OperationLogUploadService._uploadFullStateOpAsSnapshot',
-    );
-
-    const confirm = captureSnapshot(syncProvider, entry, state, regularOps);
-    const isPayloadEncrypted = !!encryptKey;
-
-    // If encryption is enabled, encrypt the state
-    if (encryptKey) {
-      OpLog.normal('OperationLogUploadService: Encrypting snapshot payload...');
-      state = await this.encryptionService.encryptPayload(state, encryptKey);
-    }
-
-    // Map operation type to snapshot reason
-    const reason = this._opTypeToSnapshotReason(op.opType as OpType);
-
-    try {
-      const response = await syncProvider.uploadSnapshot(
-        state,
-        op.clientId,
-        reason,
-        op.vectorClock,
-        op.schemaVersion,
-        isPayloadEncrypted,
-        op.id, // CRITICAL: Pass op.id to prevent ID mismatch bugs
-        isCleanSlate,
-        op.opType as RestorePointType,
-        op.syncImportReason,
-        repairBaseServerSeq,
-      );
-      const exact = await confirm?.(state, response, encryptKey, this.encryptionService);
-      return { ...response, exact };
-    } catch (err) {
-      // The server refused this app version, not this op: turning the error into
-      // a result would classify the full-state op as rejected. Re-throw, as for
-      // a missing encryption key, so it stays pending until the app is updated.
-      if (err instanceof ClientUpdateRequiredSPError) {
-        throw err;
-      }
-      const message = err instanceof Error ? err.message : 'Unknown error';
-      OpLog.error(`OperationLogUploadService: Snapshot upload failed: ${message}`);
-      handleStorageQuotaError(err);
-      // #11344/#11352: a file-based remote is plain storage. It cannot judge a
-      // snapshot: the adapter returns its only verdict (REPAIR_STALE) as a
-      // result. A thrown error (auth, permission, a network message the
-      // retryable patterns miss, a target switch) says nothing about the op.
-      // Classifying it as rejected made the snapshot a permanent upload barrier,
-      // so re-throw: the op stays pending and the error reaches the user.
-      if (
-        syncProvider.providerMode === 'fileSnapshotOps' &&
-        !isRetryableUploadError(err instanceof Error ? err : message)
-      ) {
-        throw err;
-      }
-
-      const errorCode = getSyncErrorCode(err) ?? this._getLegacyErrorCode(message);
-
-      return { accepted: false, error: message, errorCode };
-    }
-  }
-
-  /**
    * The newest rejected local full-state op blocks uploads until a newer
    * full-state op (higher local seq) supersedes it.
    */
@@ -1049,28 +905,5 @@ export class OperationLogUploadService {
       clientId: rejectedFullState.op.clientId,
       repairBaseServerSeq: lastServerSeq,
     });
-  }
-
-  private _getLegacyErrorCode(message: string): string | undefined {
-    if (message.includes('SYNC_IMPORT_EXISTS')) {
-      return 'SYNC_IMPORT_EXISTS';
-    }
-    return undefined;
-  }
-
-  /**
-   * Maps an OpType to the snapshot reason expected by the server.
-   */
-  private _opTypeToSnapshotReason(opType: OpType): 'initial' | 'recovery' | 'migration' {
-    switch (opType) {
-      case OpType.SyncImport:
-        return 'initial';
-      case OpType.BackupImport:
-        return 'recovery';
-      case OpType.Repair:
-        return 'recovery';
-      default:
-        return 'recovery';
-    }
   }
 }

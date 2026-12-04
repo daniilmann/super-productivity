@@ -33,6 +33,7 @@ import { getIsQuiting } from './shared-state';
 import { initPowerMonitorHandlers } from './power-monitor-handlers';
 import { evaluateGpuStartupGuard } from './gpu-startup-guard';
 import { START_MINIMIZED_ARG } from './start-minimized';
+import { guardWindowCreation, type GetJournalProfileOwnership } from './journal-profile';
 import * as fs from 'fs';
 
 const ICONS_FOLDER = __dirname + '/assets/icons/';
@@ -58,10 +59,11 @@ let isStartMinimized = false;
 const appIN: App = app;
 
 let mainWin: BrowserWindow;
-let isCreatingMainWin = false;
 let idleTimeHandler: IdleTimeHandler;
 
-export const startApp = (): void => {
+export const startApp = (
+  getJournalProfileOwnership: GetJournalProfileOwnership,
+): void => {
   if (IS_DEV) log('Starting in DEV Mode!!!');
 
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
@@ -486,22 +488,17 @@ export const startApp = (): void => {
     });
   }
 
-  // eslint-disable-next-line prefer-arrow/prefer-arrow-functions
-  async function createMainWin(): Promise<void> {
-    if (isCreatingMainWin || (mainWin && !mainWin.isDestroyed())) return;
-    isCreatingMainWin = true;
-    try {
-      mainWin = await createWindow({
-        app,
-        IS_DEV,
-        ICONS_FOLDER,
-        quitApp,
-        customUrl,
-        isStartMinimized,
-      });
-    } finally {
-      isCreatingMainWin = false;
-    }
+  const createMainWin = guardWindowCreation(async (): Promise<void> => {
+    if (mainWin && !mainWin.isDestroyed()) return;
+    mainWin = await createWindow({
+      app,
+      IS_DEV,
+      ICONS_FOLDER,
+      quitApp,
+      customUrl,
+      isStartMinimized,
+      getJournalProfileOwnership,
+    });
 
     initPluginOAuth(mainWin);
 
@@ -516,7 +513,7 @@ export const startApp = (): void => {
     } else {
       ipcMain.once(IPC.APP_READY, () => processPendingProtocolUrls(win));
     }
-  }
+  });
 
   // eslint-disable-next-line prefer-arrow/prefer-arrow-functions
   function showApp(): void {

@@ -2,6 +2,9 @@ import type { WeeklyMessageContext } from '@super-productivity/plugin-api';
 
 export const WEEKLY_TASK_PLUGIN_ID = 'sp-telos';
 
+export const isWeeklyCommandId = (value: string): boolean =>
+  value.length <= 256 && !!value.trim();
+
 export type WeeklyContextFactory = (
   isInstanceCurrent: () => boolean,
 ) => WeeklyMessageContext;

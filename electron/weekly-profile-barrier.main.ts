@@ -5,32 +5,11 @@ import {
   type BrowserWindow,
   type IpcMainInvokeEvent,
 } from 'electron';
-import { mkdirSync, realpathSync } from 'node:fs';
-import { resolveUserDataDirOverride } from './user-data-dir';
+import { realpathSync } from 'node:fs';
 import { WEEKLY_PROFILE_BARRIER_CHANNEL } from './weekly-profile-barrier.preload';
 
-let preparedRoot: string | undefined;
 let lockedRoot: string | undefined;
 let packagedWindow: { win: BrowserWindow; indexUrl: string } | undefined;
-
-export const prepareProfile = (app: App): void => {
-  const override = resolveUserDataDirOverride(process.argv);
-  if (override) app.setPath('userData', override);
-  if (!app.isPackaged) return;
-
-  try {
-    const root = app.getPath('userData');
-    mkdirSync(root, { recursive: true });
-    const canonicalRoot = realpathSync.native(root);
-    app.setPath('userData', canonicalRoot);
-    app.setPath('sessionData', canonicalRoot);
-    preparedRoot = canonicalRoot;
-  } catch {
-    if (process.platform === 'darwin') {
-      throw new Error('Could not prepare the packaged app profile');
-    }
-  }
-};
 
 export const bindWeeklyProfileWindow = (win: BrowserWindow, indexUrl?: string): void => {
   packagedWindow = indexUrl ? { win, indexUrl } : undefined;
@@ -54,9 +33,9 @@ const isAllowedDocument = ({ sender, senderFrame }: IpcMainInvokeEvent): boolean
 };
 
 // The main entry calls this only after requestSingleInstanceLock() succeeds.
-export const recordProfileLock = (app: App): void => {
-  if (!app.isPackaged || !preparedRoot) return;
-  lockedRoot = preparedRoot;
+export const recordProfileLock = (app: App, root: string | null): void => {
+  if (!app.isPackaged || !root) return;
+  lockedRoot = root;
 
   ipcMain.handle(WEEKLY_PROFILE_BARRIER_CHANNEL, (event, ...args: unknown[]): boolean => {
     if (args.length || !lockedRoot || !app.hasSingleInstanceLock()) return false;

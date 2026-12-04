@@ -30,10 +30,7 @@ import { OperationWriteFlushService } from '../sync/operation-write-flush.servic
 import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service';
-import {
-  WeeklyOpsFreshness,
-  type WeeklyImportRun,
-} from '../persistence/weekly-ops-freshness.service';
+import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 
 /**
  * Service for handling backup import and export operations.
@@ -48,10 +45,10 @@ import {
   providedIn: 'root',
 })
 export class BackupService {
-  private _weeklyFreshness = inject(WeeklyOpsFreshness);
   private _store = inject(Store);
   private _stateSnapshotService = inject(StateSnapshotService);
   private _opLogStore = inject(OperationLogStoreService);
+  private _journalTransition = inject(JournalStateTransitionService);
 
   /**
    * Ring entry that must survive the pre-restore capture, set only for the
@@ -101,7 +98,17 @@ export class BackupService {
    * @param isOwnStateRestore - Restoring this device's own recovery point or
    *   auto-backup: do not refuse state still invalid after repair (#8279).
    */
-  async importCompleteBackup(
+  importCompleteBackup(
+    ...args: Parameters<BackupService['_importBackup']>
+  ): Promise<void> {
+    return this._journalTransition.importAdapter(this._importBackup.bind(this))(...args);
+  }
+
+  importAdmittedServerRestore(data: AppDataComplete): Promise<void> {
+    return this._importBackup(data, true, true, true);
+  }
+
+  private async _importBackup(
     data: AppDataComplete | CompleteBackup<AllModelConfig>,
     isSkipLegacyWarnings: boolean = false,
     isSkipReload: boolean = false,
@@ -115,7 +122,7 @@ export class BackupService {
         'BackupService: Skipping the pre-import backup requires exactly one verified recovery backup ID.',
       );
     }
-    const run = this._weeklyFreshness.beginImport();
+    const run = this._journalTransition.beginImport();
     try {
       // 1. Normalize backup structure
       let backupData: AppDataComplete;
@@ -218,6 +225,7 @@ export class BackupService {
       }
 
       // 4. Persist to operation log
+      validatedData = this._journalTransition.preserveLocalSettings(validatedData);
       await this._operationWriteFlushService.flushPendingWrites();
       await this._lockService.request(LOCK_NAMES.OPERATION_LOG, async () => {
         await this._persistImportToOperationLog(
@@ -242,14 +250,14 @@ export class BackupService {
 
       // 5. Dispatch to NgRx
       run.install(this._store, validatedData);
-      run.finish();
 
       // Only reload if explicitly requested (legacy behavior fallback)
       if (!isSkipReload && isForceConflict) {
         window.location.reload();
       }
-    } finally {
+    } catch (e) {
       run.finish();
+      throw e;
     }
   }
 
@@ -399,7 +407,7 @@ export class BackupService {
   }
 
   private async _persistImportToOperationLog(
-    run: WeeklyImportRun,
+    run: ReturnType<JournalStateTransitionService['beginImport']>,
     importedData: AppDataComplete,
     isSkipPreImportBackup: boolean,
     requiredImportBackupId?: string,
@@ -462,16 +470,13 @@ export class BackupService {
     // in the `isWhollyFreshClient + meaningful store data` state that triggers
     // the multi-device data-loss chain.
     OpLog.normal('BackupService: Replacing op-log + state cache atomically');
-    const replacement = {
+    await this._journalTransition.commitImport(run, this._opLogStore, {
       syncImportOp: op,
       snapshotEntityKeys: extractEntityKeysFromState(importedData),
       archiveYoung: importedData.archiveYoung,
       archiveOld: importedData.archiveOld,
       requiredImportBackupId,
-    };
-    const revisionBefore = run.beforeCommit();
-    await this._opLogStore.runDestructiveStateReplacement(replacement);
-    run.recordCommitted(op, revisionBefore);
+    });
 
     OpLog.normal('BackupService: Import persisted to operation log.');
   }

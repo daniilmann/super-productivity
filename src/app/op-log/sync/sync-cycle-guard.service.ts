@@ -1,4 +1,6 @@
 import { Injectable } from '@angular/core';
+import type { SyncProviderId } from '../sync-providers/provider.const';
+import type { SyncProviderBase } from '../sync-providers/provider.interface';
 import {
   BehaviorSubject,
   distinctUntilChanged,
@@ -57,6 +59,18 @@ import {
 @Injectable({ providedIn: 'root' })
 export class SyncCycleGuardService {
   private _isActive$ = new BehaviorSubject(false);
+  reservedTarget?: {
+    readonly provider: SyncProviderBase<SyncProviderId>;
+    readonly epoch: number;
+  };
+
+  get finishActiveCycleBeforeMutation(): boolean {
+    return false;
+  }
+
+  canConnectWebSocket(_configEpoch: number): boolean {
+    return true;
+  }
 
   /**
    * Cycle activity as an edge, for busy definitions built on {@link isActive}
@@ -80,10 +94,11 @@ export class SyncCycleGuardService {
    * cycle is already active. MUST be called before the caller's first `await`
    * so the check-and-set is atomic within the single-threaded event loop.
    */
-  tryBegin(): boolean {
+  tryBegin(target?: typeof this.reservedTarget): boolean {
     if (this.isActive) {
       return false;
     }
+    this.reservedTarget = target;
     this._isActive$.next(true);
     return true;
   }
@@ -128,6 +143,7 @@ export class SyncCycleGuardService {
     if (!this.isActive) {
       return;
     }
+    this.reservedTarget = undefined;
     this._isActive$.next(false);
   }
 }

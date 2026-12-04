@@ -13,6 +13,7 @@ import { SyncProviderManager } from '../../op-log/sync-providers/provider-manage
 import { BackupService } from '../../op-log/backup/backup.service';
 import { LocalDraftService } from '../../core/draft/local-draft.service';
 import { SyncLog } from '../../core/log';
+import { JournalStateTransitionService } from './journal-state-transition.service';
 
 /**
  * Service for restoring state from Super Sync server history.
@@ -24,6 +25,7 @@ export class SuperSyncRestoreService {
   private _providerManager = inject(SyncProviderManager);
   private _backupService = inject(BackupService);
   private _localDraftService = inject(LocalDraftService);
+  private _journalTransition = inject(JournalStateTransitionService);
 
   /**
    * Check if Super Sync restore is available.
@@ -43,7 +45,9 @@ export class SuperSyncRestoreService {
    */
   async getRestorePoints(limit: number = 30): Promise<RestorePoint[]> {
     const provider = this._getRestoreCapableProvider();
-    return (await provider.getRestorePoints(limit)) as RestorePoint[];
+    return this._journalTransition.runExchange(
+      async () => (await provider.getRestorePoints(limit)) as RestorePoint[],
+    );
   }
 
   /**
@@ -52,7 +56,15 @@ export class SuperSyncRestoreService {
    */
   async restoreToPoint(serverSeq: number): Promise<void> {
     const provider = this._getRestoreCapableProvider();
+    return this._journalTransition.run('restore', () =>
+      this._restore(serverSeq, provider),
+    );
+  }
 
+  private async _restore(
+    serverSeq: number,
+    provider: SuperSyncProvider & RestoreCapable,
+  ): Promise<void> {
     let retryCount = 0;
     const MAX_RETRIES = 2;
 
@@ -63,12 +75,12 @@ export class SuperSyncRestoreService {
 
         // 2. Import with isForceConflict=true to gate page reload
         // Fresh clock is always generated; isSkipReload=true prevents actual reload
-        await this._backupService.importCompleteBackup(
-          snapshot.state as AppDataComplete,
-          true, // isSkipLegacyWarnings
-          true, // isSkipReload - no page reload needed
-          true, // isForceConflict - gates page reload (isSkipReload=true overrides)
-        );
+        const data = snapshot.state as AppDataComplete;
+        if (this._journalTransition.isManaged) {
+          await this._backupService.importAdmittedServerRestore(data);
+        } else {
+          await this._backupService.importCompleteBackup(data, true, true, true);
+        }
 
         // The notes were just replaced wholesale, so every draft's
         // baseContent refers to content that no longer exists.

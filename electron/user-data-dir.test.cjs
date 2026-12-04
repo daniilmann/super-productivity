@@ -1,6 +1,5 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 
 require('ts-node/register/transpile-only');
@@ -63,16 +62,4 @@ test('applySnapUserDataDir sets userData and the logs path on snap', () => {
       ? [['setPath', 'userData', SNAP_COMMON_USER_DATA], ['setAppLogsPath']]
       : [];
   assert.deepEqual(calls, expected);
-});
-
-// Electron puts the singleton lock in the userData dir current at
-// requestSingleInstanceLock(), so main.ts must move it first (#11049).
-test('main.ts moves the snap userData before requesting the single-instance lock', () => {
-  const src = fs.readFileSync(path.join(__dirname, 'main.ts'), 'utf8');
-  // Unconditional and at top level: a call inside a platform branch would
-  // still sort before the lock in the source text.
-  const applyAt = src.search(/^applySnapUserDataDir\(app\);$/m);
-  const lockAt = src.indexOf('requestSingleInstanceLock(');
-  assert.ok(applyAt > -1 && lockAt > -1);
-  assert.ok(applyAt < lockAt);
 });

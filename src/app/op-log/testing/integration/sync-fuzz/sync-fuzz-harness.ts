@@ -65,7 +65,7 @@ import {
   taskReducer,
 } from '../../../../features/tasks/store/task.reducer';
 import {
-  freshDeviceField,
+  clonePristineFields,
   operationLogSharedFields,
   weeklyDeviceFields,
 } from '../../../../features/tasks/weekly-planning/weekly-sync-fuzz-profile';
@@ -754,9 +754,9 @@ export class SyncFuzzHarness {
             `SyncFuzz: ${sourceClassName(instance.constructor.name)}.${name} is gone`,
           );
         }
-        values[name] = freshDeviceField(fieldsOf(instance)[name]);
+        values[name] = fieldsOf(instance)[name];
       }
-      this._pristineFields.set(instance, values);
+      this._pristineFields.set(instance, clonePristineFields(values));
       this._deviceFieldNames.set(instance, new Set(names));
     }
     this._checkServiceFields();
@@ -958,10 +958,8 @@ export class SyncFuzzHarness {
 
   private _restoreFields(saved?: FieldValues): void {
     for (const [instance, pristine] of this._pristineFields) {
-      const values = saved?.get(instance);
-      for (const [name, value] of Object.entries(pristine)) {
-        fieldsOf(instance)[name] = values ? values[name] : freshDeviceField(value);
-      }
+      const values = saved?.get(instance) ?? clonePristineFields(pristine);
+      Object.assign(fieldsOf(instance), values);
     }
   }
 

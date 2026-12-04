@@ -42,7 +42,7 @@ import {
 } from './operation-capture.meta-reducer';
 import { ClientIdService } from '../../core/util/client-id.service';
 import { SuperSyncStatusService } from '../sync/super-sync-status.service';
-import * as weeklyBatchCapture from '../../features/tasks/weekly-planning/weekly-batch-capture';
+import * as capture from '../../features/tasks/weekly-planning/weekly-batch-capture';
 
 interface WriteOperationOptions {
   callerHoldsOperationLogLock?: boolean;
@@ -99,6 +99,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
   private operationCaptureService = inject(OperationCaptureService);
   private immediateUploadService = inject(ImmediateUploadService);
   private superSyncStatusService = inject(SuperSyncStatusService);
+  private journalAppends = inject(capture.JournalAppendTracker);
 
   /**
    * Effect that persists local user actions to the operation log.
@@ -129,9 +130,8 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
             isPersistentAction(action) &&
             !action.meta.isRemote &&
             !isDeferredAction(action) &&
-            !weeklyBatchCapture.isRejectedCapture(action),
+            capture.isEligibleCapture(action),
         ),
-        tap<PersistentAction>(weeklyBatchCapture.claimCapture),
         // concatMap for sequential, ordered processing (one write at a time).
         concatMap((action) => this.writeOperationFromEffect(action)),
       ),
@@ -190,12 +190,11 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
    * its own retry loop can react (#7700), and its actions were never counted.
    */
   private async writeOperationFromEffect(action: PersistentAction): Promise<void> {
-    const capture = weeklyBatchCapture.getCapture(action);
     try {
-      await this.writeOperation(action, false, capture?.options);
-      capture?.finish(true);
+      await capture.captureEffectWrite(action, (options) =>
+        this.writeOperation(action, false, options),
+      );
     } catch (e) {
-      weeklyBatchCapture.finishFailedCapture(action);
       // Already surfaced to the user inside writeOperation; swallow so the
       // shared effect stream is never torn down by a single failed write.
       // The optimistic NgRx change now has no durable op behind it — mark the
@@ -204,6 +203,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
       OpLog.err('OperationLogEffects: persist failed (handled; stream preserved)', e);
     } finally {
       this.operationCaptureService.decrementPending(action);
+      this.journalAppends.release(action);
     }
   }
 
@@ -222,7 +222,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
     isDeferredWrite = false,
     options: WriteOperationOptions = {},
   ): Promise<void> {
-    const write = weeklyBatchCapture.writeIdentity(action);
+    const write = capture.writeIdentity(action);
     if (!write) return;
     const operationTimestamp = write.timestamp;
 
@@ -396,7 +396,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         // (one to SUP_OPS, one to pf.META_MODEL) into a single atomic transaction,
         // reducing disk I/O by ~50% on mobile devices.
         // The op.vectorClock already contains the incremented clock (from newClock above).
-        if (!(await write.append(this.opLogStore, op))) return;
+        if (!(await write.append(this.opLogStore, op, this.journalAppends))) return;
 
         // The op is durably committed past this point. Bookkeeping failures
         // below must NOT propagate: a throw would send the deferred retry loop
@@ -815,12 +815,11 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
 
       if (success) {
         acknowledgeDeferredAction(action);
+        this.journalAppends.release(action);
         continue;
       }
 
-      weeklyBatchCapture.reportDeferredPriorityFailure(action);
-
-      if (lastError instanceof PermanentDeferredWriteError) {
+      if (capture.isPermanentCaptureFailure(action, lastError)) {
         // The reducer already committed this action. Dropping it would leave
         // live state ahead of durable state and let sync claim convergence.
         // Keep the full suffix buffered and require reload to roll live state

@@ -50,7 +50,6 @@ import { selectTaskFeatureState } from '../features/tasks/store/task.selectors';
 import { parsePluginSubTaskTitle } from './util/parse-plugin-sub-task-title';
 import { GlobalConfigService } from '../features/config/global-config.service';
 import { selectConfigFeatureState } from '../features/config/store/global-config.reducer';
-import { TaskSharedActions } from '../root-store/meta/task-shared.actions';
 import { WorkContextService } from '../features/work-context/work-context.service';
 import { ProjectService } from '../features/project/project.service';
 import { INBOX_PROJECT } from '../features/project/project.const';
@@ -63,6 +62,7 @@ import { selectTagFeatureState } from '../features/tag/store/tag.reducer';
 import { selectTaskByIdWithSubTaskData } from '../features/tasks/store/task.selectors';
 import { PluginUserPersistenceService } from './plugin-user-persistence.service';
 import * as forkTasks from './weekly-task-port';
+import { assertOrdinaryPluginWrite } from './journal-profile-value';
 import { listPluginDataKeys, loadPluginPersistedData } from './plugin-data-reader';
 import { PluginConfigService } from './plugin-config.service';
 import { TaskArchiveService } from '../features/archive/task-archive.service';
@@ -1294,7 +1294,6 @@ export class PluginBridgeService implements OnDestroy {
     const createdTaskIds = projectBatch.generateBatchTaskIds(request.operations);
     // Chunk large operations to prevent oversized payloads
     const chunks = this._chunkOperations(request.operations);
-    const createdTaskTimestamp = Date.now();
 
     if (chunks.length > 1) {
       PluginLog.log('PluginBridge: Chunking large batch operation', {
@@ -1305,17 +1304,7 @@ export class PluginBridgeService implements OnDestroy {
     }
 
     // Dispatch each chunk as a separate action
-    for (const chunk of chunks) {
-      const writing = sendChunk(
-        TaskSharedActions.batchUpdateForProject({
-          projectId: request.projectId,
-          operations: chunk,
-          createdTaskIds, // Same IDs mapping for all chunks
-          createdTaskTimestamp,
-        }),
-      );
-      if (writing) await writing;
-    }
+    await projectBatch.dispatchChunks(sendChunk, chunks, request, createdTaskIds);
 
     return {
       success: true,
@@ -1351,6 +1340,7 @@ export class PluginBridgeService implements OnDestroy {
   ): Promise<void> {
     pluginAssert.string(dataStr);
     assertPluginPersistenceKey(key);
+    assertOrdinaryPluginWrite(pluginId, key);
 
     try {
       // Validates the pluginId synchronously; bubbles through the try/catch
@@ -1989,7 +1979,7 @@ export class PluginBridgeService implements OnDestroy {
   /**
    * Send a message to a plugin's message handler
    */
-  async sendMessageToPlugin(...args: forkTasks.PluginMessageArgs): Promise<unknown> {
+  async sendMessageToPlugin(...args: forkTasks.CombinedMessageArgs): Promise<unknown> {
     // Import and get the plugin runner service
     // Using dynamic import to avoid circular dependency at compile time
     const { PluginRunner } = await import('./plugin-runner');

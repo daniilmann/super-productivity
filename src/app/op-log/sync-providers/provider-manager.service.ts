@@ -1,5 +1,5 @@
 import { inject, Injectable } from '@angular/core';
-import { BehaviorSubject, Observable, Subject } from 'rxjs';
+import { BehaviorSubject, combineLatest, Observable, of, Subject } from 'rxjs';
 import {
   concatMap,
   distinctUntilChanged,
@@ -24,6 +24,7 @@ import {
 import { loadSyncProviders } from './sync-providers.factory';
 import { isSyncTargetChanged } from './sync-target-identity.util';
 import { SyncEpochChangedError } from '../core/errors/sync-errors';
+import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
 
 /**
  * Sync status change payload type
@@ -49,6 +50,7 @@ export interface ProviderConfigChange {
   providedIn: 'root',
 })
 export class SyncProviderManager {
+  private _webJournalProfile = inject(WEB_JOURNAL_PROFILE, { optional: true });
   private _dataInitStateService = inject(DataInitStateService);
   private _store = inject(Store);
   private _snackService = inject(SnackService);
@@ -107,6 +109,7 @@ export class SyncProviderManager {
    * transitions. See {@link configEpoch}.
    */
   private _configEpoch = 0;
+  isJournalManualSyncOnly = false;
 
   // Current active provider
   private _activeProvider: SyncProviderBase<SyncProviderId> | null = null;
@@ -137,7 +140,11 @@ export class SyncProviderManager {
   /**
    * Observable for whether the sync provider is enabled and ready
    */
-  public readonly isProviderReady$: Observable<boolean> = this._isProviderReady$.pipe(
+  public readonly isProviderReady$: Observable<boolean> = combineLatest([
+    this._isProviderReady$,
+    this._webJournalProfile?.exchangePolicyChanges$ ?? of(true),
+  ]).pipe(
+    map(([ready]) => ready && (!this._webJournalProfile || !!this.getActiveProvider())),
     distinctUntilChanged(),
     shareReplay(1),
   );
@@ -168,7 +175,7 @@ export class SyncProviderManager {
    * from, or let it carry, secrets — compare epochs, never configuration.
    */
   get configEpoch(): number {
-    return this._configEpoch;
+    return this._configEpoch + (this._webJournalProfile?.exchangeEpoch ?? 0);
   }
 
   /**
@@ -224,6 +231,8 @@ export class SyncProviderManager {
     // Listen to sync config changes and update active provider
     this._syncConfig$.subscribe((cfg) => {
       try {
+        this.isJournalManualSyncOnly =
+          !!this._webJournalProfile && cfg.isManualSyncOnly === true;
         const newProviderId = cfg.isEnabled ? toSyncProviderId(cfg.syncProvider) : null;
 
         this._setActiveProvider(newProviderId);
@@ -260,6 +269,14 @@ export class SyncProviderManager {
    * Callers should gate on `isProviderReady$` before using the returned provider.
    */
   getActiveProvider(): SyncProviderBase<SyncProviderId> | null {
+    if (
+      this._webJournalProfile &&
+      (this._activeProvider?.id !== this._activeProviderId$.value ||
+        !this._webJournalProfile.canExchangeWith(
+          this._activeProvider?.id === SyncProviderId.SuperSync,
+        ))
+    )
+      return null;
     return this._activeProvider;
   }
 

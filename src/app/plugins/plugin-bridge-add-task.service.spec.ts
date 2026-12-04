@@ -316,7 +316,7 @@ describe('PluginBridgeService.addTask() — subtask creation', () => {
       expect(taskService.update).toHaveBeenCalledWith(
         'parent-1',
         { title: 'renamed' },
-        false,
+        undefined,
       );
     });
 

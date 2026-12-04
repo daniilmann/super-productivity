@@ -84,6 +84,7 @@ export class PluginService implements OnDestroy {
   private readonly _snackService = inject(SnackService);
 
   private _isInitialized = false;
+  private _initialization?: Promise<void>;
   private _loadedPlugins: PluginInstance[] = [];
   private _pluginPaths: Map<string, string> = new Map(); // Store plugin ID -> path mapping
   private _pluginIndexHtml: Map<string, string> = new Map(); // Store plugin ID -> index.html content
@@ -106,28 +107,27 @@ export class PluginService implements OnDestroy {
   private _activeSidePanelPlugin$ = new BehaviorSubject<PluginInstance | null>(null);
   public readonly activeSidePanelPlugin$ = this._activeSidePanelPlugin$.asObservable();
 
-  async initializePlugins(): Promise<void> {
+  initializePlugins(): Promise<void> {
+    if (this._initialization) return this._initialization;
     if (this._isInitialized) {
       PluginLog.err(this._translateService.instant(T.PLUGINS.ALREADY_INITIALIZED));
-      return;
+      return Promise.resolve();
     }
-
-    PluginLog.log('Initializing plugin system...');
-
-    try {
-      // Only load manifests, not the actual plugin code
-      await this._discoverBuiltInPlugins();
-      await this._discoverUploadedPlugins();
-
-      // Load all enabled plugins on startup
-      await this._loadEnabledPlugins();
-
-      this._isInitialized = true;
-      PluginLog.log('Plugin system initialized successfully');
-    } catch (error) {
-      PluginLog.err('Failed to initialize plugin system:', error);
-      throw error;
-    }
+    return (this._initialization = Promise.resolve().then(async () => {
+      try {
+        PluginLog.log('Initializing plugin system...');
+        await this._discoverBuiltInPlugins();
+        await this._discoverUploadedPlugins();
+        await this._loadEnabledPlugins();
+        this._isInitialized = true;
+        PluginLog.log('Plugin system initialized successfully');
+      } catch (error) {
+        PluginLog.err('Failed to initialize plugin system:', error);
+        throw error;
+      } finally {
+        this._initialization = undefined;
+      }
+    }));
   }
 
   private async _discoverBuiltInPlugins(): Promise<void> {

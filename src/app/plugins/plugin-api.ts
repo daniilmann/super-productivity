@@ -1,7 +1,4 @@
-import type {
-  WeeklyMessageHandler,
-  WeeklyPluginMethods,
-} from '@super-productivity/plugin-api';
+import type { WeeklyPluginMethods } from '@super-productivity/plugin-api';
 import {
   BatchUpdateRequest,
   BatchUpdateResult,
@@ -44,6 +41,7 @@ import { formatDateForPlugin } from './plugin-i18n-date.util';
 import { taskDataToPartialTaskCopy } from './plugin-api-mapper';
 import { ProjectCopy } from '../features/project/project.model';
 import { TagCopy } from '../features/tag/tag.model';
+import * as journal from './journal-plugin-executor';
 
 /**
  * PluginAPI implementation that uses direct bridge service injection
@@ -58,7 +56,7 @@ export class PluginAPI implements PluginAPIInterface {
   #onReadyRegister?: (fn: () => void | Promise<void>) => void;
   #onUnloadRegister?: (fn: () => void | Promise<void>) => void;
   #hookHandlers = new Map<string, Map<Hooks, Array<PluginHookHandler<Hooks>>>>();
-  #messageHandler?: WeeklyMessageHandler;
+  #messageHandler?: journal.PluginMessageHandler;
   #boundMethods: ReturnType<typeof PluginBridgeService.prototype.createBoundMethods>;
   readonly getWeeklyTaskOverview: WeeklyPluginMethods['getWeeklyTaskOverview'];
   readonly applyWeeklyTaskCommand: WeeklyPluginMethods['applyWeeklyTaskCommand'];
@@ -108,6 +106,7 @@ export class PluginAPI implements PluginAPIInterface {
 
     // Set up logging for this plugin
     this.log = this.#boundMethods.log;
+    journal.installJournalExecutor(this, pluginId);
   }
 
   registerHook<T extends Hooks>(hook: T, fn: PluginHookHandler<T>): void {
@@ -421,7 +420,7 @@ export class PluginAPI implements PluginAPIInterface {
    * Register a message handler for the plugin
    * This allows the plugin's iframe to communicate with the plugin code
    */
-  onMessage(handler: WeeklyMessageHandler): void {
+  onMessage(handler: journal.PluginMessageHandler): void {
     this.#messageHandler = handler;
     PluginLog.log(`Plugin ${this.#pluginId} registered message handler`);
   }
@@ -430,12 +429,14 @@ export class PluginAPI implements PluginAPIInterface {
    * Send a message to the plugin's message handler
    * Used internally by the plugin system
    */
-  async __sendMessage(...args: Parameters<WeeklyMessageHandler>): Promise<unknown> {
+  async __sendMessage(
+    ...[message, context]: journal.PluginMessageInput
+  ): Promise<unknown> {
     if (!this.#messageHandler) {
       throw new Error(`Plugin ${this.#pluginId} has no message handler registered`);
     }
 
-    return await this.#messageHandler(...args);
+    return journal.sendPluginMessage(this, this.#messageHandler, message, context);
   }
 
   // Internal methods for the plugin system

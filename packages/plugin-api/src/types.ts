@@ -6,7 +6,7 @@ import {
   IssueProviderPluginDefinition,
   PluginHttpOptions,
 } from './issue-provider-types';
-import type { WeeklyMessageHandler, WeeklyPluginMethods } from './weekly-task-types';
+import type { PluginForkApi, PluginMessageHandler, SaveState } from './weekly-task-types';
 
 export interface PluginMenuEntryCfg {
   pluginId: string;
@@ -623,16 +623,9 @@ export interface PluginRequestOptions extends PluginHttpOptions {
   body?: unknown;
 }
 
-export interface SaveState {
-  sync: 'ok' | 'error' | 'offline';
-  keys: Record<
-    string,
-    | { state: 'failed' | 'pending' | 'unknown' }
-    | { state: 'saved'; savedAt: number; valueSha256: string }
-  >;
-}
+export type { SaveState } from './weekly-task-types';
 
-export interface PluginAPI extends Partial<WeeklyPluginMethods> {
+export interface PluginAPI extends PluginForkApi {
   cfg: PluginBaseCfg;
   readonly Hooks: typeof PluginHooks;
 
@@ -742,7 +735,7 @@ export interface PluginAPI extends Partial<WeeklyPluginMethods> {
   onUnload?(fn: () => void | Promise<void>): void;
 
   // cross-process communication
-  onMessage?(handler: WeeklyMessageHandler): void;
+  onMessage?(handler: PluginMessageHandler): void;
 
   // ui bridge
   showSnack(snackCfg: SnackCfg): void;

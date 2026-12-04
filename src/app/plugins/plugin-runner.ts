@@ -1,4 +1,4 @@
-import type { PluginMessageArgs } from './weekly-task-message';
+import type { CombinedMessageArgs } from './weekly-task-port';
 import { inject, Injectable } from '@angular/core';
 import { PluginManifest, PluginBaseCfg, PluginInstance } from './plugin-api.model';
 import { PluginAPI } from './plugin-api';
@@ -8,6 +8,7 @@ import { PluginI18nService } from './plugin-i18n.service';
 import { SnackService } from '../core/snack/snack.service';
 import { PluginCleanupService } from './plugin-cleanup.service';
 import { PluginLog } from '../core/log';
+import * as journalExecutor from './journal-plugin-executor';
 import { withUnknownMemberWarning } from './util/unknown-plugin-api-member.util';
 
 /**
@@ -26,6 +27,7 @@ export class PluginRunner {
 
   private _loadedPlugins = new Map<string, PluginInstance>();
   private _pluginApis = new Map<string, PluginAPI>();
+  private _apiInstances = new WeakMap<PluginAPI, PluginInstance>();
   private _readyCallbacks = new Map<string, () => void | Promise<void>>();
   private _unloadCallbacks = new Map<string, () => void | Promise<void>>();
 
@@ -67,6 +69,7 @@ export class PluginRunner {
       // executeNodeScript is now automatically bound if permitted via createBoundMethods
 
       // Store API reference
+      journalExecutor.unbindJournalExecutor(this._pluginApis.get(manifest.id));
       this._pluginApis.set(manifest.id, pluginAPI);
 
       // Create plugin instance
@@ -75,6 +78,8 @@ export class PluginRunner {
         loaded: false,
         isEnabled,
       };
+
+      this._apiInstances.set(pluginAPI, pluginInstance);
 
       // Analyze code for user awareness (not blocking)
       const analysis = this._securityService.analyzePluginCode(pluginCode, manifest);
@@ -255,6 +260,7 @@ export class PluginRunner {
     this._unloadCallbacks.delete(pluginId);
     // drop the API reference first so re-registration from inside the callback
     // (or any later stale call) is ignored by the registration guard
+    journalExecutor.unbindJournalExecutor(this._pluginApis.get(pluginId));
     this._pluginApis.delete(pluginId);
     if (unloadFn) {
       void (async () => unloadFn())().catch((e) =>
@@ -295,17 +301,15 @@ export class PluginRunner {
    * Send a message to a plugin's message handler
    */
   async sendMessageToPlugin(
-    ...[pluginId, message, bindContext]: PluginMessageArgs
+    ...[pluginId, message, context]: CombinedMessageArgs
   ): Promise<unknown> {
-    const pluginApi = this._pluginApis.get(pluginId);
-    if (!pluginApi) {
-      throw new Error(`Plugin ${pluginId} not found or not loaded`);
-    }
-
-    if (!bindContext) return pluginApi.__sendMessage(message);
-    const context = bindContext(() => this._pluginApis.get(pluginId) === pluginApi);
-    if (!context.isCurrent()) throw new Error('weeklyTaskUnavailable');
-    return pluginApi.__sendMessage(message, context);
+    return journalExecutor.sendToPlugin(
+      this._pluginApis,
+      this._apiInstances,
+      pluginId,
+      message,
+      context,
+    );
   }
 
   // KISS: Hook execution is handled by PluginHooksService, not here

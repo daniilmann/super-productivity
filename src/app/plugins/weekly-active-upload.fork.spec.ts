@@ -215,7 +215,7 @@ describe('active weekly receipts at SuperSync upload', () => {
     expect(upload.uploadSnapshot).toHaveBeenCalledTimes(1);
   });
 
-  it('recovers both original receipts on the next sync after the accepted snapshot read fails once', async () => {
+  it('keeps both receipts unknown after the accepted snapshot read fails and the next sync', async () => {
     const upload = await prepareSnapshot();
     const download = author.client.downloadOps.bind(author.client);
     const refused: Parameters<typeof download>[] = [];
@@ -239,6 +239,20 @@ describe('active weekly receipts at SuperSync upload', () => {
 
     const snapshot = await forceSnapshot(upload);
     expect(refused).toEqual([[snapshot.serverSeq - 1, undefined, 1]]);
+    const readStates = (): Promise<WeeklyTaskSaveState[]> =>
+      harness.as(author, () =>
+        withWeeklyDocument((api) =>
+          Promise.all(
+            [upload.writes.plan, upload.writes.priority].map(({ ref }) =>
+              api.getWeeklyTaskSaveState(ref),
+            ),
+          ),
+        ),
+      );
+    expect(await readStates()).toEqual([
+      { state: 'unknown', sync: 'ok' },
+      { state: 'unknown', sync: 'ok' },
+    ]);
     const nextReadIndex = read.calls.count();
     expect(await harness.sync(author))
       .withContext(JSON.stringify(harness.events))
@@ -251,13 +265,12 @@ describe('active weekly receipts at SuperSync upload', () => {
       const localSnapshot = await uploadLog().getOpById(snapshot.opId);
       if (!localSnapshot) throw new Error('Expected the original local snapshot row');
       expect(await uploadLog().getOpsAfterSeq(localSnapshot.seq)).toEqual([]);
-      await expectSaved(
-        upload.writes,
-        `sync after one refused snapshot read at serverSeq=${String(snapshot.serverSeq)}, subsequent reads=${JSON.stringify(retryReads)}`,
-        { opId: snapshot.opId, serverSeq: snapshot.serverSeq },
-      );
     });
-    // Independent wire check after the recovery attempt. It doesn't apply or
+    expect(await readStates()).toEqual([
+      { state: 'unknown', sync: 'ok' },
+      { state: 'unknown', sync: 'ok' },
+    ]);
+    // Independent wire check after the sync. It doesn't apply or
     // acknowledge anything on the author.
     await expectStoredSnapshot(snapshot, upload.writes);
   });

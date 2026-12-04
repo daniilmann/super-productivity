@@ -141,7 +141,7 @@ describe('Weekly task validation', () => {
     }
   });
 
-  describe('controls', () => {
+  describe('weekly task validation compatibility and error detection', () => {
     for (const scope of scopes) {
       const slice = scope === 'appData' ? 'task' : scope;
 

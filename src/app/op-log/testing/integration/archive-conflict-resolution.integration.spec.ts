@@ -66,6 +66,7 @@ import { loadAllData } from '../../../root-store/meta/load-all-data.action';
 import { OperationLogHydratorService } from '../../persistence/operation-log-hydrator.service';
 import { OperationLogMigrationService } from '../../persistence/operation-log-migration.service';
 import { OperationLogSnapshotService } from '../../persistence/operation-log-snapshot.service';
+import { WeeklyOpsFreshness } from '../../persistence/weekly-ops-freshness.service';
 import { OperationLogRecoveryService } from '../../persistence/operation-log-recovery.service';
 import { SyncHydrationService } from '../../persistence/sync-hydration.service';
 import { ArchiveMigrationService } from '../../persistence/archive-migration.service';
@@ -444,6 +445,7 @@ describe('bulk archive conflict resolution integration (#9537)', () => {
       parent: TestBed.inject(Injector),
       providers: [
         { provide: Store, useValue: hydrationStore },
+        WeeklyOpsFreshness,
         { provide: OperationLogRecoveryService, useValue: recovery },
         {
           provide: OperationLogMigrationService,

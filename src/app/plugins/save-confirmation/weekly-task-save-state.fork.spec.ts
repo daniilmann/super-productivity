@@ -42,7 +42,7 @@ interface WeeklyTaskSaveStateApplication {
   ): Promise<WeeklySaveApplication>;
 }
 
-describe('WeeklyTaskSaveState', () => {
+describe('weekly plan acknowledgement and draft save confirmation', () => {
   it('applies the exact acknowledgement of an accepted plan with or without a matching draft', async () => {
     const harness = await SyncFuzzHarness.create();
     const source = await harness.addDevice('WeeklySaveState');

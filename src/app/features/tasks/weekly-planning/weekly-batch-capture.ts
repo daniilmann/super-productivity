@@ -1,4 +1,7 @@
 import type { Action } from '@ngrx/store';
+import { journalAppend } from '../../../plugins/journal-capture-append';
+import type { JournalAppendTracker } from '../../../plugins/journal-append-tracker';
+export { JournalAppendTracker } from '../../../plugins/journal-append-tracker';
 import { deepEqual } from '@sp/sync-core';
 import type { ClientIdService } from '../../../core/util/client-id.service';
 import { PermanentDeferredWriteError } from '../../../op-log/core/errors/sync-errors';
@@ -121,9 +124,9 @@ export const verifyCommittedClient = async (
 const findCommittedBatch = async (
   store: OperationLogStoreService,
   op: Operation,
-): Promise<boolean> => {
+): Promise<number | undefined> => {
   const entry = await store.getOpById(op.id);
-  if (!entry) return false;
+  if (!entry) return undefined;
 
   // The committed entry owns the sequence and clock. A retry must reuse it
   // instead of advancing the clock or replacing it with a new append.
@@ -137,18 +140,20 @@ const findCommittedBatch = async (
       'The reserved weekly batch ID is already in use',
     );
   }
-  return true;
+  return entry.seq;
 };
 
 export const appendWeeklyBatch = async (
   store: OperationLogStoreService,
   op: Operation,
   application?: ArchiveApplication,
-): Promise<boolean> => {
-  if (await findCommittedBatch(store, op)) return false;
+): Promise<{ appended: boolean; seq: number }> => {
+  const existing = await findCommittedBatch(store, op);
+  if (existing !== undefined) return { appended: false, seq: existing };
+  let seq: number;
   try {
     const append = async (): Promise<void> => {
-      await store.appendWithVectorClockOverwrite(op, 'local');
+      seq = await store.appendWithVectorClockOverwrite(op, 'local');
     };
     if (application) {
       await withStagedRestores([op], new Map([[op.id, application]]), append);
@@ -156,9 +161,11 @@ export const appendWeeklyBatch = async (
       await append();
     }
   } catch (error) {
-    if (!(await findCommittedBatch(store, op))) throw error;
+    const committed = await findCommittedBatch(store, op);
+    if (committed === undefined) throw error;
+    return { appended: true, seq: committed };
   }
-  return true;
+  return { appended: true, seq: seq! };
 };
 
 const clientForOperation = (
@@ -190,7 +197,7 @@ const appendTaskOperation = async (
   op: Operation,
   native: ReturnType<typeof getNativePriorityCapture>,
   reserved: boolean,
-): Promise<boolean> => {
+): Promise<{ appended: boolean; seq: number }> => {
   if (reserved) {
     const appended = await appendWeeklyBatch(store, op);
     try {
@@ -202,19 +209,36 @@ const appendTaskOperation = async (
     }
     return appended;
   }
-  await store.appendWithVectorClockOverwrite(op, 'local');
-  return true;
+  const seq = await store.appendWithVectorClockOverwrite(op, 'local');
+  return { appended: true, seq };
 };
 
-export const isRejectedCapture = (action: Action): boolean => {
-  if (!isReducerRejectedAction(action)) return false;
-  getNativePriorityCapture(action)?.finish(false);
+export const isEligibleCapture = (action: Action): boolean => {
+  if (isReducerRejectedAction(action)) {
+    getNativePriorityCapture(action)?.finish(false);
+    return false;
+  }
+  claimCapture(action);
   return true;
 };
 
 export const finishFailedCapture = (action: Action): void => {
   getCapture(action)?.finish(false);
   getNativePriorityCapture(action)?.finish(false);
+};
+
+export const captureEffectWrite = async (
+  action: Action,
+  write: (options: Capture['options']) => Promise<void>,
+): Promise<void> => {
+  const capture = getCapture(action);
+  try {
+    await write(capture?.options);
+    capture?.finish(true);
+  } catch (error) {
+    finishFailedCapture(action);
+    throw error;
+  }
 };
 
 type OperationWrite = {
@@ -227,7 +251,11 @@ type OperationWrite = {
     payload: Record<string, unknown>,
     clientId: string,
   ) => Record<string, unknown>;
-  append: (store: OperationLogStoreService, op: Operation) => Promise<boolean>;
+  append: (
+    store: OperationLogStoreService,
+    op: Operation,
+    tracker: JournalAppendTracker,
+  ) => Promise<boolean>;
 };
 
 export const writeIdentity = (action: PersistentAction): OperationWrite | undefined => {
@@ -254,12 +282,20 @@ export const writeIdentity = (action: PersistentAction): OperationWrite | undefi
       restore
         ? Object.fromEntries(Object.entries(payload))
         : prepareNativePriorityPayload(native, payload, clientId),
-    append: (store: OperationLogStoreService, op: Operation) =>
-      archive
-        ? appendWeeklyBatch(store, op, archive)
-        : appendTaskOperation(store, op, native, reserved),
+    append: (
+      store: OperationLogStoreService,
+      op: Operation,
+      tracker: JournalAppendTracker,
+    ) =>
+      journalAppend(tracker, action, op, () =>
+        archive
+          ? appendWeeklyBatch(store, op, archive)
+          : appendTaskOperation(store, op, native, reserved),
+      ),
   };
 };
 
-export const reportDeferredPriorityFailure = (action: Action): void =>
+export const isPermanentCaptureFailure = (action: Action, error: unknown): boolean => {
   getNativePriorityCapture(action)?.reportFailure();
+  return error instanceof PermanentDeferredWriteError;
+};

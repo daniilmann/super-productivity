@@ -7,7 +7,7 @@ import { SyncLog } from '../../core/log';
 import { clearSessionKeyCache } from '@sp/sync-core';
 import { CleanSlateService } from '../../op-log/clean-slate/clean-slate.service';
 import { OperationLogUploadService } from '../../op-log/sync/operation-log-upload.service';
-import { SyncWrapperService } from './sync-wrapper.service';
+import { JournalStateTransitionService } from './journal-state-transition.service';
 import { OperationLogStoreService } from '../../op-log/persistence/operation-log-store.service';
 import { isFullStateOpType } from '../../op-log/core/operation.types';
 import { WrappedProviderService } from '../../op-log/sync-providers/wrapped-provider.service';
@@ -28,7 +28,7 @@ export class EncryptionPasswordChangeService {
   private _providerManager = inject(SyncProviderManager);
   private _cleanSlateService = inject(CleanSlateService);
   private _uploadService = inject(OperationLogUploadService);
-  private _syncWrapper = inject(SyncWrapperService);
+  private _journalTransition = inject(JournalStateTransitionService);
   private _opLogStore = inject(OperationLogStoreService);
   private _wrappedProvider = inject(WrappedProviderService);
   private _downloadService = inject(OperationLogDownloadService);
@@ -70,7 +70,7 @@ export class EncryptionPasswordChangeService {
 
     // Run the entire password change with sync blocked to prevent race conditions.
     // This waits for any ongoing sync to complete, then blocks new syncs.
-    await this._syncWrapper.runWithSyncBlocked(async () => {
+    await this._journalTransition.run('clean-slate', async () => {
       // CRITICAL: Check for unsynced operations INSIDE the lock to prevent race conditions.
       // If we check outside, a background operation could add unsynced ops between
       // the check and acquiring the lock, and those ops would be lost.
@@ -106,6 +106,12 @@ export class EncryptionPasswordChangeService {
       // STEP 2: Verify the SYNC_IMPORT was stored
       // This catches any IndexedDB timing issues before we proceed
       const pendingOps = await this._opLogStore.getUnsynced();
+      const cleanSlate = pendingOps.find(
+        ({ op }) => op.syncImportReason === 'PASSWORD_CHANGED',
+      );
+      if (this._journalTransition.isManaged && !cleanSlate) {
+        throw new Error('Clean slate snapshot is unavailable');
+      }
       if (pendingOps.length === 0) {
         throw new Error(
           'Clean slate creation failed - no SYNC_IMPORT operation was stored. ' +
@@ -148,6 +154,9 @@ export class EncryptionPasswordChangeService {
         const result = await this._uploadService.uploadPendingOps(guardedProvider, {
           isCleanSlate: true,
           fenceEpoch,
+          ...(this._journalTransition.isManaged && {
+            onlyOperationId: cleanSlate?.op.id,
+          }),
         });
 
         if (result.uploadedCount === 0) {

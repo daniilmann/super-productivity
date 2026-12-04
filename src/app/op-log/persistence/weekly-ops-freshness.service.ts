@@ -265,11 +265,28 @@ export class WeeklyOpsFreshness {
     }
   }
 
+  async commitImport(
+    run: WeeklyImportRun,
+    log: OperationLogStoreService,
+    replacement: Parameters<
+      OperationLogStoreService['runDestructiveStateReplacement']
+    >[0],
+  ): Promise<void> {
+    const revisionBefore = run.beforeCommit();
+    await log.runDestructiveStateReplacement(replacement);
+    run.recordCommitted(replacement.syncImportOp, revisionBefore);
+  }
+
   beginImport(): WeeklyImportRun {
     this._invalidateOverlappingRuns();
     const run: ImportRun = { eligible: this._canStartInstallation(), stamp: null };
     this._imports.add(run);
     if (this._imports.size === 1) this._view.setDataImportInProgress(true);
+    const finish = (): void => {
+      if (this._imports.delete(run) && this._imports.size === 0) {
+        this._view.setDataImportInProgress(false);
+      }
+    };
     return {
       beforeCommit: () => {
         this._installUncertain = true;
@@ -288,12 +305,9 @@ export class WeeklyOpsFreshness {
       },
       install: (store, data) => {
         this._installImport(run, store, data);
+        finish();
       },
-      finish: () => {
-        if (this._imports.delete(run) && this._imports.size === 0) {
-          this._view.setDataImportInProgress(false);
-        }
-      },
+      finish,
     };
   }
 

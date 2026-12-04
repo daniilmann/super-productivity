@@ -8,6 +8,8 @@ import { OperationCaptureService } from '../../op-log/capture/operation-capture.
 import { LOCK_NAMES } from '../../op-log/core/operation-log.const';
 import { LockService } from '../../op-log/sync/lock.service';
 import { IS_ONLINE$ } from '../../util/is-online.token';
+import type { JournalAppendAddress } from '../journal-append-tracker';
+import { isJournalKey, JOURNAL_PLUGIN_ID } from '../journal-profile-value';
 import { PluginUserPersistenceService } from '../plugin-user-persistence.service';
 import { selectPluginUserDataFeatureState } from '../store/plugin-user-data.reducer';
 import { decodePersistedGzipBytes, SENTINEL } from '../util/plugin-data-codec';
@@ -50,8 +52,11 @@ export class SaveStateService {
     respond?: (state: SaveState) => void,
   ): Promise<SaveState> {
     const requested = this._requestedKeys(pluginId, keys);
-    const receipts = await this._receipts.read(requested.values());
-    const entityIds = new Set(requested.values());
+    const ordinary = [...requested].filter(
+      ([key]) => pluginId !== JOURNAL_PLUGIN_ID || !isJournalKey(key),
+    );
+    const entityIds = new Set(ordinary.map(([, id]) => id));
+    const receipts = await this._receipts.read(entityIds);
     const snapshot = await this._lock.request(LOCK_NAMES.OPERATION_LOG, async () => {
       const clientId = await this._clientId.loadCommittedClientId();
       // No yield between the flags and values: persistence can dispatch without this lock.
@@ -65,11 +70,10 @@ export class SaveStateService {
       );
       return { clientId, failed, values, pending };
     });
-    const [online, status] = await firstValueFrom(
-      combineLatest([this._online, this._syncState]),
-    );
+    const sync = await this.readSyncStatus();
     const states = await Promise.all(
       [...requested].map(async ([key, id]): Promise<[string, KeyState]> => {
+        if (!entityIds.has(id)) return [key, { state: 'unknown' }];
         if (snapshot.failed) return [key, { state: 'failed' }];
         if (snapshot.pending.has(id)) return [key, { state: 'pending' }];
         const receipt = receipts
@@ -79,7 +83,7 @@ export class SaveStateService {
       }),
     );
     const result: SaveState = {
-      sync: !online ? 'offline' : status === 'ERROR' ? 'error' : 'ok',
+      sync,
       keys: Object.fromEntries(states),
     };
     const deliver = (): SaveState => {
@@ -95,6 +99,27 @@ export class SaveStateService {
       }
       return deliver();
     });
+  }
+
+  async readSyncStatus(): Promise<SaveState['sync']> {
+    const [online, status] = await firstValueFrom(
+      combineLatest([this._online, this._syncState]),
+    );
+    return !online ? 'offline' : status === 'ERROR' ? 'error' : 'ok';
+  }
+
+  async readJournalReceipt(
+    entityId: string,
+    encoded: string,
+    append: JournalAppendAddress,
+  ): Promise<KeyState> {
+    const receipts = await this._receipts.read([entityId]);
+    return this._confirm(
+      encoded,
+      receipts
+        .get(entityId)
+        ?.find(({ clientId, seq }) => clientId === append.clientId && seq === append.seq),
+    );
   }
 
   private _requestedKeys(pluginId: string, keys: unknown): Map<string, string> {

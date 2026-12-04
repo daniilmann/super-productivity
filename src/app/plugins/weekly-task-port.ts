@@ -168,3 +168,11 @@ export const createForkTaskMethods = (
         .apply(ref, candidate, attempt, requireReadPermit(permit), { evidence, signal }),
   };
 };
+
+export type CombinedMessageArgs = [
+  pluginId: string,
+  message: unknown,
+  context?:
+    | import('./weekly-task-message').PluginMessageArgs[2]
+    | import('./journal-plugin-runtime').JournalForwardedMessage,
+];

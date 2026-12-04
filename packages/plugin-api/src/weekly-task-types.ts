@@ -217,3 +217,22 @@ export type WeeklySaveApplication =
         | 'timeout'
         | 'barrierUnavailable';
     };
+
+export interface SaveState {
+  sync: 'ok' | 'error' | 'offline';
+  keys: Record<
+    string,
+    | { state: 'failed' | 'pending' | 'unknown' }
+    | { state: 'saved'; savedAt: number; valueSha256: string }
+  >;
+}
+
+export type PluginMessageHandler = (
+  message: unknown,
+  context?: WeeklyMessageContext | import('./journal-profile').JournalMessageContextV1,
+) => unknown;
+export interface PluginForkApi
+  extends
+    Partial<WeeklyPluginMethods>,
+    Partial<import('./journal-profile').JournalExecutorApiV1>,
+    Partial<import('./journal-profile').JournalViewApiV1> {}

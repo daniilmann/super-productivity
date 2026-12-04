@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { OperationLogUploadService } from './operation-log-upload.service';
+import { opTypeToSnapshotReason } from './upload-full-state-snapshot';
 import { OperationLogStoreService } from '../persistence/operation-log-store.service';
 import { LockService } from './lock.service';
 import {
@@ -2705,11 +2706,7 @@ describe('OperationLogUploadService', () => {
   // NOTE: transient-error classification is delegated to `isRetryableUploadError`
   // in `@sp/sync-providers`, which has its own unit test suite.
 
-  describe('_opTypeToSnapshotReason', () => {
-    // Access private method for testing
-    const opTypeToSnapshotReason = (opType: OpType): string =>
-      (service as any)._opTypeToSnapshotReason(opType);
-
+  describe('opTypeToSnapshotReason', () => {
     it('should map SyncImport to initial', () => {
       expect(opTypeToSnapshotReason(OpType.SyncImport)).toBe('initial');
     });

@@ -1,22 +1,12 @@
 import type { App } from 'electron';
-import { isAbsolute, join } from 'path';
-
-const USER_DATA_DIR_PREFIX = '--user-data-dir=';
-
-export const resolveUserDataDirOverride = (argv: readonly string[]): string | undefined =>
-  argv.reduce<string | undefined>((dir, arg) => {
-    const candidate = arg.startsWith(USER_DATA_DIR_PREFIX)
-      ? arg.slice(USER_DATA_DIR_PREFIX.length).trim()
-      : '';
-    if (!isAbsolute(candidate)) return dir;
-    const trimmed = candidate.replace(/[\/\\]+$/, '');
-    return isAbsolute(trimmed) ? trimmed : candidate;
-  }, undefined);
+import { join } from 'path';
+import { resolveExplicitUserDataDir } from './journal-profile';
+export { resolveUserDataDirOverride } from './journal-profile';
 
 /**
  * The snap userData dir: $SNAP_USER_COMMON, which survives refreshes, instead
  * of the per-revision $SNAP_USER_DATA default. Undefined outside snap and when
- * a valid `--user-data-dir` override is passed.
+ * `--user-data-dir` is passed (the journal profile applies the explicit path).
  */
 export const resolveSnapUserDataDir = ({
   argv,
@@ -29,7 +19,7 @@ export const resolveSnapUserDataDir = ({
   platform: NodeJS.Platform;
   appName: string;
 }): string | undefined => {
-  if (resolveUserDataDirOverride(argv)) {
+  if (resolveExplicitUserDataDir(argv) !== undefined) {
     return undefined;
   }
   if (platform === 'linux' && env.SNAP && env.SNAP_USER_COMMON) {

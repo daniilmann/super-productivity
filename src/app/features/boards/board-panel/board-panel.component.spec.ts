@@ -952,6 +952,8 @@ describe('BoardPanelComponent - drop()', () => {
           provide: TaskService,
           useValue: {
             currentTaskId: signal(null),
+            update: (id: string, changes: Partial<TaskCopy>) =>
+              dispatchSpy(TaskSharedActions.updateTask({ task: { id, changes } })),
           },
         },
         { provide: MatDialog, useValue: {} },

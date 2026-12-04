@@ -19,6 +19,7 @@ import { OperationLogStoreService } from '../op-log/persistence/operation-log-st
 import { WeeklyCommandLog } from '../op-log/persistence/weekly-command-log';
 import { WeeklyOpsFreshness } from '../op-log/persistence/weekly-ops-freshness.service';
 import { LockService } from '../op-log/sync/lock.service';
+import { isWeeklyCommandId } from './weekly-task-message';
 
 type ExecuteActiveWeeklyCommand = (
   command: Extract<
@@ -41,8 +42,6 @@ const UNKNOWN = { state: 'unknown' } as const;
 class UnprovenWeeklyReceipt extends Error {}
 const isRequest = createEquals<WeeklyIntentRequest>();
 
-const isCommandId = (value: string): boolean => value.length <= 256 && !!value.trim();
-
 const hasValidArguments = (intent: WeeklyTaskCommand): boolean => {
   if ('reason' in intent && !isValidWeeklyReason(intent.reason)) return false;
   switch (intent.kind) {
@@ -51,15 +50,15 @@ const hasValidArguments = (intent: WeeklyTaskCommand): boolean => {
         Number.isSafeInteger(intent.week.startUtc) &&
         Number.isSafeInteger(intent.week.endUtc) &&
         intent.week.startUtc < intent.week.endUtc &&
-        isCommandId(intent.week.endDate) &&
-        isCommandId(intent.week.zone)
+        isWeeklyCommandId(intent.week.endDate) &&
+        isWeeklyCommandId(intent.week.zone)
       );
     case 'reopen':
-      return intent.restoreToken === undefined || isCommandId(intent.restoreToken);
+      return intent.restoreToken === undefined || isWeeklyCommandId(intent.restoreToken);
     case 'setReturnReason':
-      return isCommandId(intent.assignmentId);
+      return isWeeklyCommandId(intent.assignmentId);
     case 'setPriority':
-      return isCommandId(intent.expectedPriorityToken);
+      return isWeeklyCommandId(intent.expectedPriorityToken);
     default:
       return true;
   }
@@ -80,9 +79,9 @@ export const readWeeklyIntentRequest = (value: unknown): WeeklyIntentRequest => 
   }
   if (
     !isRequest(value) ||
-    !isCommandId(value.intent.taskId) ||
-    !isCommandId(value.intent.requestId) ||
-    !isCommandId(value.intent.expectedToken) ||
+    !isWeeklyCommandId(value.intent.taskId) ||
+    !isWeeklyCommandId(value.intent.requestId) ||
+    !isWeeklyCommandId(value.intent.expectedToken) ||
     !hasValidArguments(value.intent)
   ) {
     throw new Error('invalidInput');

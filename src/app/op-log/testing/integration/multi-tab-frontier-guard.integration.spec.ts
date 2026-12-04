@@ -318,6 +318,9 @@ describe('Multi-tab frontier guard (#9438)', () => {
 
   it('stays default-open while no frontier was established (pre-hydration behavior unchanged)', async () => {
     await appendOwnOps(3, 'own');
+    // A seq-1 append now establishes a contiguous frontier. Model a tab that
+    // has not hydrated or observed those pre-existing writes.
+    frontier.resetToUnestablished();
     const foreignSeq = await foreignStore.append(
       createTaskOperation(foreignClient, 'foreign-task', OpType.Create, {
         title: 'written by another tab',

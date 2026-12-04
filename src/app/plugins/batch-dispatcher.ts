@@ -14,7 +14,7 @@ import {
 import { assertBatchCreation } from '../features/tasks/weekly-planning/weekly-batch-outcome';
 import { WEEKLY_TASK_WRITE_ENABLED } from '../features/tasks/weekly-planning/weekly-task-write-gate';
 import { WeeklyTaskService } from '../features/tasks/weekly-planning/weekly-task.service';
-import type { TaskSharedActions } from '../root-store/meta/task-shared.actions';
+import { TaskSharedActions } from '../root-store/meta/task-shared.actions';
 
 type BatchAction = ReturnType<typeof TaskSharedActions.batchUpdateForProject>;
 
@@ -130,4 +130,25 @@ export const batchDispatcher = (
       },
     );
   };
+};
+
+export const dispatchChunks = async (
+  send: (action: BatchAction) => Promise<void> | undefined,
+  chunks: BatchOperation[][],
+  request: BatchUpdateRequest,
+  createdTaskIds: Record<string, string>,
+): Promise<void> => {
+  const createdTaskTimestamp = Date.now();
+  const { projectId } = request;
+  for (const operations of chunks) {
+    const writing = send(
+      TaskSharedActions.batchUpdateForProject({
+        projectId,
+        operations,
+        createdTaskIds,
+        createdTaskTimestamp,
+      }),
+    );
+    if (writing) await writing;
+  }
 };

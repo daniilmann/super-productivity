@@ -1,3 +1,5 @@
+import type { UploadOptions } from '../core/types/sync-results.types';
+import type { SyncProviderManager } from '../sync-providers/provider-manager.service';
 import {
   assertWeeklyActiveOperation,
   type WeeklyActiveOutcome,
@@ -225,3 +227,57 @@ export const readRowWeeklyExactUpload = async (
     return undefined;
   }
 };
+
+/** Limit the upload before reorder resolution, leaving the ordinary sync path intact. */
+export const scopeOperations = (
+  entries: OperationLogEntry[],
+  operationId: string | undefined,
+): OperationLogEntry[] =>
+  operationId ? entries.filter(({ op }) => op.id === operationId) : entries;
+
+export const trackAcks = (
+  store: Pick<OperationLogStoreService, 'markSynced'>,
+  providers: Pick<SyncProviderManager, 'assertSyncEpochUnchanged'>,
+  options?: UploadOptions,
+): {
+  acknowledge: Acknowledge;
+  pendingAcknowledgementSeqs: number[];
+  pendingWeeklyUploads: Map<number, Acknowledgement>;
+  snapshotProofs: WeeklyUploadAcknowledgements | undefined;
+} => {
+  const pendingAcknowledgementSeqs: number[] = [];
+  const pendingWeeklyUploads = new Map<number, Acknowledgement>();
+  const pendingAcknowledgementSeqSet = new Set<number>();
+  const acknowledge: Acknowledge = async (seqs, exact) => {
+    if (seqs.length === 0) {
+      return;
+    }
+    if (!options?.deferAcknowledgement) {
+      // #9074: local persist — a stale cycle must not mark ops synced after
+      // a destructive config change. (Deferred acks are a pure in-memory
+      // collect here; their persist is fenced at the caller.)
+      providers.assertSyncEpochUnchanged(options?.fenceEpoch, 'upload acknowledgement');
+      await markSynced(store, seqs, exact);
+      return;
+    }
+    exact?.forEach((upload, seq) => pendingWeeklyUploads.set(seq, upload));
+    for (const seq of seqs) {
+      if (!pendingAcknowledgementSeqSet.has(seq)) {
+        pendingAcknowledgementSeqSet.add(seq);
+        pendingAcknowledgementSeqs.push(seq);
+      }
+    }
+  };
+  return {
+    acknowledge,
+    pendingAcknowledgementSeqs,
+    pendingWeeklyUploads,
+    snapshotProofs: undefined,
+  };
+};
+
+export const readUnsynced = async (
+  store: Pick<OperationLogStoreService, 'getUnsynced'>,
+  options?: UploadOptions,
+): Promise<OperationLogEntry[]> =>
+  scopeOperations(await store.getUnsynced(), options?.onlyOperationId);

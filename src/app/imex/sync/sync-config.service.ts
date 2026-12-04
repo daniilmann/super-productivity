@@ -14,6 +14,8 @@ import { SyncLog } from '../../core/log';
 import { clearSessionKeyCache } from '@sp/sync-core';
 import { SyncWrapperService } from './sync-wrapper.service';
 import { HAS_OFFICIAL_ONEDRIVE_CLIENT_ID } from './onedrive-auth-mode.const';
+import { WEB_JOURNAL_SETTINGS, type JournalReview } from './web-journal-settings.token';
+import type { PersistJournalSettings } from './web-journal-settings.service';
 
 // Optional free-text fields where '' is a deliberate "cleared, use the
 // default" value. Every other field treats '' as "untouched" (see
@@ -134,6 +136,7 @@ export class SyncConfigService {
   private _globalConfigService = inject(GlobalConfigService);
   private _syncWrapper = inject(SyncWrapperService);
 
+  private _webJournalSettings = inject(WEB_JOURNAL_SETTINGS, { optional: true });
   private _lastSettings: SyncConfig | null = null;
 
   private _deriveEncryptionState(
@@ -319,15 +322,23 @@ export class SyncConfigService {
     this._syncWrapper.clearEncryptionDialogSuppression();
   }
 
-  async updateSettingsFromForm(newSettings: SyncConfig, isForce = false): Promise<void> {
+  async updateSettingsFromForm(
+    newSettings: SyncConfig,
+    isForce = false,
+    review?: JournalReview,
+  ): Promise<boolean | void> {
     // Formly can trigger multiple updates for a single user action, causing sync conflicts
     // and unnecessary API calls. This check prevents duplicate saves.
     const isEqual = JSON.stringify(this._lastSettings) === JSON.stringify(newSettings);
     if (isEqual && !isForce) {
       return;
     }
+    if (this._webJournalSettings)
+      return this._webJournalSettings.save(newSettings, this._persistSettings, review);
     this._lastSettings = newSettings;
-
+    await this._persistSettings(newSettings);
+  }
+  private _persistSettings: PersistJournalSettings = async (newSettings, writer) => {
     const providerId = newSettings.syncProvider as SyncProviderId | null;
     type SyncPublicConfig = Omit<
       SyncConfig,
@@ -358,7 +369,7 @@ export class SyncConfigService {
     };
     // Provider-specific settings (URLs, credentials) must be stored securely
     if (providerId) {
-      await this._updatePrivateConfig(providerId, newSettings);
+      await this._updatePrivateConfig(providerId, newSettings, writer?.privateConfig);
     }
 
     // For SuperSync, propagate provider-specific encryption setting to global config
@@ -380,12 +391,14 @@ export class SyncConfigService {
       };
     }
 
-    this._globalConfigService.updateSection('sync', globalConfig as SyncConfig);
-  }
+    if (writer?.publicConfig) writer.publicConfig(globalConfig);
+    else this._globalConfigService.updateSection('sync', globalConfig as SyncConfig);
+  };
 
   private async _updatePrivateConfig(
     providerId: SyncProviderId,
     settings: SyncConfig,
+    writePrivate?: (config: PrivateCfgByProviderId<SyncProviderId>) => Promise<void>,
   ): Promise<void> {
     const prop = PROP_MAP_TO_FORM[providerId];
 
@@ -481,6 +494,8 @@ export class SyncConfigService {
     const newEncryptKey = configWithDefaults.encryptKey as string;
     const isEncryptionChanged = oldEncryptKey !== newEncryptKey;
 
+    if (writePrivate)
+      return writePrivate(configWithDefaults as PrivateCfgByProviderId<SyncProviderId>);
     await this._providerManager.setProviderConfig(
       providerId,
       configWithDefaults as PrivateCfgByProviderId<SyncProviderId>,
