@@ -1,5 +1,15 @@
 import { InjectionToken } from '@angular/core';
-import { BehaviorSubject, combineLatest, distinctUntilChanged, map } from 'rxjs';
+import {
+  BehaviorSubject,
+  combineLatest,
+  distinctUntilChanged,
+  filter,
+  firstValueFrom,
+  map,
+  of,
+  switchMap,
+  take,
+} from 'rxjs';
 import type { AdmissionResult } from './journal-profile-admission';
 import {
   JournalArea,
@@ -53,6 +63,23 @@ export class WebJournalProfile {
   private _writes = Promise.resolve();
   private readonly _localAppends = new JournalProfileAppends();
   private readonly _reviews = new JournalProfileReviews();
+
+  afterCurrentTransition<T>(
+    run: (stillCurrent: () => boolean) => Promise<T>,
+  ): Promise<T | undefined> {
+    const id = this._attempt;
+    return firstValueFrom(
+      this.exchangePolicyChanges$.pipe(
+        filter(() => !this._isCurrent(id) || !this.isTransitioning),
+        take(1),
+        switchMap(() =>
+          this._isCurrent(id)
+            ? run(() => this._isCurrent(id) && !this.isTransitioning)
+            : of(undefined),
+        ),
+      ),
+    );
+  }
 
   get exchangeEpoch(): number {
     const attemptEpoch = this._attempt * 2;

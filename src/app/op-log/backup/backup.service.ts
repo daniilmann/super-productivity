@@ -32,6 +32,7 @@ import { OperationWriteFlushService } from '../sync/operation-write-flush.servic
 import { LockService } from '../sync/lock.service';
 import { LOCK_NAMES } from '../core/operation-log.const';
 import { TaskTimeSyncService } from '../../features/tasks/task-time-sync.service';
+import { assertEmptyStartupJournal } from './empty-startup-journal';
 import { JournalStateTransitionService } from '../../imex/sync/journal-state-transition.service';
 
 /**
@@ -111,7 +112,6 @@ export class BackupService {
       isOwnStateRestore,
     );
   }
-
   importAdmittedServerRestore(data: AppDataComplete): Promise<void> {
     return this._importBackup(data, true, true, true);
   }
@@ -124,6 +124,7 @@ export class BackupService {
     isSkipPreImportBackup: boolean = false,
     requiredImportBackupId?: string,
     isOwnStateRestore: boolean = false,
+    onlyEmptyStartup: boolean = false,
   ): Promise<void> {
     if (isSkipPreImportBackup !== (requiredImportBackupId !== undefined)) {
       throw new Error(
@@ -237,6 +238,7 @@ export class BackupService {
       validatedData = this._journalTransition.preserveLocalSettings(validatedData);
       await this._operationWriteFlushService.flushPendingWrites();
       await this._lockService.request(LOCK_NAMES.OPERATION_LOG, async () => {
+        if (onlyEmptyStartup) await assertEmptyStartupJournal(this._opLogStore);
         await this._persistImportToOperationLog(
           validatedData,
           isSkipPreImportBackup,

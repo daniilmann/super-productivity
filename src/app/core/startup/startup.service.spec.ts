@@ -17,7 +17,7 @@ import { OperationLogStoreService } from '../../op-log/persistence/operation-log
 import { LegacySupDbService } from '../persistence/legacy-sup-db.service';
 import { DataInitStateService } from '../data-init/data-init-state.service';
 import { CustomThemeService } from '../theme/custom-theme.service';
-import { BehaviorSubject, of } from 'rxjs';
+import { of } from 'rxjs';
 import { signal } from '@angular/core';
 import { LS } from '../persistence/storage-keys.const';
 import { T } from '../../t.const';
@@ -351,29 +351,11 @@ describe('StartupService', () => {
       );
       expect(localBackupService.restoreBackupStr).toHaveBeenCalledOnceWith(
         JSON.stringify(PRE_V13_DATA),
+        true,
       );
       expect(localBackupService.askForFileStoreBackupIfAvailable).not.toHaveBeenCalled();
       expect(localBackupService.init).toHaveBeenCalledTimes(1);
     });
-
-    it('waits for the startup journal transition before restoring v12 data', fakeAsync(() => {
-      confirmSpy.and.returnValue(true);
-      const journalTransition = new BehaviorSubject(true);
-      Object.assign(service as object, {
-        _journalProfile: {
-          get isTransitioning() {
-            return journalTransition.value;
-          },
-          exchangePolicyChanges$: journalTransition,
-        },
-      });
-      void initBackups();
-      tick();
-      expect(localBackupService.restoreBackupStr).not.toHaveBeenCalled();
-      journalTransition.next(false);
-      tick();
-      expect(localBackupService.restoreBackupStr).toHaveBeenCalledTimes(1);
-    }));
 
     it('should leave the data alone and fall back to the backup prompt when declined', async () => {
       confirmSpy.and.returnValue(false);

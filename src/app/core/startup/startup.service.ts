@@ -27,8 +27,8 @@ import { isOnline$ } from '../../util/is-online';
 import { LS } from '../persistence/storage-keys.const';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- grandfathered layer-boundary debt
 import { RatePromptService } from '../../features/dialog-please-rate/rate-prompt.service';
-import { filter, map, switchMap, take } from 'rxjs/operators';
-import { combineLatest, firstValueFrom } from 'rxjs';
+import { map, switchMap, take } from 'rxjs/operators';
+import { combineLatest } from 'rxjs';
 import { WEB_JOURNAL_PROFILE } from '../../imex/sync/web-journal-profile';
 import { Store } from '@ngrx/store';
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports -- grandfathered layer-boundary debt
@@ -317,20 +317,21 @@ export class StartupService {
       return false;
     }
     const legacyDataStr = JSON.stringify(legacyData);
-    try {
-      await download('sp-pre-v13-data.json', legacyDataStr);
-    } catch (e) {
+    const copy = download('sp-pre-v13-data.json', legacyDataStr).catch((e) => {
       Log.err('StartupService: pre-v13 data download failed', e);
-    }
+    });
     const profile = this._journalProfile;
-    if (!profile) return this._localBackupService.restoreBackupStr(legacyDataStr);
-    // Start the restore synchronously when the startup transition releases the profile.
-    return firstValueFrom(
-      profile.exchangePolicyChanges$.pipe(
-        filter(() => !profile.isTransitioning),
-        take(1),
-        switchMap(() => this._localBackupService.restoreBackupStr(legacyDataStr)),
-      ),
+    if (!profile) {
+      await copy;
+      return this._localBackupService.restoreBackupStr(legacyDataStr, true);
+    }
+    return (
+      (await profile.afterCurrentTransition(async (stillCurrent) => {
+        await copy;
+        return (
+          stillCurrent() && this._localBackupService.restoreBackupStr(legacyDataStr, true)
+        );
+      })) ?? false
     );
   }
 

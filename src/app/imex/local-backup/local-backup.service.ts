@@ -195,8 +195,8 @@ export class LocalBackupService {
   }
 
   /** Imports a raw backup blob (file or mobile slot); false + snack on failure. */
-  restoreBackupStr(backupData: string): Promise<boolean> {
-    return this._importBackup(backupData);
+  restoreBackupStr(backupData: string, onlyEmptyStartup = false): Promise<boolean> {
+    return this._importBackup(backupData, onlyEmptyStartup);
   }
 
   /** Both raw mobile ring slots, latest first; an unreadable slot reads as null. */
@@ -672,7 +672,10 @@ export class LocalBackupService {
     }
   }
 
-  private async _importBackup(backupData: string): Promise<boolean> {
+  private async _importBackup(
+    backupData: string,
+    onlyEmptyStartup = false,
+  ): Promise<boolean> {
     try {
       // isForceConflict=true only gates page reload; fresh clock is always generated
       await this._backupService.importCompleteBackup(
@@ -688,6 +691,7 @@ export class LocalBackupService {
         // errors repair cannot fix would leave the user no way back after local
         // data loss (#8279). Picked files use FileImexComponent.
         true, // isOwnStateRestore
+        onlyEmptyStartup,
       );
       // This profile's notes were just replaced wholesale (Electron startup
       // restore, mobile auto-restore, Android Settings restore all funnel
