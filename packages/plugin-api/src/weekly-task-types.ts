@@ -7,6 +7,8 @@ export interface WeeklyPluginMethods {
   applyWeeklyTaskCommand(command: WeeklyTaskCommand): Promise<AcceptedRef>;
   getWeeklyTaskSaveState(ref: AcceptedRef['ref']): Promise<WeeklyTaskSaveState>;
   sendWeeklyTaskIntent?: WeeklyIframeMethods['sendWeeklyTaskIntent'];
+  /** Register the handler for weekly task messages sent by the plugin iframe. */
+  onWeeklyMessage?(handler: WeeklyMessageHandler): void;
 }
 
 export type WeeklyTaskOverviewState = 'backlog' | 'planned' | 'closed' | 'cancelled';
@@ -227,10 +229,6 @@ export interface SaveState {
   >;
 }
 
-export type PluginMessageHandler = (
-  message: unknown,
-  context?: WeeklyMessageContext | import('./journal-profile').JournalMessageContextV1,
-) => unknown;
 export interface PluginForkApi
   extends
     Partial<WeeklyPluginMethods>,

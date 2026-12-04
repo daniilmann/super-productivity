@@ -1,7 +1,7 @@
 import { initIpcInterfaces } from './ipc-handler';
 import { initPluginOAuth } from './plugin-oauth';
 import { assistantExchange } from './assistant-exchange/host';
-import { createPackagedAssistantPluginEntry } from './assistant-exchange/plugin-entry';
+import { createStockPackagedAssistantPluginEntry } from './assistant-exchange/plugin-entry';
 import electronLog, { info, log, warn } from 'electron-log/main';
 import {
   App,
@@ -69,12 +69,7 @@ export const startApp = (
 ): void => {
   if (IS_DEV) log('Starting in DEV Mode!!!');
 
-  const installPackagedAssistantPlugin = createPackagedAssistantPluginEntry(
-    undefined,
-    undefined,
-    undefined,
-    stockUserData,
-  );
+  const installAssistantPlugin = createStockPackagedAssistantPluginEntry(stockUserData);
   // Initialize protocol handling (registers second-instance listener for URL forwarding)
   initializeProtocolHandling(IS_DEV, app, () => mainWin);
 
@@ -511,7 +506,7 @@ export const startApp = (
     });
 
     initPluginOAuth(mainWin);
-    installPackagedAssistantPlugin(mainWin);
+    installAssistantPlugin(mainWin);
 
     // Process pending protocol URLs once the renderer has fully booted
     // (signaled via IPC.APP_READY, which Angular init fires) rather than

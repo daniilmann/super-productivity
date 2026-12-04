@@ -63,7 +63,6 @@ export class TabSeqFrontierService {
   private _baselineSeq: number | null = null;
   private _baselineRevision = 0;
 
-  /** Hydration can establish a frontier with an already incomplete replay. */
   establishFrontier(seq: number, hasPrunedGap = false): void {
     if (seq === 0) {
       // Empty ops store: wipes keep the seq generator, so the next append's
@@ -130,16 +129,11 @@ export class TabSeqFrontierService {
     return this._hasForeignWrites;
   }
 
-  /** Highest applied sequence; null while unestablished. */
   get frontierSeq(): number | null {
     return this._frontier;
   }
 
-  get baselineSeq(): number | null {
-    return this._baselineSeq;
-  }
-
-  get baselineRevision(): number {
-    return this._baselineRevision;
+  get baseline(): { baselineSeq: number | null; baselineRevision: number } {
+    return { baselineSeq: this._baselineSeq, baselineRevision: this._baselineRevision };
   }
 }

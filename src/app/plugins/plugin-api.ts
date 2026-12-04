@@ -29,7 +29,6 @@ import {
   ActiveWorkContext,
   PluginDayContext,
   Project,
-  SaveState,
   SnackCfg,
   Tag,
   Task,
@@ -57,11 +56,13 @@ export class PluginAPI implements PluginAPIInterface {
   #onReadyRegister?: (fn: () => void | Promise<void>) => void;
   #onUnloadRegister?: (fn: () => void | Promise<void>) => void;
   #hookHandlers = new Map<string, Map<Hooks, Array<PluginHookHandler<Hooks>>>>();
-  #messageHandler?: journal.PluginMessageHandler;
+  #messages = journal.createPluginMessageHandlers();
   #boundMethods: ReturnType<typeof PluginBridgeService.prototype.createBoundMethods>;
+  readonly getSyncedDataSaveState: PluginAPIInterface['getSyncedDataSaveState'];
   readonly getWeeklyTaskOverview: WeeklyPluginMethods['getWeeklyTaskOverview'];
   readonly applyWeeklyTaskCommand: WeeklyPluginMethods['applyWeeklyTaskCommand'];
   readonly getWeeklyTaskSaveState: WeeklyPluginMethods['getWeeklyTaskSaveState'];
+  readonly onWeeklyMessage = this.#messages.onWeeklyMessage;
 
   /**
    * Logger instance for this plugin
@@ -97,6 +98,7 @@ export class PluginAPI implements PluginAPIInterface {
       this.#pluginId,
       this.#manifest,
     );
+    this.getSyncedDataSaveState = this.#boundMethods.getSyncedDataSaveState;
     this.getWeeklyTaskOverview = this.#boundMethods.getWeeklyTaskOverview;
     this.applyWeeklyTaskCommand = this.#boundMethods.applyWeeklyTaskCommand;
     this.getWeeklyTaskSaveState = this.#boundMethods.getWeeklyTaskSaveState;
@@ -369,10 +371,6 @@ export class PluginAPI implements PluginAPIInterface {
     return this.#boundMethods.loadPersistedData(key);
   }
 
-  getSyncedDataSaveState(keys: string[]): Promise<SaveState> {
-    return this.#boundMethods.getSyncedDataSaveState(keys);
-  }
-
   async getConfig(): Promise<any> {
     PluginLog.log(`Plugin ${this.#pluginId} requested configuration`);
     return this.#boundMethods.getConfig();
@@ -423,7 +421,7 @@ export class PluginAPI implements PluginAPIInterface {
    * This allows the plugin's iframe to communicate with the plugin code
    */
   onMessage(handler: journal.PluginMessageHandler): void {
-    this.#messageHandler = handler;
+    this.#messages.onMessage(handler);
     PluginLog.log(`Plugin ${this.#pluginId} registered message handler`);
   }
 
@@ -431,14 +429,8 @@ export class PluginAPI implements PluginAPIInterface {
    * Send a message to the plugin's message handler
    * Used internally by the plugin system
    */
-  async __sendMessage(
-    ...[message, context]: journal.PluginMessageInput
-  ): Promise<unknown> {
-    if (!this.#messageHandler) {
-      throw new Error(`Plugin ${this.#pluginId} has no message handler registered`);
-    }
-
-    return journal.sendPluginMessage(this, this.#messageHandler, message, context);
+  async __sendMessage(...args: journal.PluginMessageInput): Promise<unknown> {
+    return this.#messages.send(this, this.#pluginId, ...args);
   }
 
   // Internal methods for the plugin system

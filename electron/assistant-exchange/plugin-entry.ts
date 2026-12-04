@@ -75,3 +75,8 @@ export const createPackagedAssistantPluginEntry = (
       });
   };
 };
+
+export const createStockPackagedAssistantPluginEntry = (
+  stockUserData: string | null,
+): ((parent: BrowserWindow) => void) =>
+  createPackagedAssistantPluginEntry(undefined, undefined, undefined, stockUserData);

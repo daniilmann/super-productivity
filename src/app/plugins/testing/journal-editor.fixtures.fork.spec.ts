@@ -192,9 +192,11 @@ export const latch = <T>(): { promise: Promise<T>; resolve: (value: T) => void }
 };
 
 export const bootJournalEditor = async ({
+  executor = EXECUTOR,
   initializeBeforeInstall = true,
   route = { paramMap: EMPTY },
 }: {
+  executor?: string;
   initializeBeforeInstall?: boolean;
   route?: Pick<ActivatedRoute, 'paramMap'>;
 } = {}): Promise<JournalEditorFixture> => {
@@ -296,7 +298,7 @@ export const bootJournalEditor = async ({
   };
   const files: Record<string, Uint8Array> = {};
   files['manifest.json'] = strToU8(JSON.stringify(manifest));
-  files['plugin.js'] = strToU8(EXECUTOR);
+  files['plugin.js'] = strToU8(executor);
   files['index.html'] = strToU8(FORM);
   const zip = Uint8Array.from(zipSync(files));
   const installed = await pluginService.loadPluginFromZip(new File([zip], 'journal.zip'));

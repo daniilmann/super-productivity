@@ -1,5 +1,12 @@
 import type { Injector } from '@angular/core';
-import type { JournalExecutorApiV1 } from '../../../packages/plugin-api/src/journal-profile';
+import type {
+  WeeklyMessageContext,
+  WeeklyMessageHandler,
+} from '@super-productivity/plugin-api';
+import type {
+  JournalExecutorApiV1,
+  JournalMessageHandlerV1,
+} from '../../../packages/plugin-api/src/journal-profile';
 import { JOURNAL_PLUGIN_ID } from './journal-profile-value';
 import type { JournalForwardedMessage } from './journal-plugin-runtime';
 
@@ -42,37 +49,49 @@ export const createPluginMessageSender =
 
 export type PluginMessageInput = [
   message: unknown,
-  context?:
-    | import('@super-productivity/plugin-api').WeeklyMessageContext
-    | JournalForwardedMessage,
+  context?: WeeklyMessageContext | JournalForwardedMessage,
 ];
-export type PluginMessageHandler = Parameters<
-  NonNullable<import('@super-productivity/plugin-api').PluginAPI['onMessage']>
->[0];
+export type PluginMessageHandler = JournalMessageHandlerV1;
 
-export const sendPluginMessage = (
-  api: object,
-  handler: PluginMessageHandler,
-  message: unknown,
-  context?:
-    | import('@super-productivity/plugin-api').WeeklyMessageContext
-    | JournalForwardedMessage,
-): unknown => {
-  if (context && 'executor' in context) {
-    bindJournalExecutor(api, context);
-    return handler(message, context.context);
-  }
-  return context === undefined ? handler(message) : handler(message, context);
+type PluginMessageHandlers = {
+  onMessage(handler: PluginMessageHandler): void;
+  onWeeklyMessage(handler: WeeklyMessageHandler): void;
+  send(api: object, pluginId: string, ...args: PluginMessageInput): unknown;
+};
+
+export const createPluginMessageHandlers = (): PluginMessageHandlers => {
+  let messageHandler: PluginMessageHandler | undefined;
+  let weeklyMessageHandler: WeeklyMessageHandler | undefined;
+
+  return {
+    onMessage: (handler: PluginMessageHandler): void => {
+      messageHandler = handler;
+    },
+    onWeeklyMessage: (handler: WeeklyMessageHandler): void => {
+      weeklyMessageHandler = handler;
+    },
+    send: (api: object, pluginId: string, ...[message, context]: PluginMessageInput) => {
+      if (context && !('executor' in context)) {
+        if (!weeklyMessageHandler) throw new Error('weeklyTaskUnavailable');
+        return weeklyMessageHandler(message, context);
+      }
+      if (!messageHandler) {
+        throw new Error(`Plugin ${pluginId} has no message handler registered`);
+      }
+      if (context) {
+        bindJournalExecutor(api, context);
+        return messageHandler(message, context.context);
+      }
+      return messageHandler(message);
+    },
+  };
 };
 
 export const resolvePluginMessageContext = (
   context: import('./weekly-task-port').CombinedMessageArgs[2],
   isCurrent: () => boolean,
   instance: import('./plugin-api.model').PluginInstance | undefined,
-):
-  | import('@super-productivity/plugin-api').WeeklyMessageContext
-  | JournalForwardedMessage
-  | undefined => {
+): PluginMessageInput[1] => {
   if (typeof context === 'function') {
     const weekly = context(isCurrent);
     if (!weekly.isCurrent()) throw new Error('weeklyTaskUnavailable');

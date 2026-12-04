@@ -16,7 +16,6 @@ import {
   PersistentAction,
 } from '../core/persistent-action.interface';
 import { uuidv7 } from '../../util/uuid-v7';
-import { getKrDecisionOperationId } from '../persistence/assistant-journal-operations';
 import { devError } from '../../util/dev-error';
 import { incrementVectorClock } from '../../core/util/vector-clock';
 import { MultiEntityPayload, Operation, ActionType } from '../core/operation.types';
@@ -334,7 +333,7 @@ export class OperationLogEffects implements DeferredLocalActionsPort {
         const entityId = action.meta.entityId ?? entityIds?.[0];
 
         const op: Operation = {
-          id: write.id ?? getKrDecisionOperationId(action) ?? uuidv7(),
+          id: write.id ?? uuidv7(),
           // NgRx action.type is string, but it matches ActionType enum values
           actionType: action.type as ActionType,
           opType,

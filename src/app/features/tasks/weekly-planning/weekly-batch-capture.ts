@@ -7,6 +7,7 @@ import type { ClientIdService } from '../../../core/util/client-id.service';
 import { PermanentDeferredWriteError } from '../../../op-log/core/errors/sync-errors';
 import type { Operation } from '../../../op-log/core/operation.types';
 import type { PersistentAction } from '../../../op-log/core/persistent-action.interface';
+import { getKrDecisionOperationId } from '../../../op-log/persistence/assistant-journal-operations';
 import type { OperationLogStoreService } from '../../../op-log/persistence/operation-log-store.service';
 import {
   RETURN_REASON_APPLICATION,
@@ -274,7 +275,7 @@ export const writeIdentity = (action: PersistentAction): OperationWrite | undefi
   const reserved = !!(identity || native);
   return {
     timestamp: identity?.acceptedAtUtc ?? native?.timestamp ?? Date.now(),
-    id: identity?.opId ?? native?.id,
+    id: identity?.opId ?? native?.id ?? getKrDecisionOperationId(action),
     reserved,
     hasNativePriority: !!native,
     client: (clients: ClientIdService) => clientForOperation(clients, native, identity),

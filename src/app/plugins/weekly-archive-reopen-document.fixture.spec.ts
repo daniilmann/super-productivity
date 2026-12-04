@@ -39,7 +39,7 @@ const baseCfg: PluginBaseCfg = {
   isDev: false,
 };
 const pluginCode = `
-  PluginAPI.onMessage((request, context) =>
+  PluginAPI.onWeeklyMessage((request, context) =>
     context.runWeeklyIntent({ mode: request.mode, intent: request.intent }, run => run()));
 `;
 const indexHtml = '<!doctype html><script>window.weeklyApi = PluginAPI;</script>';

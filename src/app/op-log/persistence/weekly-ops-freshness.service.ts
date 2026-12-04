@@ -156,7 +156,10 @@ export class WeeklyOpsFreshness {
       this._frontier.establishFrontier(seq, prunedGap);
       for (const run of this._hydrations) {
         if (run.eligible) {
-          run.basis = { anchorSeq, baselineRevision: this._frontier.baselineRevision };
+          run.basis = {
+            anchorSeq,
+            baselineRevision: this._frontier.baseline.baselineRevision,
+          };
           run.coveredSeq = seq;
         }
       }
@@ -210,7 +213,7 @@ export class WeeklyOpsFreshness {
       return;
     }
 
-    const revision = this._frontier.baselineRevision;
+    const revision = this._frontier.baseline.baselineRevision;
     return this._loadData(data, false).confirmed ? revision : undefined;
   }
 
@@ -218,7 +221,7 @@ export class WeeklyOpsFreshness {
   captureRawRebuildBasis(
     revisionBeforeEstablish: number | undefined,
   ): (() => void) | undefined {
-    const { baselineSeq, baselineRevision } = this._frontier;
+    const { baselineSeq, baselineRevision } = this._frontier.baseline;
     if (
       revisionBeforeEstablish === undefined ||
       baselineRevision !== revisionBeforeEstablish + 1 ||
@@ -288,10 +291,10 @@ export class WeeklyOpsFreshness {
     return {
       beforeCommit: () => {
         this._installUncertain = true;
-        return this._frontier.baselineRevision;
+        return this._frontier.baseline.baselineRevision;
       },
       recordCommitted: (op, revisionBefore) => {
-        const { baselineSeq, baselineRevision } = this._frontier;
+        const { baselineSeq, baselineRevision } = this._frontier.baseline;
         if (baselineSeq !== null && baselineRevision === revisionBefore + 1) {
           run.stamp = {
             opId: op.id,
@@ -380,7 +383,7 @@ export class WeeklyOpsFreshness {
 
   private _isCurrentRevision(revision: number): boolean {
     return (
-      this._frontier.baselineRevision === revision &&
+      this._frontier.baseline.baselineRevision === revision &&
       !this._frontier.hasKnownForeignWrites()
     );
   }

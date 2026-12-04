@@ -7,7 +7,8 @@ import {
   IssueProviderPluginDefinition,
   PluginHttpOptions,
 } from './issue-provider-types';
-import type { PluginForkApi, PluginMessageHandler, SaveState } from './weekly-task-types';
+import type { JournalMessageHandlerV1 } from './journal-profile';
+import type { PluginForkApi, SaveState } from './weekly-task-types';
 
 export interface PluginMenuEntryCfg {
   pluginId: string;
@@ -743,7 +744,7 @@ export interface PluginAPI extends PluginForkApi {
   onUnload?(fn: () => void | Promise<void>): void;
 
   // cross-process communication
-  onMessage?(handler: PluginMessageHandler): void;
+  onMessage?(handler: JournalMessageHandlerV1): void;
 
   // ui bridge
   showSnack(snackCfg: SnackCfg): void;

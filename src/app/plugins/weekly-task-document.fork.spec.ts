@@ -54,8 +54,10 @@ const baseCfg: PluginBaseCfg = {
 };
 const pluginCode = `
   let tail = Promise.resolve();
-  PluginAPI.onMessage(function(message, context) {
-    if (!context) return { args: arguments.length, echo: message };
+  PluginAPI.onMessage(function(message) {
+    return { args: arguments.length, echo: message };
+  });
+  PluginAPI.onWeeklyMessage(function(message, context) {
     return context.runWeeklyIntent({ mode: message.mode, intent: message.intent }, run => {
       const work = tail.then(run);
       tail = work.catch(() => undefined);

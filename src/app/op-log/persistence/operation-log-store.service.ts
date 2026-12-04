@@ -86,10 +86,8 @@ import {
   rebaseKeptOpsInTx,
   rebasePendingLocalOpsInTx,
 } from './rebase-pending-local-ops.util';
-import { createAcknowledgementPort } from './operation-acknowledgement';
+import { clearOperationHistory, createStorePorts } from './operation-log-store-ports';
 import * as restore from './weekly-restore-evidence';
-import { deletePrunedOps, prunedThroughReader } from './weekly-ops-freshness';
-import { AssistantJournal, invalidateAssistantJournal } from './assistant-journal';
 
 export interface MixedSourceOperationBatch {
   ops: readonly Operation[];
@@ -303,14 +301,15 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
   // connection this service opens and adopts in init(). It comes from DI and is
   // always IndexedDB (the SQLite backend is parked, see OP_LOG_DB_ADAPTER_FACTORY).
   private readonly _adapter: OpLogDbAdapter = inject(OP_LOG_DB_ADAPTER_FACTORY)();
-  getPrunedThrough = prunedThroughReader(this._adapter, this._ensureInit.bind(this));
-  private readonly _acknowledgement = createAcknowledgementPort(
-    this._adapter,
+  readonly #ports = createStorePorts(
+    { adapter: this._adapter, frontier: this._tabSeqFrontier },
     this._ensureInit.bind(this),
     this._invalidateUnsyncedCache.bind(this),
   );
-  markSynced = this._acknowledgement.markSynced;
-  readWeeklyExactUpload = this._acknowledgement.readWeeklyExactUpload;
+  markSynced = this.#ports.markSynced;
+  readWeeklyExactUpload = this.#ports.readWeeklyExactUpload;
+  getPrunedThrough = this.#ports.getPrunedThrough;
+  assistantJournal = this.#ports.assistantJournal;
 
   // Cache for getAppliedOpIds() to avoid full table scans on every download
   private _appliedOpIdsCache: Set<string> | null = null;
@@ -455,11 +454,6 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       }
       await this._initPromise;
     }
-  }
-
-  async assistantJournal(): Promise<AssistantJournal> {
-    await this._ensureInit();
-    return new AssistantJournal(this._adapter, this._tabSeqFrontier);
   }
 
   private _buildStoredEntry(
@@ -1856,7 +1850,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
    * attempted failures.
    * PERF: Uses compound index to reduce scan scope, then filters by rejectedAt.
    */
-  getFailedRemoteOps = restore.pendingRows(this._adapter, this._ensureInit.bind(this));
+  getFailedRemoteOps = this.#ports.getFailedRemoteOps;
 
   async deleteOpsWhere(predicate: (entry: OperationLogEntry) => boolean): Promise<void> {
     await this._ensureInit();
@@ -1868,7 +1862,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       [STORE_NAMES.OPS, STORE_NAMES.META],
       'readwrite',
       async (tx) => {
-        deletedCount = await deletePrunedOps(tx, predicate, deletedFullStateOpIds);
+        deletedCount = await this.#ports.prune(tx, predicate, deletedFullStateOpIds);
 
         if (deletedFullStateOpIds.size > 0) {
           const meta = await this._getFullStateOpsMetaInTxOrRebuild(tx);
@@ -2205,8 +2199,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
       [STORE_NAMES.OPS, STORE_NAMES.META],
       'readwrite',
       async (tx) => {
-        await restore.clearOperationsAndRestoreEvidence(tx);
-        await invalidateAssistantJournal(tx);
+        await clearOperationHistory(tx);
         await tx.put(
           STORE_NAMES.META,
           buildFullStateOpsMeta([]),
@@ -2268,8 +2261,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
                 );
               }
             }
-            await restore.clearOperationsAndRestoreEvidence(tx);
-            await invalidateAssistantJournal(tx);
+            await clearOperationHistory(tx);
             await tx.put(
               STORE_NAMES.META,
               buildFullStateOpsMeta([]),
@@ -2890,8 +2882,7 @@ export class OperationLogStoreService implements RemoteOperationApplyStorePort<O
           // "queued -> tx aborts -> client_id unchanged" path. Atomicity itself
           // is order-independent.
           await tx.put(STORE_NAMES.CLIENT_ID, syncImportOp.clientId, SINGLETON_KEY);
-          await restore.clearOperationsAndRestoreEvidence(tx);
-          await invalidateAssistantJournal(tx);
+          await clearOperationHistory(tx);
 
           const seq = await tx.add(
             STORE_NAMES.OPS,

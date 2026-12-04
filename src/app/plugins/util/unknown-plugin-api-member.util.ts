@@ -26,6 +26,7 @@ const PLUGIN_API_MEMBERS: Record<keyof PluginAPIInterface, true> = {
   onReady: true,
   onUnload: true,
   onMessage: true,
+  onWeeklyMessage: true,
   showSnack: true,
   notify: true,
   showIndexHtmlAsView: true,

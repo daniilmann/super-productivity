@@ -11,7 +11,7 @@ import {
   PLUGIN_API_TYPES_URL,
   unknownPluginApiMemberMessage,
 } from './unknown-plugin-api-member.util';
-import * as weekly from '../weekly-task-document';
+import { renderPluginDocumentBootstrap } from './plugin-document-bootstrap';
 import * as journalBridge from './journal-iframe-bridge';
 
 /**
@@ -246,11 +246,8 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
   return `
     <script>
       (function() {
-        ${weekly.renderDocumentBootstrap(config)}
+        ${renderPluginDocumentBootstrap(config)}
         let callId = 0;
-        const bridgeToken = ${JSON.stringify(config.bridgeToken)};
-        const bridgeGeneration = ${JSON.stringify(config.bridgeGeneration)};
-        ${config.journal ? journalBridge.journalIframeConnectionScript() : ''}
         const pendingCalls = new Map();
         const dialogButtonHandlers = new Map();
         const hookHandlers = new Map(); // Store hook handlers by hook type
@@ -402,8 +399,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
 
         // Create the PluginAPI object with all methods
         const pluginApi = {
-          ...weeklyIframeApi,
-          ${config.journal ? journalBridge.journalIframeMethodsScript() : ''}
+          ...forkIframeApi,
           cfg: ${JSON.stringify(config.baseCfg)},
 
           // Add Hooks enum (kept in sync with PluginHooks via JSON.stringify
@@ -570,7 +566,7 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
         // return undefined so feature detection keeps working.
         const unknownMemberMessage = (${unknownPluginApiMemberMessage.toString()});
         const knownMembers = ${JSON.stringify(PLUGIN_API_MEMBER_NAMES)};
-        const ignoredProbes = ${JSON.stringify([...IGNORED_PROBES])};
+        const ignoredProbes = ${JSON.stringify([...IGNORED_PROBES, 'getWeeklyTaskOverview'])};
         const warnedMembers = new Set();
         window.PluginAPI = new Proxy(pluginApi, {
           get: (target, prop) => {
@@ -578,7 +574,6 @@ export const createPluginApiScript = (config: PluginIframeConfig): string => {
               typeof prop === 'string' &&
               !(prop in target) &&
               !ignoredProbes.includes(prop) &&
-              prop !== 'getWeeklyTaskOverview' &&
               !warnedMembers.has(prop)
             ) {
               warnedMembers.add(prop);
