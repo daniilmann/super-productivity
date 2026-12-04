@@ -34,6 +34,7 @@ import { T } from '../../../../t.const';
 import { PluginTaskContextMenuRegistryService } from '../../../../plugins/plugin-task-context-menu-registry.service';
 import { IssueSyncStateService } from '../../../issue/two-way-sync/issue-sync-state.service';
 import { PlainspaceHandoffService } from '../../../issue/providers/plainspace/plainspace-handoff.service';
+import { WEEKLY_TASK_WRITE_ENABLED } from '../../weekly-planning/weekly-task-write-gate';
 
 const projectInTreeOrder = (id: string, title: string): Project =>
   ({
@@ -100,6 +101,7 @@ describe('TaskContextMenuInnerComponent', () => {
       ],
       providers: [
         provideMockStore(),
+        { provide: WEEKLY_TASK_WRITE_ENABLED, useValue: false },
         { provide: TaskService, useValue: taskService },
         { provide: TaskDuplicateService, useValue: taskDuplicateService },
         { provide: AddSubtaskInputService, useValue: addSubtaskInputService },
