@@ -144,6 +144,7 @@ Kinds: permanent (committed), build-time substitution (not committed), removal.
 | 80 | Recompile the panel fixture with its overridden task action menu | `src/app/features/tasks/task-detail-panel/task-detail-panel.component.spec.ts` | permanent | Seeded panel and weekly forms suites preserve keyboard activation through the child menu |
 | 81 | End the temporary hydration window after each test | `src/app/op-log/apply/hydration-state.service.spec.ts` | permanent | Seeded hydration and weekly batch suites leave no shared capture flag behind |
 | 82 | Use the Material snackbar live region for both the message and reactive detail | `src/app/core/snack/snack-custom/snack-custom.component{.html,.spec.ts}` | permanent | Real overlay test and SuperSync save confirmation browser scenario |
+| 83 | Keep the legacy task cancellation fixture explicit when weekly writes are enabled | `src/app/features/tasks/task-context-menu/task-context-menu-inner/task-context-menu-inner.component.spec.ts` | permanent | `task-context-menu-inner.component.spec.ts`, `setWontDo()` |
 
 ## Assistant measurement decisions
 
