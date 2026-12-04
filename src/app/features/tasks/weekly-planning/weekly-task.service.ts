@@ -315,7 +315,7 @@ export class WeeklyTaskService {
           autoChildren ? 'auto' : 'manual',
         );
       },
-      options?.observeAutoClose,
+      { observeAutoClose: options?.observeAutoClose, context: 'native-lifecycle' },
     );
   }
 
@@ -351,7 +351,7 @@ export class WeeklyTaskService {
   private async _acceptNative(
     shownTask: Task,
     prepare: (task: Task, store: Store<RootState>) => PrepareWeeklyAction | null,
-    observeAutoClose?: ObserveNativeAutoClose,
+    options?: { observeAutoClose?: ObserveNativeAutoClose; context?: 'native-lifecycle' },
   ): Promise<void> {
     const writeEnabled = this._injector.get(WEEKLY_TASK_WRITE_ENABLED);
     const store = this._injector.get<Store<RootState>>(Store);
@@ -373,11 +373,12 @@ export class WeeklyTaskService {
           (value) => {
             store.dispatch(value);
           },
-          observeAutoClose,
+          options?.observeAutoClose,
         );
       },
       undefined,
       true,
+      { context: options?.context },
     );
   }
 

@@ -1,6 +1,8 @@
 import type { Injector } from '@angular/core';
+import { Capacitor } from '@capacitor/core';
 import type { Action } from '@ngrx/store';
 import { ArchiveDbAdapter } from '../../../core/persistence/archive-db-adapter.service';
+import { CapacitorPlatformService } from '../../../core/platform/capacitor-platform.service';
 import { ClientIdService } from '../../../core/util/client-id.service';
 import { getIsApplyingRemoteOps } from '../../../op-log/capture/operation-capture.meta-reducer';
 import { OperationCaptureService } from '../../../op-log/capture/operation-capture.service';
@@ -39,10 +41,29 @@ export const acceptWeeklyTaskWrite = async (
   dispatch: (action: Action) => void,
   admission?: ActiveCommandAdmission,
   requireArchives = false,
+  { context }: { readonly context?: 'native-lifecycle' } = {},
 ): Promise<{ opId: string } | null> => {
   if (!writeEnabled) throw new Error('Weekly task writes are disabled');
 
-  const hasBarrier = await readWeeklyBarrier();
+  const hasSharedBarrier = await readWeeklyBarrier();
+  const hasBarrier = (): boolean => {
+    switch (context) {
+      case undefined:
+        return hasSharedBarrier();
+      case 'native-lifecycle': {
+        if (hasSharedBarrier()) return true;
+        const platform = injector.get(CapacitorPlatformService);
+        return (
+          platform.platform === 'android' &&
+          platform.isNative &&
+          !platform.isLegacyAndroidWebView &&
+          Capacitor.isPluginAvailable('SafBridge')
+        );
+      }
+      default:
+        return false;
+    }
+  };
   const clientIds = injector.get(ClientIdService);
   const flush = injector.get(OperationWriteFlushService);
   const clock = injector.get(ServerClock);
